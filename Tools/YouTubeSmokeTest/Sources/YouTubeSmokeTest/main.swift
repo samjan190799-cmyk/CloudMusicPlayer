@@ -359,10 +359,12 @@ if let url = await audioURL(for: "dQw4w9WgXcQ") {
 }
 
 // 7b. Длинный ролик (> 30 мин): читается ли он с глубоких смещений и как быстро идёт один запрос
+// Сбрасываем прошлую выдачу, иначе ожидание завершится сразу со старыми результатами
+await MainActor.run { service.tracks = [] }
 service.search(query: "1 hour piano music")
 _ = await waitUntil(timeout: 25) { !service.tracks.isEmpty || service.errorMessage != nil }
 let longCandidates = service.tracks.filter { $0.duration > 1800 }.prefix(5)
-print("   длинных роликов в выдаче: \(longCandidates.count)")
+print("   результатов поиска: \(service.tracks.count), длинных (> 30 мин): \(longCandidates.count)")
 
 var longChecked = false
 for candidate in longCandidates {
@@ -411,7 +413,11 @@ for candidate in longCandidates {
     break
 }
 if !longChecked {
-    warn("Ни один длинный ролик не удалось проверить: YouTube требует подтверждения «не бот» для IP раннера")
+    if longCandidates.isEmpty {
+        warn("В выдаче нет длинных роликов — проверка длинных файлов не выполнена")
+    } else {
+        warn("Ни один длинный ролик не удалось проверить: YouTube требует подтверждения «не бот» для IP раннера")
+    }
 }
 
 // MARK: - Итог
