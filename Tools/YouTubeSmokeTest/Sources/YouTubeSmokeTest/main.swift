@@ -53,6 +53,55 @@ func audioURL(for videoId: String) async -> URL? {
 
 let service = YouTubeService.shared
 
+// MARK: - Помощники для проверки больших файлов
+
+/// Считает байты, которые сервер отдал одним запросом (как это делает загрузка файла целиком)
+final class ThroughputProbe: NSObject, URLSessionDataDelegate {
+    private let lock = NSLock()
+    private var bytes = 0
+    private var httpStatus = -1
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        lock.lock(); httpStatus = (response as? HTTPURLResponse)?.statusCode ?? -1; lock.unlock()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock(); bytes += data.count; lock.unlock()
+    }
+
+    var snapshot: (bytes: Int, status: Int) {
+        lock.lock(); defer { lock.unlock() }
+        return (bytes, httpStatus)
+    }
+}
+
+/// Скорость запроса файла целиком (без Range) за `seconds` секунд, КБ/с
+func measureSingleRequest(_ url: URL, seconds: Double) async -> (kbps: Int, status: Int, bytes: Int) {
+    let probe = ThroughputProbe()
+    let session = URLSession(configuration: .ephemeral, delegate: probe, delegateQueue: nil)
+    let task = session.dataTask(with: URLRequest(url: url))
+    task.resume()
+    try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    task.cancel()
+    session.invalidateAndCancel()
+    let result = probe.snapshot
+    return (Int(Double(result.bytes) / 1024 / seconds), result.status, result.bytes)
+}
+
+/// Один Range-запрос: статус, полный размер файла из Content-Range и число полученных байт
+func rangeProbe(_ url: URL, offset: Int64, length: Int64) async -> (status: Int, total: Int64?, bytes: Int) {
+    var request = URLRequest(url: url)
+    request.timeoutInterval = 30
+    request.setValue("bytes=\(offset)-\(offset + length - 1)", forHTTPHeaderField: "Range")
+    guard let result = try? await URLSession.shared.data(for: request),
+          let http = result.1 as? HTTPURLResponse else {
+        return (-1, nil, 0)
+    }
+    return (http.statusCode, RangedDownloader.parseTotalLength(http.value(forHTTPHeaderField: "Content-Range")), result.0.count)
+}
+
 /// Как приложение поступает со ссылками резервного клиента: скачивает файл кусками (Range)
 /// и открывает локально — целиком googlevideo такие ссылки не отдаёт (403)
 func downloadAndOpenLocally(_ url: URL, name: String) async -> (ok: Bool, detail: String) {
@@ -283,6 +332,86 @@ if let dedupeId = videoIds.first {
     let results = await [a, b, c]
     check(results.allSatisfy { $0 != nil } && Set(results.compactMap { $0 }).count == 1,
           "3 одновременных запроса получают одну и ту же ссылку")
+}
+
+// MARK: - 7. Большие файлы: целиком кусками и глубокие смещения
+
+section("Большие файлы")
+
+// 7a. Файл целиком кусками — как скачивает приложение. Размер должен совпасть с Content-Range.
+if let url = await audioURL(for: "dQw4w9WgXcQ") {
+    let probe = await rangeProbe(url, offset: 0, length: 1)
+    let partial = FileManager.default.temporaryDirectory.appendingPathComponent("yt-full.part")
+    let started = Date()
+    let finished = await RangedDownloader.download(from: url, to: partial)
+    let elapsed = max(Date().timeIntervalSince(started), 0.01)
+    let size = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? Int64) ?? 0
+    check(finished, "Ссылка YouTubeKit скачивается целиком кусками")
+    if let total = probe.total {
+        check(size == total, "Скачанный файл совпадает по размеру с Content-Range", "скачано \(size) из \(total)")
+    } else {
+        warn("Сервер не вернул Content-Range — полный размер не сверен")
+    }
+    print("   \(size / 1024) КБ за \(String(format: "%.1f", elapsed)) с (\(Int(Double(size) / 1024 / elapsed)) КБ/с)")
+    try? FileManager.default.removeItem(at: partial)
+} else {
+    warn("Не удалось получить ссылку YouTubeKit для проверки скачивания целиком")
+}
+
+// 7b. Длинный ролик (> 30 мин): читается ли он с глубоких смещений и как быстро идёт один запрос
+service.search(query: "1 hour piano music")
+_ = await waitUntil(timeout: 25) { !service.tracks.isEmpty || service.errorMessage != nil }
+let longCandidates = service.tracks.filter { $0.duration > 1800 }.prefix(5)
+print("   длинных роликов в выдаче: \(longCandidates.count)")
+
+var longChecked = false
+for candidate in longCandidates {
+    guard let url = await audioURL(for: candidate.id) else {
+        let reason = service.lastExtractionFailureReason(for: candidate.id) ?? "ссылка не получена"
+        warn("[\(candidate.id)] длинный ролик (\(candidate.duration / 60) мин) недоступен для раннера: \(reason)")
+        continue
+    }
+    longChecked = true
+    print("   длинный ролик: \(candidate.title) [\(candidate.id), \(candidate.duration / 60) мин]")
+
+    let head = await rangeProbe(url, offset: 0, length: 1_048_576)
+    check([200, 206].contains(head.status), "[\(candidate.id)] начало файла отдаётся", "HTTP \(head.status)")
+    let total = head.total ?? 0
+    print("   размер файла: \(total / 1_048_576) МБ")
+
+    if total > 6_000_000 {
+        for (name, offset) in [("середина", total / 2), ("конец", total - 1_048_576)] {
+            let deep = await rangeProbe(url, offset: offset, length: 1_048_576)
+            check(deep.status == 206 && deep.bytes > 0,
+                  "[\(candidate.id)] \(name) файла (смещение \(offset / 1_048_576) МБ) читается кусками",
+                  "HTTP \(deep.status)")
+        }
+    }
+
+    // Скорость: один запрос на весь файл против последовательных кусков по 1 МБ, по 6 секунд
+    let single = await measureSingleRequest(url, seconds: 6)
+    print("   один запрос на весь файл: HTTP \(single.status), \(single.kbps) КБ/с")
+
+    var rangedBytes = 0
+    let rangedStarted = Date()
+    var offset: Int64 = 0
+    while Date().timeIntervalSince(rangedStarted) < 6 {
+        let chunk = await rangeProbe(url, offset: offset, length: 1_048_576)
+        if chunk.status != 206 { break }
+        rangedBytes += chunk.bytes
+        offset += Int64(chunk.bytes)
+    }
+    let rangedElapsed = max(Date().timeIntervalSince(rangedStarted), 0.01)
+    let rangedKbps = Int(Double(rangedBytes) / 1024 / rangedElapsed)
+    print("   куски по 1 МБ: \(rangedKbps) КБ/с")
+    check(rangedBytes > 0, "[\(candidate.id)] последовательные куски по 1 МБ работают", "получено \(rangedBytes) байт")
+    if single.kbps * 2 < rangedKbps {
+        warn("[\(candidate.id)] один запрос в \(rangedKbps / max(single.kbps, 1)) раза медленнее кусков — подтверждена проблема с большими файлами")
+    }
+    break
+}
+if !longChecked {
+    warn("Ни один длинный ролик не удалось проверить: YouTube требует подтверждения «не бот» для IP раннера")
 }
 
 // MARK: - Итог

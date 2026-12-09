@@ -42,10 +42,16 @@ enum RangedDownloader {
                     return !data.isEmpty
                 }
 
+                // 416: запрошено за концом файла — всё уже скачано (размер заранее не знали)
+                if http.statusCode == 416 && offset > 0 {
+                    break
+                }
+
                 guard http.statusCode == 206, !data.isEmpty else {
                     print("RangedDownloader: HTTP \(http.statusCode) на смещении \(offset)")
                     failedAttempts += 1
                     if failedAttempts >= 3 { return false }
+                    try? await Task.sleep(nanoseconds: UInt64(failedAttempts) * 700_000_000)
                     continue
                 }
 
@@ -65,7 +71,9 @@ enum RangedDownloader {
                 if Task.isCancelled { return false }
                 print("RangedDownloader: ошибка сети на смещении \(offset): \(error.localizedDescription)")
                 failedAttempts += 1
-                if failedAttempts >= 3 { return false }
+                // Долгие загрузки переживают короткие обрывы связи: до 5 повторов с нарастающей паузой
+                if failedAttempts >= 5 { return false }
+                try? await Task.sleep(nanoseconds: UInt64(failedAttempts) * 1_000_000_000)
             }
         }
         return offset > 0

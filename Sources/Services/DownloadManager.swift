@@ -365,24 +365,10 @@ class DownloadManager: NSObject, ObservableObject {
                       self.rangedTasks[trackId] == nil,
                       !self.isDownloaded(trackId: trackId) else { return }
 
-                // Ссылки резервного клиента googlevideo отдаёт только кусками (целиком — 403)
-                if YouTubeService.shared.requiresDownloadBeforePlayback(audioUrl) {
-                    self.startRangedDownload(track: track, url: audioUrl)
-                    return
-                }
-
-                // Ссылка googlevideo уже подписана под клиент YouTubeKit — чужой User-Agent может дать 403
-                let request = URLRequest(url: audioUrl)
-                self.startDownload(
-                    trackId: trackId,
-                    title: track.title,
-                    source: .youtube,
-                    request: request,
-                    size: 0,
-                    artist: track.uploader,
-                    duration: Double(track.duration),
-                    thumbnailUrl: track.thumbnailUrl
-                )
+                // YouTube всегда качаем кусками (Range): googlevideo режет скорость и обрывает
+                // запрос на весь файл, а у длинных треков (миксы, аудиокниги) файл большой.
+                // Куски идут без подмены заголовков — ссылка подписана под клиент YouTubeKit.
+                self.startRangedDownload(track: track, url: audioUrl)
             }
         }
     }
@@ -414,7 +400,14 @@ class DownloadManager: NSObject, ObservableObject {
                 guard success else {
                     try? FileManager.default.removeItem(at: partial)
                     YouTubeService.shared.invalidateStreamCache(for: trackId)
-                    self.markFailed(trackId: trackId, title: track.title, reason: "YouTube прервал загрузку")
+                    // Ссылка могла устареть посреди долгой загрузки — один раз пробуем со свежей
+                    if !self.youTubeRetried.contains(trackId), let meta = self.youTubeDownloadMeta[trackId] {
+                        self.youTubeRetried.insert(trackId)
+                        print("DownloadManager: 🔄 Повторная загрузка \(trackId) со свежей ссылкой")
+                        self.beginYouTubeDownload(meta, isRetry: true)
+                    } else {
+                        self.markFailed(trackId: trackId, title: track.title, reason: "YouTube прервал загрузку")
+                    }
                     return
                 }
                 self.saveDownloadedFile(

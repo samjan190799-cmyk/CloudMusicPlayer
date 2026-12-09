@@ -623,6 +623,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 )
             }
         } else if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
+            // Длинные записи (миксы, аудиокниги) не кэшируем: файл огромный, кэш ограничен 100 МБ и
+            // сразу вычистит его, а вторая полная загрузка того же потока мешает самому воспроизведению
+            let seconds = track.duration ?? 0
+            guard track.sourceName != "Аудиокниги", seconds > 0, seconds <= 15 * 60 else { return }
             CacheManager.shared.cacheTrack(
                 trackId: track.id,
                 title: track.title,
