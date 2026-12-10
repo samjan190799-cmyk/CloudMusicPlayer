@@ -326,6 +326,7 @@ if let fallbackURL = await service.fallbackAudioURL(for: "dQw4w9WgXcQ") {
 section("Локальный прокси")
 
 /// Проверяет прокси на одной ссылке: Range, открытый диапазон, перемотка и чтение через AVFoundation
+@MainActor
 func verifyProxy(name: String, remote: URL) async {
     let direct = await rangeProbe(remote, offset: 0, length: 1)
     guard let total = direct.total else {
