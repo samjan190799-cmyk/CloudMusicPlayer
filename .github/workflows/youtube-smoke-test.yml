@@ -15,6 +15,7 @@ on:
       - "Sources/Services/YouTubeService.swift"
       - "Sources/Services/AudioFileSniffer.swift"
       - "Sources/Services/RangedDownloader.swift"
+      - "Sources/Services/StreamProxy.swift"
       - "Tools/YouTubeSmokeTest/**"
       - ".github/workflows/youtube-smoke-test.yml"
   schedule:

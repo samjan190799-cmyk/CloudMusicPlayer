@@ -305,6 +305,19 @@ class YouTubeService: ObservableObject {
         cacheLock.withLock { downloadBeforePlaybackURLs.contains(url) }
     }
 
+    /// Нужно ли играть поток через локальный прокси (куски по 1 МБ), а не отдавать AVPlayer ссылку напрямую.
+    /// googlevideo обрывает ответ на большой запрос, а AVPlayer просит файл целиком, поэтому большие
+    /// файлы (длинные треки, подкасты, аудиокниги) напрямую не играют. Короткие песни — как раньше.
+    func shouldUseStreamProxy(for url: URL, duration: Double?) -> Bool {
+        if requiresDownloadBeforePlayback(url) { return true }
+        let length = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "clen" })?.value.flatMap({ Int64($0) })
+        if let length = length {
+            return length > 6_000_000
+        }
+        return (duration ?? 0) > 420
+    }
+
     /// Прямой запрос плеера InnerTube в обход YouTubeKit (для смоук-теста)
     func fallbackAudioURL(for videoId: String) async -> URL? {
         await fetchAudioURLViaInnerTubePlayer(videoId: videoId)

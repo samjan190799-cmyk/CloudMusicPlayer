@@ -71,6 +71,9 @@ class AudioPlayerManager: NSObject, ObservableObject {
     @Published private var shuffledPlaylist: [PlayerTrack] = []
     private var currentTrackIndex: Int = -1
     
+    /// Технический код последнего сбоя (показывается в сообщении об ошибке)
+    private var lastFailureDetail: String? = nil
+
     // Ретрай при ошибках воспроизведения (макс 2 попытки)
     private var retryCount = 0
     private let maxRetries = 2
@@ -546,28 +549,12 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 guard let self = self else { return }
                 guard self.currentTrack?.id == track.id else { return }
                 
-                if let audioUrl = audioUrl, YouTubeService.shared.requiresDownloadBeforePlayback(audioUrl) {
-                    // Ссылку резервного клиента AVPlayer не открывает — играем скачанный файл
-                    self.playViaTemporaryFile(track: track, remoteURL: audioUrl)
+                if let audioUrl = audioUrl,
+                   YouTubeService.shared.shouldUseStreamProxy(for: audioUrl, duration: track.duration) {
+                    // Большой файл или ссылка резервного клиента: играем через локальный прокси
+                    self.playViaStreamProxy(track: track, remoteURL: audioUrl)
                 } else if let audioUrl = audioUrl {
-                    print("AudioPlayer: получен аудио URL: \(audioUrl.absoluteString.prefix(100))...")
-                    
-                    // Без подмены User-Agent: ссылка googlevideo подписана под клиент YouTubeKit,
-                    // и чужие заголовки приводят к 403 на части треков
-                    let assetOptions: [String: Any] = [
-                        AVURLAssetPreferPreciseDurationAndTimingKey: false
-                    ]
-                    let asset = AVURLAsset(url: audioUrl, options: assetOptions)
-                    let item = AVPlayerItem(asset: asset)
-                    item.preferredForwardBufferDuration = 30.0 // 30 секунд предбуферизации для стабильного фонового воспроизведения
-                    item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
-                    
-                    DispatchQueue.main.async {
-                        guard self.currentTrack?.id == track.id else { return }
-                        try? AVAudioSession.sharedInstance().setActive(true)
-                        self.setupPlayer(with: item, track: track)
-                        self.triggerCaching(for: track)
-                    }
+                    self.playYouTubeDirectly(track: track, audioUrl: audioUrl)
                 } else {
                     print("AudioPlayer: ОШИБКА — не удалось получить аудио URL для трека \(track.id)")
                     DispatchQueue.main.async {
@@ -626,7 +613,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
             // Длинные записи (миксы, аудиокниги) не кэшируем: файл огромный, кэш ограничен 100 МБ и
             // сразу вычистит его, а вторая полная загрузка того же потока мешает самому воспроизведению
             let seconds = track.duration ?? 0
-            guard track.sourceName != "Аудиокниги", seconds > 0, seconds <= 15 * 60 else { return }
+            guard track.sourceName != "Аудиокниги", seconds > 0, seconds <= 8 * 60 else { return }
             CacheManager.shared.cacheTrack(
                 trackId: track.id,
                 title: track.title,
@@ -709,6 +696,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     self?.endBackgroundTask()
                 } else if status == .failed {
                     print("AudioPlayerManager: ❌ Ошибка воспроизведения элемента: \(String(describing: item.error))")
+                    self?.lastFailureDetail = AudioPlayerManager.failureDetail(for: item, error: item.error)
                     self?.dropBrokenCacheIfNeeded(item: item, track: track)
                     if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
                         // Сбрасываем кеш невалидного/просроченного аудио URL для YouTube
@@ -801,6 +789,55 @@ class AudioPlayerManager: NSObject, ObservableObject {
 
 
     
+    /// Обычное воспроизведение короткого трека: ссылка googlevideo напрямую
+    private func playYouTubeDirectly(track: PlayerTrack, audioUrl: URL) {
+        print("AudioPlayer: получен аудио URL: \(audioUrl.absoluteString.prefix(100))...")
+
+        // Без подмены User-Agent: ссылка googlevideo подписана под клиент YouTubeKit,
+        // и чужие заголовки приводят к 403 на части треков
+        let assetOptions: [String: Any] = [
+            AVURLAssetPreferPreciseDurationAndTimingKey: false
+        ]
+        let asset = AVURLAsset(url: audioUrl, options: assetOptions)
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 30.0 // 30 секунд предбуферизации для стабильного фонового воспроизведения
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+
+        DispatchQueue.main.async {
+            guard self.currentTrack?.id == track.id else { return }
+            try? AVAudioSession.sharedInstance().setActive(true)
+            self.setupPlayer(with: item, track: track)
+            self.triggerCaching(for: track)
+        }
+    }
+
+    /// Играет поток через локальный прокси: плеер видит обычный HTTP с Range,
+    /// а прокси берёт у googlevideo короткие куски (большой запрос YouTube обрывает)
+    private func playViaStreamProxy(track: PlayerTrack, remoteURL: URL) {
+        print("AudioPlayer: ▶️ Играем через локальный прокси: \(track.id)")
+        Task { [weak self] in
+            let localURL = await StreamProxy.shared.localURL(for: remoteURL)
+            await MainActor.run {
+                guard let self = self, self.currentTrack?.id == track.id else { return }
+                guard let localURL = localURL else {
+                    print("AudioPlayer: ⚠️ Прокси недоступен для \(track.id), запасной путь")
+                    if YouTubeService.shared.requiresDownloadBeforePlayback(remoteURL) {
+                        self.playViaTemporaryFile(track: track, remoteURL: remoteURL)
+                    } else {
+                        self.playYouTubeDirectly(track: track, audioUrl: remoteURL)
+                    }
+                    return
+                }
+                let item = AVPlayerItem(asset: AVURLAsset(url: localURL))
+                item.preferredForwardBufferDuration = 30.0
+                item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+                try? AVAudioSession.sharedInstance().setActive(true)
+                self.setupPlayer(with: item, track: track)
+                self.triggerCaching(for: track)
+            }
+        }
+    }
+
     /// Скачивает поток во временный файл и играет его (для ссылок, которые AVPlayer не открывает напрямую)
     private func playViaTemporaryFile(track: PlayerTrack, remoteURL: URL) {
         print("AudioPlayer: ⬇️ Скачиваем трек перед воспроизведением: \(track.id)")
@@ -853,6 +890,21 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
     }
 
+    /// Технический код причины сбоя плеера: код ошибки AVFoundation и HTTP-статус сервера (если был)
+    private static func failureDetail(for item: AVPlayerItem, error: Error?) -> String? {
+        var parts: [String] = []
+        if let nsError = error as NSError? {
+            parts.append("\(nsError.code)")
+            if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+                parts.append("\(underlying.code)")
+            }
+        }
+        if let event = item.errorLog()?.events.last, event.errorStatusCode != 0 {
+            parts.append("HTTP \(event.errorStatusCode)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "/")
+    }
+
     private func showPlaybackError(_ message: String) {
         playbackErrorMessage = message
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
@@ -884,7 +936,9 @@ class AudioPlayerManager: NSObject, ObservableObject {
     private func retryPlayback(track: PlayerTrack) {
         guard retryCount < maxRetries else {
             print("AudioPlayerManager: ❌ Исчерпаны все \(maxRetries) попытки для трека: \(track.title)")
-            showPlaybackError("Трек «\(track.title)» недоступен — переключаемся на следующий.")
+            let detail = lastFailureDetail.map { " (\($0))" } ?? ""
+            showPlaybackError("Трек «\(track.title)» недоступен\(detail) — переключаемся на следующий.")
+            lastFailureDetail = nil
             retryCount = 0
             playbackState = .stopped
             isBuffering = false
@@ -924,6 +978,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
             guard let self = self, let current = self.currentTrack else { return }
             print("AudioPlayerManager: ⚠️ Сбой стриминга (FailedToPlayToEndTime) для трека \(current.title)")
             if let item = notification.object as? AVPlayerItem {
+                let streamError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                self.lastFailureDetail = AudioPlayerManager.failureDetail(for: item, error: streamError)
                 self.dropBrokenCacheIfNeeded(item: item, track: current)
             }
             if current.sourceName.contains("YouTube") || current.sourceName == "Аудиокниги" {

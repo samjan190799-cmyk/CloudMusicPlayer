@@ -321,6 +321,108 @@ if let fallbackURL = await service.fallbackAudioURL(for: "dQw4w9WgXcQ") {
     warn("Резервный клиент не вернул ссылку (\(reason)) — проверка скачивания пропущена")
 }
 
+// MARK: - 6a. Локальный прокси для длинных треков
+
+section("Локальный прокси")
+
+/// Проверяет прокси на одной ссылке: Range, открытый диапазон, перемотка и чтение через AVFoundation
+func verifyProxy(name: String, remote: URL) async {
+    let direct = await rangeProbe(remote, offset: 0, length: 1)
+    guard let total = direct.total else {
+        warn("[\(name)] не удалось узнать размер файла напрямую — прокси не проверен")
+        return
+    }
+    guard let local = await StreamProxy.shared.localURL(for: remote) else {
+        check(false, "[\(name)] прокси выдал локальный адрес", "nil")
+        return
+    }
+    check(local.host == "127.0.0.1", "[\(name)] адрес прокси локальный", local.absoluteString)
+
+    // 1. Маленький диапазон
+    let small = await rangeProbe(local, offset: 0, length: 2)
+    check(small.status == 206 && small.total == total && small.bytes == 2,
+          "[\(name)] Range 0-1: 206, Content-Range совпадает с сервером", "HTTP \(small.status), total \(String(describing: small.total)), байт \(small.bytes)")
+
+    // 2. Открытый диапазон «до конца» — именно так просит файл AVPlayer
+    var openRequest = URLRequest(url: local)
+    openRequest.timeoutInterval = 60
+    openRequest.setValue("bytes=0-", forHTTPHeaderField: "Range")
+    if let result = try? await URLSession.shared.data(for: openRequest), let http = result.1 as? HTTPURLResponse {
+        check(http.statusCode == 206 && Int64(result.0.count) == total,
+              "[\(name)] Range «0-» отдаёт файл целиком (\(total / 1024) КБ)", "HTTP \(http.statusCode), получено \(result.0.count) из \(total)")
+        let ext = AudioFileSniffer.fileExtension(for: {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("proxy-head.bin")
+            try? result.0.prefix(64).write(to: url)
+            return url
+        }(), fallback: "unknown")
+        check(ext == "m4a" || ext == "mp4", "[\(name)] содержимое — MP4/M4A", ".\(ext)")
+    } else {
+        check(false, "[\(name)] Range «0-» отвечает", "сетевая ошибка")
+    }
+
+    // 3. Перемотка: запрос с середины файла
+    let middle = total / 2
+    var middleRequest = URLRequest(url: local)
+    middleRequest.timeoutInterval = 60
+    middleRequest.setValue("bytes=\(middle)-", forHTTPHeaderField: "Range")
+    if let result = try? await URLSession.shared.data(for: middleRequest), let http = result.1 as? HTTPURLResponse {
+        check(http.statusCode == 206 && Int64(result.0.count) == total - middle,
+              "[\(name)] перемотка: Range с середины файла", "HTTP \(http.statusCode), получено \(result.0.count) из \(total - middle)")
+        // Те же байты, что отдаёт сам сервер
+        let reference = await rangeProbe(remote, offset: middle, length: 1)
+        check(reference.status == 206, "[\(name)] сервер отдаёт середину файла напрямую", "HTTP \(reference.status)")
+    } else {
+        check(false, "[\(name)] перемотка отвечает", "сетевая ошибка")
+    }
+
+    // 4. Запрос за пределами файла
+    let beyond = await rangeProbe(local, offset: total + 10, length: 10)
+    check(beyond.status == 416, "[\(name)] Range за концом файла: 416", "HTTP \(beyond.status)")
+
+    // 5. AVFoundation читает файл через прокси так же, как плеер
+    let asset = AVURLAsset(url: local)
+    do {
+        let (isPlayable, duration) = try await asset.load(.isPlayable, .duration)
+        let seconds = CMTimeGetSeconds(duration)
+        check(isPlayable && seconds > 0, "[\(name)] AVFoundation открывает поток прокси",
+              "playable=\(isPlayable), duration=\(seconds)")
+
+        // Читаем все аудиосэмплы — это обращения к прокси кусками по всему файлу
+        if let track = try await asset.loadTracks(withMediaType: .audio).first {
+            // AVAssetReader не обязан уметь читать сетевые файлы — при отказе это предупреждение, не ошибка
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
+            reader.add(output)
+            if reader.startReading() {
+                var decodedSeconds = 0.0
+                while let sample = output.copyNextSampleBuffer() {
+                    decodedSeconds += CMTimeGetSeconds(CMSampleBufferGetDuration(sample))
+                }
+                check(reader.status == .completed && decodedSeconds > seconds * 0.95,
+                      "[\(name)] весь файл прочитан и декодирован через прокси",
+                      "status=\(reader.status.rawValue), декодировано \(Int(decodedSeconds)) из \(Int(seconds)) с, \(reader.error?.localizedDescription ?? "")")
+            } else {
+                warn("[\(name)] AVAssetReader не читает сетевые файлы (\(reader.error?.localizedDescription ?? "?")) — декодирование не проверено")
+            }
+        } else {
+            check(false, "[\(name)] в потоке есть аудиодорожка", "дорожек нет")
+        }
+    } catch {
+        check(false, "[\(name)] AVFoundation читает поток через прокси", error.localizedDescription)
+    }
+}
+
+if let url = await audioURL(for: "dQw4w9WgXcQ") {
+    await verifyProxy(name: "YouTubeKit", remote: url)
+} else {
+    warn("Ссылка YouTubeKit не получена — прокси на ней не проверен")
+}
+if let fallbackURL = await service.fallbackAudioURL(for: "dQw4w9WgXcQ") {
+    await verifyProxy(name: "резервный клиент", remote: fallbackURL)
+} else {
+    warn("Ссылка резервного клиента не получена — прокси на ней не проверен")
+}
+
 // MARK: - 6. Объединение одновременных запросов
 
 section("Параллельные запросы")

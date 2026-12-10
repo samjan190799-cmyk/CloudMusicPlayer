@@ -35,6 +35,8 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UIRequiresFullScreen: true
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         CFBundleIconName: AppIcon
         UIBackgroundModes:
           - audio
