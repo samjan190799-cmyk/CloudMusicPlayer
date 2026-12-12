@@ -5,6 +5,7 @@ struct HomeView: View {
     @ObservedObject private var store = LibraryStore.shared
     @ObservedObject private var playlists = PlaylistManager.shared
     @ObservedObject private var history = ListeningHistory.shared
+    @ObservedObject private var savedAlbums = SavedAlbumsManager.shared
     @ObservedObject private var status = PlaybackStatus.shared
     @ObservedObject private var artwork = NowPlayingArtwork.shared
     @AppStorage("dynamicPlayerColor") private var dynamicColor = true
@@ -35,6 +36,8 @@ struct HomeView: View {
                     }
 
                     recentSection
+
+                    albumsSection
 
                     playlistsSection
 
@@ -205,6 +208,31 @@ struct HomeView: View {
                                 TrackMenuItems(track: track.toPlayerTrack())
                             }
                             .accessibilityHint("Трек \(index + 1)")
+                        }
+                    }
+                    .padding(.horizontal, Metrics.screenPadding)
+                }
+            }
+        }
+    }
+
+    // MARK: - Альбомы
+
+    @ViewBuilder
+    private var albumsSection: some View {
+        let items = savedAlbums.collections
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                SectionHeader(title: "Ваши альбомы")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(items.prefix(15)) { collection in
+                            NavigationLink {
+                                MusicCollectionView(seed: collection.musicItem)
+                            } label: {
+                                MusicItemCard(item: collection.musicItem, width: 148, artwork: collection.artworkKey)
+                            }
+                            .buttonStyle(PressableButtonStyle())
                         }
                     }
                     .padding(.horizontal, Metrics.screenPadding)

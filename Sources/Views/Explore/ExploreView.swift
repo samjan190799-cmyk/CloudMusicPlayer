@@ -3,6 +3,7 @@ import SwiftUI
 /// Разделы обзора онлайн-музыки
 enum BrowseCategory: String, CaseIterable, Identifiable {
     case charts
+    case newReleases
     case genres
     case podcasts
     case audiobooks
@@ -12,6 +13,7 @@ enum BrowseCategory: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .charts: return "Чарты"
+        case .newReleases: return "Новинки"
         case .genres: return "Жанры"
         case .podcasts: return "Подкасты"
         case .audiobooks: return "Аудиокниги"
@@ -29,7 +31,10 @@ struct ExploreView: View {
     @ObservedObject private var telegram = TelegramService.shared
     @ObservedObject private var status = PlaybackStatus.shared
 
+    @StateObject private var musicSearch = MusicSearchModel()
+
     @State private var query = ""
+    @State private var scope: MusicSearchScope = .all
     @State private var category: BrowseCategory = .charts
     @State private var selectedGenre = Genre.all[0]
     @State private var podcastCategory = "Популярные"
@@ -51,12 +56,17 @@ struct ExploreView: View {
                         .foregroundColor(Palette.textPrimary)
                         .padding(.horizontal, Metrics.screenPadding)
 
-                    SearchField(text: $query, placeholder: "Треки, исполнители, подкасты") {
+                    SearchField(text: $query, placeholder: "Треки, альбомы, исполнители") {
                         if trimmedQuery.count >= 2 {
                             service.search(query: trimmedQuery)
+                            musicSearch.search(query: trimmedQuery, force: true)
                         }
                     }
                     .padding(.horizontal, Metrics.screenPadding)
+
+                    if !trimmedQuery.isEmpty {
+                        scopeChips
+                    }
 
                     if trimmedQuery.isEmpty {
                         browseContent
@@ -77,6 +87,7 @@ struct ExploreView: View {
                 try? await Task.sleep(nanoseconds: 650_000_000)
                 guard !Task.isCancelled else { return }
                 service.search(query: current)
+                musicSearch.search(query: current)
             }
         }
     }
@@ -100,6 +111,8 @@ struct ExploreView: View {
             switch category {
             case .charts:
                 chartsSection
+            case .newReleases:
+                NewReleasesView()
             case .genres:
                 genresSection
             case .podcasts:
@@ -119,6 +132,8 @@ struct ExploreView: View {
             if service.trendingTracks.isEmpty && !service.isTrendingLoading {
                 service.fetchTrendingMusic()
             }
+        case .newReleases:
+            break
         case .genres:
             if service.categoryTracks.isEmpty {
                 service.fetchCategoryMusic(genre: selectedGenre.query)
@@ -287,7 +302,7 @@ struct ExploreView: View {
         }.prefix(5)
 
         return VStack(alignment: .leading, spacing: 26) {
-            if !localMatches.isEmpty {
+            if scope == .all && !localMatches.isEmpty {
                 let queue = localMatches.map { $0.toPlayerTrack() }
                 resultsBlock(title: "В медиатеке") {
                     ForEach(Array(localMatches.enumerated()), id: \.element.id) { index, track in
@@ -313,9 +328,9 @@ struct ExploreView: View {
                 }
             }
 
-            if !playlistMatches.isEmpty {
+            if scope == .all && !playlistMatches.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
-                    SectionHeader(title: "Плейлисты")
+                    SectionHeader(title: "Мои плейлисты")
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: 14) {
                             ForEach(playlistMatches) { playlist in
@@ -332,7 +347,7 @@ struct ExploreView: View {
                 }
             }
 
-            if !googleMatches.isEmpty || !yandexMatches.isEmpty || !telegramMatches.isEmpty {
+            if scope == .all && (!googleMatches.isEmpty || !yandexMatches.isEmpty || !telegramMatches.isEmpty) {
                 resultsBlock(title: "В облаке") {
                     ForEach(Array(googleMatches), id: \.id) { track in
                         cloudResultRow(CloudTracks.playerTrack(track), source: "Google Диск") {
@@ -364,9 +379,100 @@ struct ExploreView: View {
                 }
             }
 
-            songResults
+            switch scope {
+            case .all:
+                musicCarousel(.artists)
+                songResults
+                musicCarousel(.albums)
+                musicCarousel(.playlists)
+                youTubeResults
+            case .songs:
+                songResults
+            case .videos:
+                youTubeResults
+            case .albums, .artists, .playlists:
+                musicList(scope)
+            }
+        }
+    }
 
-            youTubeResults
+    // MARK: Фильтры и каталог YouTube Music
+
+    private var scopeChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(MusicSearchScope.allCases) { item in
+                    ChipButton(title: item.title, isSelected: scope == item) {
+                        scope = item
+                    }
+                }
+            }
+            .padding(.horizontal, Metrics.screenPadding)
+        }
+    }
+
+    /// Горизонтальная подборка (исполнители, альбомы, плейлисты) в общей выдаче
+    @ViewBuilder
+    private func musicCarousel(_ target: MusicSearchScope) -> some View {
+        let items = Array(musicSearch.bucket(target).items.prefix(12))
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionHeader(title: target.title, subtitle: "YouTube Music", actionTitle: "Все") {
+                    scope = target
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(items) { item in
+                            MusicItemLink(item: item) {
+                                MusicItemCard(item: item, width: 132)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, Metrics.screenPadding)
+                }
+            }
+        }
+    }
+
+    /// Полный список альбомов, исполнителей или плейлистов с подгрузкой при прокрутке
+    private func musicList(_ target: MusicSearchScope) -> some View {
+        let bucket = musicSearch.bucket(target)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                SectionHeader(title: target.title, subtitle: "YouTube Music")
+                if bucket.isLoading {
+                    ProgressView()
+                        .padding(.trailing, Metrics.screenPadding)
+                }
+            }
+
+            if bucket.items.isEmpty {
+                if bucket.failed {
+                    loadingOrEmpty(isLoading: false, message: "Проверьте интернет и попробуйте ещё раз.") {
+                        musicSearch.search(query: trimmedQuery, force: true)
+                    }
+                } else if !bucket.isLoading {
+                    Text("Ничего не найдено — попробуйте другой запрос")
+                        .font(.appSubheadline)
+                        .foregroundColor(Palette.textSecondary)
+                        .padding(.horizontal, Metrics.screenPadding)
+                }
+            } else {
+                LazyVStack(spacing: 2) {
+                    ForEach(bucket.items) { item in
+                        MusicItemLink(item: item, plain: true) {
+                            MusicItemRow(item: item)
+                        }
+                        .onAppear {
+                            if item.id == bucket.items.last?.id {
+                                musicSearch.loadMore(target)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, Metrics.screenPadding)
+            }
         }
     }
 

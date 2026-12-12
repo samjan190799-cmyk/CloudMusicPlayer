@@ -226,6 +226,172 @@ check(YouTubeService.songSearchQuery(title: "Du hast", artist: "Rammstein - Topi
       "Запрос добавляет исполнителя без « - Topic»",
       YouTubeService.songSearchQuery(title: "Du hast", artist: "Rammstein - Topic"))
 
+// MARK: - 3b. Каталог YouTube Music: альбомы, исполнители, плейлисты и их страницы
+
+/// Структура JSON-ответа (ключи и размеры массивов) — чтобы по логам CI подправить разбор
+func outline(_ node: Any, key: String = "root", depth: Int = 0, maxDepth: Int = 10, lines: inout [String]) {
+    guard lines.count < 500 else { return }
+    let pad = String(repeating: " ", count: depth)
+    if let dict = node as? [String: Any] {
+        lines.append("\(pad)\(key){}")
+        guard depth < maxDepth else { return }
+        for childKey in dict.keys.sorted() {
+            if let child = dict[childKey] {
+                outline(child, key: childKey, depth: depth + 1, maxDepth: maxDepth, lines: &lines)
+            }
+        }
+    } else if let array = node as? [Any] {
+        lines.append("\(pad)\(key)[\(array.count)]")
+        guard depth < maxDepth, let first = array.first else { return }
+        outline(first, key: "[0]", depth: depth + 1, maxDepth: maxDepth, lines: &lines)
+    } else {
+        lines.append("\(pad)\(key)=\(String(String(describing: node).prefix(40)))")
+    }
+}
+
+func dumpOutline(path: String, payload: [String: Any]) async {
+    guard let root = await YouTubeMusicAPI.post(path: path, payload: payload) else {
+        print("   (структура недоступна: запрос не удался)")
+        return
+    }
+    var lines: [String] = []
+    outline(root, lines: &lines)
+    print("   --- структура ответа \(path) ---")
+    for line in lines { print("   | \(line)") }
+}
+
+section("Каталог YouTube Music: поиск альбомов, исполнителей, плейлистов")
+let catalogQuery = "Rammstein"
+var firstAlbum: MusicItem?
+var firstArtist: MusicItem?
+var firstPlaylist: MusicItem?
+
+for scope in [MusicSearchScope.albums, .artists, .playlists] {
+    guard let page = await YouTubeMusicAPI.search(query: catalogQuery, scope: scope) else {
+        check(false, "Поиск «\(scope.title)» отвечает", "сетевая ошибка или HTTP ≠ 200")
+        continue
+    }
+    check(!page.items.isEmpty, "Поиск «\(scope.title)» вернул результаты", "пусто — возможно, изменилась разметка или фильтр")
+    check(page.items.allSatisfy { $0.kind == scope.itemKind }, "«\(scope.title)»: все элементы нужного типа")
+    check(page.items.allSatisfy { !$0.title.isEmpty && !$0.id.isEmpty }, "«\(scope.title)»: у всех есть название и идентификатор")
+    let withCover = page.items.filter { $0.thumbnailURL != nil }.count
+    check(withCover > 0, "«\(scope.title)»: есть обложки", "обложек: \(withCover) из \(page.items.count)")
+    for item in page.items.prefix(3) {
+        print("   \(item.title) | \(item.subtitle) | артист: \(item.artist) [\(item.id)]")
+    }
+    if page.items.isEmpty {
+        await dumpOutline(path: "search", payload: ["query": catalogQuery, "params": scope.params ?? ""])
+    }
+
+    switch scope {
+    case .albums:
+        firstAlbum = page.items.first
+        if let first = page.items.first {
+            check(first.id.hasPrefix("MPREb_"), "Альбом: идентификатор вида MPREb_…", first.id)
+        }
+    case .artists:
+        firstArtist = page.items.first
+        if let first = page.items.first {
+            check(first.id.hasPrefix("UC"), "Исполнитель: идентификатор вида UC…", first.id)
+        }
+    default:
+        firstPlaylist = page.items.first
+    }
+
+    if let token = page.nextToken {
+        if let next = await YouTubeMusicAPI.search(query: catalogQuery, scope: scope, continuation: token) {
+            let firstIds = Set(page.items.map(\.id))
+            let fresh = next.items.filter { !firstIds.contains($0.id) }.count
+            check(!next.items.isEmpty && fresh > 0, "«\(scope.title)»: следующая страница", "новых: \(fresh)")
+        } else {
+            check(false, "«\(scope.title)»: следующая страница", "сетевая ошибка")
+        }
+    } else {
+        warn("«\(scope.title)»: нет токена продолжения — догрузка не проверена")
+    }
+}
+
+section("Каталог YouTube Music: страницы")
+
+if let album = firstAlbum {
+    print("   альбом: \(album.title) [\(album.id)]")
+    if let page = await YouTubeMusicAPI.browse(id: album.id) {
+        check(!page.title.isEmpty, "Страница альбома: есть название", page.title)
+        check(page.tracks.count >= 2, "Страница альбома: список треков", "треков: \(page.tracks.count)")
+        check(page.tracks.allSatisfy { $0.duration > 0 }, "Страница альбома: у всех треков есть длительность")
+        check(page.tracks.allSatisfy { !$0.uploader.isEmpty }, "Страница альбома: у всех треков есть исполнитель")
+        check(page.coverURL != nil, "Страница альбома: есть обложка")
+        check(!page.artist.isEmpty, "Страница альбома: распознан исполнитель", page.artist)
+        if page.artistBrowseId == nil {
+            warn("Страница альбома: нет ссылки на исполнителя")
+        }
+        check(page.tracks.allSatisfy { $0.thumbnailUrl == page.coverURL?.absoluteString },
+              "Страница альбома: треки используют обложку альбома")
+        print("   «\(page.title)» — \(page.artist); \(page.subtitle); \(page.detail); треков: \(page.tracks.count); секций: \(page.sections.count)")
+        for track in page.tracks.prefix(3) {
+            print("   • \(track.title) — \(track.uploader) [\(track.id), \(track.duration)с]")
+        }
+        if page.tracks.isEmpty || page.title.isEmpty {
+            await dumpOutline(path: "browse", payload: ["browseId": album.id])
+        }
+    } else {
+        check(false, "Страница альбома загружается", "сетевая ошибка")
+    }
+} else {
+    check(false, "Страница альбома: нет альбома для проверки")
+}
+
+if let artist = firstArtist {
+    print("   исполнитель: \(artist.title) [\(artist.id)]")
+    if let page = await YouTubeMusicAPI.browse(id: artist.id) {
+        check(!page.title.isEmpty, "Страница исполнителя: есть название", page.title)
+        check(page.coverURL != nil, "Страница исполнителя: есть фото")
+        check(!page.tracks.isEmpty, "Страница исполнителя: популярные песни", "песен: \(page.tracks.count)")
+        check(!page.sections.isEmpty, "Страница исполнителя: есть подборки", "секций: \(page.sections.count)")
+        let albumItems = page.sections.flatMap(\.items).filter { $0.kind == .album }
+        check(!albumItems.isEmpty, "Страница исполнителя: в подборках есть альбомы", "альбомов: \(albumItems.count)")
+        check(albumItems.allSatisfy { $0.id.hasPrefix("MPREb_") }, "Страница исполнителя: альбомы вида MPREb_…")
+        print("   «\(page.title)»: \(page.subtitle); песен: \(page.tracks.count); секции: \(page.sections.map { "\($0.title) (\($0.items.count))" }.joined(separator: ", "))")
+        if page.sections.isEmpty || page.tracks.isEmpty {
+            await dumpOutline(path: "browse", payload: ["browseId": artist.id])
+        }
+    } else {
+        check(false, "Страница исполнителя загружается", "сетевая ошибка")
+    }
+} else {
+    check(false, "Страница исполнителя: нет исполнителя для проверки")
+}
+
+if let playlist = firstPlaylist {
+    print("   плейлист: \(playlist.title) [\(playlist.id)]")
+    let browseId = playlist.id.hasPrefix("VL") ? playlist.id : "VL" + playlist.id
+    if let page = await YouTubeMusicAPI.browse(id: browseId) {
+        check(!page.title.isEmpty, "Страница плейлиста: есть название", page.title)
+        check(!page.tracks.isEmpty, "Страница плейлиста: список треков", "треков: \(page.tracks.count)")
+        print("   «\(page.title)»: \(page.subtitle); треков: \(page.tracks.count)")
+        for track in page.tracks.prefix(3) {
+            print("   • \(track.title) — \(track.uploader) [\(track.id), \(track.duration)с]")
+        }
+        if page.tracks.isEmpty {
+            await dumpOutline(path: "browse", payload: ["browseId": browseId])
+        }
+    } else {
+        check(false, "Страница плейлиста загружается", "сетевая ошибка")
+    }
+} else {
+    warn("Страница плейлиста: в поиске нет плейлистов для проверки")
+}
+
+if let sections = await YouTubeMusicAPI.browseSections(id: "FEmusic_new_releases_albums") {
+    let albums = sections.flatMap(\.items).filter { $0.kind == .album }
+    check(!albums.isEmpty, "Новинки: есть альбомы", "секций: \(sections.count), альбомов: \(albums.count)")
+    if albums.isEmpty {
+        await dumpOutline(path: "browse", payload: ["browseId": "FEmusic_new_releases_albums"])
+    }
+} else {
+    check(false, "Новинки загружаются", "сетевая ошибка")
+}
+
 // MARK: - 4. Чарты (грузятся при создании сервиса)
 
 section("Чарты")

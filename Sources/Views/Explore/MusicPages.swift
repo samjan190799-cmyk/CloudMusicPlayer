@@ -1,0 +1,816 @@
+import SwiftUI
+
+// MARK: - Поиск по каталогу (альбомы, исполнители, плейлисты)
+
+/// Результаты поиска YouTube Music по альбомам, исполнителям и плейлистам.
+/// Песни и видео ведёт `YouTubeService`, здесь — всё остальное, у каждой вкладки своя пагинация.
+@MainActor
+final class MusicSearchModel: ObservableObject {
+    struct Bucket {
+        var items: [MusicItem] = []
+        var token: String? = nil
+        var isLoading = false
+        var failed = false
+    }
+
+    @Published private(set) var albums = Bucket()
+    @Published private(set) var artists = Bucket()
+    @Published private(set) var playlists = Bucket()
+
+    private var query = ""
+    private var generation = 0
+
+    func bucket(_ scope: MusicSearchScope) -> Bucket {
+        switch scope {
+        case .albums: return albums
+        case .artists: return artists
+        case .playlists: return playlists
+        default: return Bucket()
+        }
+    }
+
+    func search(query rawQuery: String, force: Bool = false) {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if trimmed == query && !force { return }
+
+        query = trimmed
+        generation += 1
+        let current = generation
+        for scope in [MusicSearchScope.artists, .albums, .playlists] {
+            update(scope) { $0 = Bucket(isLoading: true) }
+            Task { await load(scope, query: trimmed, token: nil, generation: current) }
+        }
+    }
+
+    func loadMore(_ scope: MusicSearchScope) {
+        let current = bucket(scope)
+        guard !current.isLoading, let token = current.token else { return }
+        update(scope) { $0.isLoading = true }
+        let gen = generation
+        let text = query
+        Task { await load(scope, query: text, token: token, generation: gen) }
+    }
+
+    private func load(_ scope: MusicSearchScope, query: String, token: String?, generation gen: Int) async {
+        let result = await YouTubeMusicAPI.search(query: query, scope: scope, continuation: token)
+        guard gen == generation else { return }
+        update(scope) { bucket in
+            bucket.isLoading = false
+            guard let result = result else {
+                bucket.failed = bucket.items.isEmpty
+                return
+            }
+            bucket.failed = false
+            let existing = Set(bucket.items.map(\.id))
+            bucket.items.append(contentsOf: result.items.filter { !existing.contains($0.id) })
+            bucket.token = result.items.isEmpty ? nil : result.nextToken
+        }
+    }
+
+    private func update(_ scope: MusicSearchScope, _ change: (inout Bucket) -> Void) {
+        switch scope {
+        case .albums: change(&albums)
+        case .artists: change(&artists)
+        case .playlists: change(&playlists)
+        default: break
+        }
+    }
+}
+
+// MARK: - Модель страницы
+
+@MainActor
+final class MusicPageModel: ObservableObject {
+    let browseId: String
+    @Published private(set) var page: MusicPage?
+    @Published private(set) var isLoading = false
+    @Published private(set) var failed = false
+
+    init(browseId: String) {
+        self.browseId = browseId
+    }
+
+    func load(force: Bool = false) async {
+        if isLoading { return }
+        if page != nil && !force { return }
+        isLoading = true
+        failed = false
+        let result = await YouTubeMusicAPI.browse(id: browseId)
+        isLoading = false
+        if let result = result, !(result.tracks.isEmpty && result.sections.isEmpty && result.title.isEmpty) {
+            page = result
+            // Название и длительность пригодятся, если ролик окажется недоступен и понадобится другая загрузка
+            for track in result.tracks {
+                YouTubeService.shared.rememberTrack(track)
+            }
+        } else {
+            failed = true
+        }
+    }
+}
+
+extension MusicItem {
+    /// Ключ обложки для карточек и строк
+    var artworkKey: ArtworkKey {
+        ArtworkKey(id: kind.rawValue + ":" + id, title: title, localCoverURL: nil, youTubeID: nil, remoteURL: thumbnailURL)
+    }
+}
+
+extension YouTubeTrack {
+    /// Трек для плеера
+    func playerTrack(sourceName: String = "YouTube Music") -> PlayerTrack {
+        PlayerTrack(
+            id: id,
+            title: title,
+            artist: uploader,
+            sourceName: sourceName,
+            localURL: nil,
+            remoteURL: nil,
+            googleFileId: nil,
+            localCoverURL: nil,
+            duration: duration > 0 ? Double(duration) : nil
+        )
+    }
+}
+
+// MARK: - Ссылка на элемент каталога
+
+/// Альбом и плейлист открывают страницу, исполнитель — страницу исполнителя, песня и видео — играют
+struct MusicItemLink<Label: View>: View {
+    let item: MusicItem
+    var plain = false
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        switch item.kind {
+        case .album, .playlist:
+            if plain {
+                NavigationLink {
+                    MusicCollectionView(seed: item)
+                } label: {
+                    label()
+                }
+                .buttonStyle(.plain)
+            } else {
+                NavigationLink {
+                    MusicCollectionView(seed: item)
+                } label: {
+                    label()
+                }
+                .buttonStyle(PressableButtonStyle())
+            }
+        case .artist:
+            if plain {
+                NavigationLink {
+                    MusicArtistView(seed: item)
+                } label: {
+                    label()
+                }
+                .buttonStyle(.plain)
+            } else {
+                NavigationLink {
+                    MusicArtistView(seed: item)
+                } label: {
+                    label()
+                }
+                .buttonStyle(PressableButtonStyle())
+            }
+        case .song, .video:
+            Button {
+                let track = item.youTubeTrack.playerTrack()
+                HapticManager.shared.triggerImpact(style: .medium)
+                TrackActions.playOrToggle(track, in: [track])
+            } label: {
+                label()
+            }
+            .buttonStyle(PressableButtonStyle())
+        }
+    }
+}
+
+/// Строка списка: альбом, исполнитель или плейлист
+struct MusicItemRow: View {
+    let item: MusicItem
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ArtworkView(
+                artwork: item.artworkKey,
+                cornerRadius: item.kind == .artist ? 27 : 8,
+                maxPixel: 160,
+                symbol: item.kind == .artist ? "music.mic" : nil
+            )
+            .frame(width: 54, height: 54)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.appRowTitle)
+                    .foregroundColor(Palette.textPrimary)
+                    .lineLimit(1)
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle)
+                        .font(.appSubheadline)
+                        .foregroundColor(Palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(Palette.textTertiary)
+        }
+        .padding(.vertical, 5)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Карточка карусели: альбом, исполнитель, плейлист или видео
+struct MusicItemCard: View {
+    let item: MusicItem
+    var width: CGFloat = 138
+    /// Своя обложка (например, сохранённая на устройстве)
+    var artwork: ArtworkKey? = nil
+
+    var body: some View {
+        VStack(alignment: item.kind == .artist ? .center : .leading, spacing: 8) {
+            ArtworkView(
+                artwork: artwork ?? item.artworkKey,
+                cornerRadius: item.kind == .artist ? width / 2 : 12,
+                maxPixel: width * 2.5,
+                symbol: item.kind == .artist ? "music.mic" : nil
+            )
+            .frame(width: width, height: item.kind == .video ? width * 0.5625 : width)
+            .shadow(color: Color.black.opacity(0.35), radius: 10, x: 0, y: 6)
+
+            VStack(alignment: item.kind == .artist ? .center : .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Palette.textPrimary)
+                    .lineLimit(1)
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle)
+                        .font(.system(size: 13))
+                        .foregroundColor(Palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(width: width, alignment: item.kind == .artist ? .center : .leading)
+        }
+        .frame(width: width, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Карусели страницы («Альбомы», «Синглы», «Похожие исполнители»…)
+struct MusicSectionsView: View {
+    let sections: [MusicSection]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            ForEach(sections) { section in
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeader(title: section.title)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 14) {
+                            ForEach(section.items) { item in
+                                MusicItemLink(item: item) {
+                                    MusicItemCard(item: item, width: item.kind == .video ? 190 : 138)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, Metrics.screenPadding)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Список треков страницы
+
+struct MusicTrackList: View {
+    let tracks: [YouTubeTrack]
+    /// Общая обложка (у альбома — обложка альбома)
+    var cover: ArtworkKey? = nil
+    var showsNumbers = false
+    var albumArtist = ""
+
+    @ObservedObject private var status = PlaybackStatus.shared
+
+    var body: some View {
+        let queue = tracks.map { $0.playerTrack() }
+
+        LazyVStack(spacing: 2) {
+            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                row(track, playerTrack: queue[index], index: index, queue: queue)
+            }
+        }
+    }
+
+    private func row(_ track: YouTubeTrack, playerTrack: PlayerTrack, index: Int, queue: [PlayerTrack]) -> some View {
+        let display = track.display
+        var subtitle = display.artist
+        if track.duration > 0 {
+            let time = Formatters.time(Double(track.duration))
+            subtitle = (display.artist.isEmpty || display.artist == albumArtist) ? time : "\(display.artist) · \(time)"
+        }
+
+        return Button {
+            HapticManager.shared.triggerImpact(style: .medium)
+            TrackActions.playOrToggle(playerTrack, in: queue)
+        } label: {
+            TrackRow(
+                artwork: cover ?? track.artworkKey,
+                title: display.title,
+                subtitle: subtitle,
+                isCurrent: status.isCurrent(track.id),
+                isPlaying: status.isPlayingTrack(track.id),
+                number: showsNumbers ? index + 1 : nil
+            ) {
+                HStack(spacing: 0) {
+                    LiveDownloadButton(trackID: track.id) {
+                        HapticManager.shared.triggerImpact(style: .light)
+                        DownloadManager.shared.downloadYouTubeTrack(track)
+                    }
+                    Menu {
+                        menu(for: track, playerTrack: playerTrack)
+                    } label: {
+                        MoreMenuLabel()
+                    }
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            menu(for: track, playerTrack: playerTrack)
+        }
+    }
+
+    private func menu(for track: YouTubeTrack, playerTrack: PlayerTrack) -> some View {
+        let downloads = DownloadManager.shared
+        var download: (() -> Void)? = nil
+        if !downloads.isDownloaded(trackId: track.id) && downloads.activeDownloads[track.id] == nil {
+            download = {
+                downloads.downloadYouTubeTrack(track)
+                AppRouter.shared.showToast("Загрузка началась", icon: "arrow.down.circle.fill")
+            }
+        }
+        return TrackMenuItems(track: playerTrack, onDownload: download)
+    }
+}
+
+// MARK: - Страница альбома или плейлиста
+
+struct MusicCollectionView: View {
+    let seed: MusicItem
+
+    @StateObject private var model: MusicPageModel
+    @ObservedObject private var saved = SavedAlbumsManager.shared
+
+    init(seed: MusicItem) {
+        self.seed = seed
+        _model = StateObject(wrappedValue: MusicPageModel(browseId: seed.id))
+    }
+
+    private var savedCollection: SavedCollection? {
+        saved.collection(id: seed.id)
+    }
+
+    private var tracks: [YouTubeTrack] {
+        if let page = model.page, !page.tracks.isEmpty {
+            return page.tracks
+        }
+        return savedCollection?.youTubeTracks ?? []
+    }
+
+    private var title: String {
+        if let title = model.page?.title, !title.isEmpty { return title }
+        return savedCollection?.title ?? seed.title
+    }
+
+    private var artistName: String {
+        if let artist = model.page?.artist, !artist.isEmpty { return artist }
+        if let artist = savedCollection?.artist, !artist.isEmpty { return artist }
+        return seed.artist
+    }
+
+    private var isAlbum: Bool {
+        (model.page?.kind ?? seed.kind) != .playlist
+    }
+
+    private var coverKey: ArtworkKey {
+        ArtworkKey(
+            id: seed.id,
+            title: title,
+            localCoverURL: savedCollection?.localCoverURL,
+            youTubeID: nil,
+            remoteURL: model.page?.coverURL ?? seed.thumbnailURL ?? savedCollection?.coverURL
+        )
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 22) {
+                header
+
+                if !tracks.isEmpty {
+                    actions
+                }
+
+                content
+            }
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .background(AppBackground(glow: GeneratedArtwork.colors(for: seed.id).0))
+        .appNavigationBar(title: "")
+        .task {
+            await model.load()
+        }
+    }
+
+    // MARK: Шапка
+
+    private var header: some View {
+        VStack(spacing: 14) {
+            ArtworkView(artwork: coverKey, cornerRadius: 16, maxPixel: 700)
+                .frame(width: 220, height: 220)
+                .shadow(color: Color.black.opacity(0.5), radius: 26, x: 0, y: 14)
+
+            VStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundColor(Palette.textPrimary)
+                    .multilineTextAlignment(.center)
+
+                artistLine
+
+                let info = infoLine
+                if !info.isEmpty {
+                    Text(info)
+                        .font(.appCaption)
+                        .foregroundColor(Palette.textTertiary)
+                        .multilineTextAlignment(.center)
+                }
+            }
+        }
+        .padding(.top, 8)
+        .padding(.horizontal, Metrics.screenPadding)
+    }
+
+    @ViewBuilder
+    private var artistLine: some View {
+        if !artistName.isEmpty {
+            if let artistID = model.page?.artistBrowseId ?? savedCollection?.artistBrowseId {
+                NavigationLink {
+                    MusicArtistView(
+                        seed: MusicItem(
+                            kind: .artist,
+                            id: artistID,
+                            title: artistName,
+                            subtitle: "",
+                            artist: artistName,
+                            thumbnailURL: nil,
+                            duration: 0
+                        )
+                    )
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(artistName)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
+                    }
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(Palette.textSecondary)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(artistName)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(Palette.textSecondary)
+            }
+        }
+    }
+
+    private var infoLine: String {
+        var parts: [String] = []
+        let subtitle = model.page?.subtitle ?? savedCollection?.subtitle ?? seed.subtitle
+        // Исполнитель уже показан отдельной строкой
+        let cleaned = subtitle
+            .components(separatedBy: " • ")
+            .filter { !$0.isEmpty && $0 != artistName }
+            .joined(separator: " • ")
+        if !cleaned.isEmpty { parts.append(cleaned) }
+        if let detail = model.page?.detail, !detail.isEmpty {
+            parts.append(detail)
+        } else if !tracks.isEmpty {
+            parts.append(Formatters.tracks(tracks.count))
+        }
+        return parts.joined(separator: " • ")
+    }
+
+    // MARK: Кнопки
+
+    private var actions: some View {
+        let queue = tracks.map { $0.playerTrack() }
+        let isSaved = savedCollection != nil
+
+        return VStack(spacing: 12) {
+            PlayShuffleButtons {
+                AudioPlayerManager.shared.playInOrder(queue)
+            } onShuffle: {
+                AudioPlayerManager.shared.playShuffled(queue)
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    toggleSaved()
+                } label: {
+                    Label(isSaved ? "В медиатеке" : "В медиатеку", systemImage: isSaved ? "checkmark" : "plus")
+                }
+                .buttonStyle(SecondaryCapsuleButtonStyle())
+                .disabled(!isSaved && model.page == nil)
+
+                Button {
+                    downloadAll()
+                } label: {
+                    Label("Скачать всё", systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(SecondaryCapsuleButtonStyle())
+            }
+        }
+        .padding(.horizontal, Metrics.screenPadding)
+    }
+
+    private func toggleSaved() {
+        if saved.isSaved(seed.id) {
+            saved.remove(id: seed.id)
+            HapticManager.shared.triggerImpact(style: .light)
+            AppRouter.shared.showToast("Убрано из медиатеки", icon: "minus.circle.fill")
+        } else if let page = model.page {
+            saved.save(page: page, fallback: seed)
+            HapticManager.shared.triggerNotification(type: .success)
+            AppRouter.shared.showToast(
+                isAlbum ? "Альбом добавлен в медиатеку" : "Плейлист добавлен в медиатеку",
+                icon: "checkmark.circle.fill"
+            )
+        }
+    }
+
+    private func downloadAll() {
+        let downloads = DownloadManager.shared
+        var started = 0
+        for track in tracks where !downloads.isDownloaded(trackId: track.id) && downloads.activeDownloads[track.id] == nil {
+            downloads.downloadYouTubeTrack(track)
+            started += 1
+        }
+        if started > 0 {
+            HapticManager.shared.triggerNotification(type: .success)
+            AppRouter.shared.showToast("Скачиваем \(Formatters.tracks(started))", icon: "arrow.down.circle.fill")
+        } else {
+            AppRouter.shared.showToast("Всё уже скачано", icon: "checkmark.circle.fill")
+        }
+    }
+
+    // MARK: Содержимое
+
+    @ViewBuilder
+    private var content: some View {
+        if tracks.isEmpty {
+            if model.isLoading || (model.page == nil && !model.failed) {
+                HStack {
+                    Spacer()
+                    ProgressView()
+                        .padding(.vertical, 40)
+                    Spacer()
+                }
+            } else {
+                EmptyStateView(
+                    icon: "wifi.exclamationmark",
+                    title: "Не получилось загрузить",
+                    message: "Проверьте интернет и попробуйте ещё раз.",
+                    actionTitle: "Повторить"
+                ) {
+                    Task { await model.load(force: true) }
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 26) {
+                MusicTrackList(
+                    tracks: tracks,
+                    cover: isAlbum ? coverKey : nil,
+                    showsNumbers: isAlbum,
+                    albumArtist: artistName
+                )
+                .padding(.horizontal, Metrics.screenPadding)
+
+                if let description = model.page?.description, !description.isEmpty {
+                    Text(description)
+                        .font(.appSubheadline)
+                        .foregroundColor(Palette.textSecondary)
+                        .lineLimit(6)
+                        .padding(.horizontal, Metrics.screenPadding)
+                }
+
+                if let sections = model.page?.sections, !sections.isEmpty {
+                    MusicSectionsView(sections: sections)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Страница исполнителя
+
+struct MusicArtistView: View {
+    let seed: MusicItem
+
+    @StateObject private var model: MusicPageModel
+    @State private var showsAllSongs = false
+
+    init(seed: MusicItem) {
+        self.seed = seed
+        _model = StateObject(wrappedValue: MusicPageModel(browseId: seed.id))
+    }
+
+    private var name: String {
+        if let title = model.page?.title, !title.isEmpty { return title }
+        return seed.title
+    }
+
+    private var coverKey: ArtworkKey {
+        ArtworkKey(
+            id: seed.id,
+            title: name,
+            localCoverURL: nil,
+            youTubeID: nil,
+            remoteURL: model.page?.coverURL ?? seed.thumbnailURL
+        )
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 22) {
+                header
+
+                if let page = model.page {
+                    loaded(page)
+                } else if model.failed {
+                    EmptyStateView(
+                        icon: "wifi.exclamationmark",
+                        title: "Не получилось загрузить",
+                        message: "Проверьте интернет и попробуйте ещё раз.",
+                        actionTitle: "Повторить"
+                    ) {
+                        Task { await model.load(force: true) }
+                    }
+                } else {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                            .padding(.vertical, 40)
+                        Spacer()
+                    }
+                }
+            }
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .background(AppBackground(glow: GeneratedArtwork.colors(for: seed.id).0))
+        .appNavigationBar(title: "")
+        .task {
+            await model.load()
+        }
+    }
+
+    private var header: some View {
+        VStack(spacing: 14) {
+            ArtworkView(artwork: coverKey, cornerRadius: 90, maxPixel: 500, symbol: "music.mic")
+                .frame(width: 180, height: 180)
+                .shadow(color: Color.black.opacity(0.5), radius: 26, x: 0, y: 14)
+
+            VStack(spacing: 5) {
+                Text(name)
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundColor(Palette.textPrimary)
+                    .multilineTextAlignment(.center)
+                if let subtitle = model.page?.subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.appCaption)
+                        .foregroundColor(Palette.textTertiary)
+                }
+            }
+        }
+        .padding(.top, 8)
+        .padding(.horizontal, Metrics.screenPadding)
+    }
+
+    @ViewBuilder
+    private func loaded(_ page: MusicPage) -> some View {
+        let queue = page.tracks.map { $0.playerTrack() }
+
+        if !page.tracks.isEmpty {
+            PlayShuffleButtons {
+                AudioPlayerManager.shared.playInOrder(queue)
+            } onShuffle: {
+                AudioPlayerManager.shared.playShuffled(queue)
+            }
+            .padding(.horizontal, Metrics.screenPadding)
+
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader(
+                    title: "Популярные песни",
+                    actionTitle: page.tracks.count > 5 ? (showsAllSongs ? "Свернуть" : "Все") : nil
+                ) {
+                    withAnimation { showsAllSongs.toggle() }
+                }
+                MusicTrackList(
+                    tracks: showsAllSongs ? page.tracks : Array(page.tracks.prefix(5)),
+                    albumArtist: name
+                )
+                .padding(.horizontal, Metrics.screenPadding)
+            }
+        }
+
+        if !page.sections.isEmpty {
+            MusicSectionsView(sections: page.sections)
+        }
+
+        if !page.description.isEmpty {
+            Text(page.description)
+                .font(.appSubheadline)
+                .foregroundColor(Palette.textSecondary)
+                .lineLimit(8)
+                .padding(.horizontal, Metrics.screenPadding)
+        }
+
+        if page.tracks.isEmpty && page.sections.isEmpty {
+            EmptyStateView(
+                icon: "music.mic",
+                title: "Пока пусто",
+                message: "У этого исполнителя нет доступной музыки."
+            )
+        }
+    }
+}
+
+// MARK: - Новинки
+
+/// Новые альбомы YouTube Music
+struct NewReleasesView: View {
+    @StateObject private var model = MusicPageModel(browseId: "FEmusic_new_releases_albums")
+
+    private var items: [MusicItem] {
+        var seen = Set<String>()
+        var result: [MusicItem] = []
+        for section in model.page?.sections ?? [] {
+            for item in section.items where item.kind == .album && seen.insert(item.id).inserted {
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    var body: some View {
+        Group {
+            if items.isEmpty {
+                if model.failed {
+                    EmptyStateView(
+                        icon: "wifi.exclamationmark",
+                        title: "Не получилось загрузить",
+                        message: "Проверьте интернет и попробуйте ещё раз.",
+                        actionTitle: "Повторить"
+                    ) {
+                        Task { await model.load(force: true) }
+                    }
+                } else {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                            .padding(.vertical, 40)
+                        Spacer()
+                    }
+                }
+            } else {
+                let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeader(title: "Новые альбомы", subtitle: "YouTube Music")
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                        ForEach(items) { item in
+                            MusicItemLink(item: item) {
+                                MusicItemCard(item: item, width: 156)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, Metrics.screenPadding)
+                }
+            }
+        }
+        .task {
+            await model.load()
+        }
+    }
+}

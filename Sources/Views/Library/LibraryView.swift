@@ -20,6 +20,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 /// Разделы медиатеки
 enum LibrarySection: String, CaseIterable, Identifiable {
     case songs
+    case albums
     case artists
     case playlists
 
@@ -28,6 +29,7 @@ enum LibrarySection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .songs: return "Песни"
+        case .albums: return "Альбомы"
         case .artists: return "Исполнители"
         case .playlists: return "Плейлисты"
         }
@@ -39,6 +41,7 @@ struct LibraryView: View {
     @ObservedObject private var store = LibraryStore.shared
     @ObservedObject private var scanner = DeviceMediaScanner.shared
     @ObservedObject private var playlists = PlaylistManager.shared
+    @ObservedObject private var savedAlbums = SavedAlbumsManager.shared
     @ObservedObject private var status = PlaybackStatus.shared
 
     @AppStorage("librarySort") private var sortRaw = LibrarySort.recent.rawValue
@@ -68,6 +71,8 @@ struct LibraryView: View {
                     switch section {
                     case .songs:
                         songsSection(tracks)
+                    case .albums:
+                        albumsSection
                     case .artists:
                         artistsSection(tracks)
                     case .playlists:
@@ -306,6 +311,44 @@ struct LibraryView: View {
         }
         HapticManager.shared.triggerNotification(type: .success)
         AppRouter.shared.showToast("Трек удалён", icon: "trash.fill")
+    }
+
+    // MARK: - Альбомы
+
+    @ViewBuilder
+    private var albumsSection: some View {
+        let items = savedAlbums.collections
+        if items.isEmpty {
+            EmptyStateView(
+                icon: "square.stack.fill",
+                title: "Альбомов пока нет",
+                message: "Найдите альбом или плейлист в поиске и нажмите «В медиатеку» — он появится здесь.",
+                actionTitle: "Найти музыку"
+            ) {
+                AppRouter.shared.select(.search)
+            }
+        } else {
+            let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+                ForEach(items) { collection in
+                    NavigationLink {
+                        MusicCollectionView(seed: collection.musicItem)
+                    } label: {
+                        MusicItemCard(item: collection.musicItem, width: 160, artwork: collection.artworkKey)
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            savedAlbums.remove(id: collection.id)
+                            AppRouter.shared.showToast("Убрано из медиатеки", icon: "minus.circle.fill")
+                        } label: {
+                            Label("Убрать из медиатеки", systemImage: "minus.circle")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, Metrics.screenPadding)
+        }
     }
 
     // MARK: - Исполнители

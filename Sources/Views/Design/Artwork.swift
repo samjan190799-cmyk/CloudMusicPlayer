@@ -102,15 +102,18 @@ struct ArtworkKey: Hashable {
     let title: String
     let localCoverURL: URL?
     let youTubeID: String?
+    /// Любая картинка из сети (обложки альбомов, исполнителей, плейлистов YouTube Music)
+    var remoteURL: URL? = nil
 
     var cacheID: String {
         if let url = localCoverURL { return "file:" + url.path }
         if let ytID = youTubeID { return "yt:" + ytID }
+        if let url = remoteURL { return "url:" + url.absoluteString }
         return "none:" + id
     }
 
     var hasRemoteOrLocalImage: Bool {
-        localCoverURL != nil || youTubeID != nil
+        localCoverURL != nil || youTubeID != nil || remoteURL != nil
     }
 }
 
@@ -178,6 +181,8 @@ enum ArtworkLoader {
             result = downsampledImage(at: url, maxPixel: maxPixel)
         } else if let ytID = key.youTubeID {
             result = await youTubeImage(videoID: ytID)
+        } else if let url = key.remoteURL {
+            result = await remoteImage(at: url)
         }
 
         if let image = result {
@@ -198,6 +203,25 @@ enum ArtworkLoader {
         ] as CFDictionary
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions) else { return nil }
         return UIImage(cgImage: cgImage)
+    }
+
+    /// Картинка по произвольной ссылке (с одной повторной попыткой)
+    static func remoteImage(at url: URL) async -> UIImage? {
+        for attempt in 0..<2 {
+            if Task.isCancelled { return nil }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 10
+            if let result = try? await URLSession.shared.data(for: request),
+               let http = result.1 as? HTTPURLResponse,
+               http.statusCode == 200,
+               let image = UIImage(data: result.0) {
+                return image
+            }
+            if attempt == 0 {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+        }
+        return nil
     }
 
     /// Обложка YouTube с цепочкой качеств maxres → hq → mq → sd
