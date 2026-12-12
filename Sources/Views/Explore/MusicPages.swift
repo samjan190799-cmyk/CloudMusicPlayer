@@ -237,7 +237,7 @@ struct MusicItemRow: View {
         HStack(spacing: 12) {
             ArtworkView(
                 artwork: item.artworkKey,
-                cornerRadius: item.kind.isRound ? 27 : 8,
+                cornerRadius: item.kind.isRound ? 27 : 14,
                 maxPixel: 160,
                 symbol: item.kind.isRound ? "music.mic" : nil
             )
@@ -267,11 +267,11 @@ struct MusicItemRow: View {
     }
 }
 
-/// Карточка карусели. Альбом, плейлист и видео — «конверт» в цвете обложки,
-/// исполнитель и канал — круглое фото с мягким ореолом того же цвета.
+/// Карточка карусели. Альбом, плейлист и видео — обложка с названием прямо на ней и белой кнопкой ▶,
+/// исполнитель и канал — круглое фото с мягким ореолом цвета фото.
 struct MusicItemCard: View {
     let item: MusicItem
-    var width: CGFloat = 138
+    var width: CGFloat = 140
     /// Своя обложка (например, сохранённая на устройстве)
     var artwork: ArtworkKey? = nil
 
@@ -285,16 +285,16 @@ struct MusicItemCard: View {
         if item.kind.isRound {
             roundCard
         } else {
-            sleeveCard
+            coverCard
         }
     }
 
-    private func artworkView(cornerRadius: CGFloat, side: CGFloat, height: CGFloat) -> some View {
+    private func artworkView(cornerRadius: CGFloat, width: CGFloat, height: CGFloat) -> some View {
         let current = key
         return ArtworkView(
             artwork: current,
             cornerRadius: cornerRadius,
-            maxPixel: side * 2.5,
+            maxPixel: max(width, height) * 2.5,
             symbol: item.kind.isRound ? "music.mic" : nil
         ) { image in
             let loaded = ArtworkColor.palette(from: image, cacheKey: current.cacheID)
@@ -302,57 +302,68 @@ struct MusicItemCard: View {
                 withAnimation(.easeOut(duration: 0.35)) { palette = loaded }
             }
         }
-        .frame(width: side, height: height)
+        .frame(width: width, height: height)
     }
 
-    private var sleeveCard: some View {
-        let inset: CGFloat = 7
-        let side = width - inset * 2
-        let current = palette ?? ArtworkColor.initialPalette(for: key)
+    private var coverCard: some View {
+        let height = item.kind == .video ? width * 0.5625 : width
 
-        return VStack(alignment: .leading, spacing: 9) {
-            artworkView(cornerRadius: 11, side: side, height: item.kind == .video ? side * 0.5625 : side)
+        return VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .bottom) {
+                artworkView(cornerRadius: 22, width: width, height: height)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(Palette.textPrimary)
-                    .lineLimit(1)
-                Text(item.subtitle.isEmpty ? " " : item.subtitle)
-                    .font(.system(size: 12.5))
-                    .foregroundColor((current?.ink ?? Color.white).opacity(0.66))
-                    .lineLimit(1)
+                LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.5)], startPoint: .center, endPoint: .bottom)
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+
+                HStack(alignment: .bottom, spacing: 6) {
+                    Text(item.title)
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .foregroundColor(.white)
+                        .lineLimit(2)
+                        .shadow(color: Color.black.opacity(0.25), radius: 4, x: 0, y: 1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(Palette.textPrimary)
+                        .offset(x: 1)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Color.white))
+                }
+                .padding(10)
             }
-            .padding(.horizontal, 3)
-            .padding(.bottom, 3)
+            .frame(width: width, height: height)
+            .shadow(color: (palette?.accent ?? Palette.shadow).opacity(palette == nil ? 1 : 0.25), radius: 12, x: 0, y: 6)
+
+            Text(item.subtitle.isEmpty ? " " : item.subtitle)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(Palette.textSecondary)
+                .lineLimit(1)
+                .padding(.horizontal, 4)
         }
-        .padding(inset)
         .frame(width: width, alignment: .leading)
-        .sleeveBackground(current, cornerRadius: 17)
         .contentShape(Rectangle())
     }
 
     private var roundCard: some View {
-        let current = palette ?? ArtworkColor.initialPalette(for: key)
-
-        return VStack(alignment: .center, spacing: 9) {
-            artworkView(cornerRadius: width / 2, side: width, height: width)
+        VStack(alignment: .center, spacing: 9) {
+            artworkView(cornerRadius: width / 2, width: width, height: width)
+                .overlay(Circle().strokeBorder(Color.white, lineWidth: 3))
                 .background(
                     Circle()
-                        .fill((current?.glow ?? Color.clear).opacity(0.55))
-                        .blur(radius: 18)
-                        .scaleEffect(0.92)
-                        .offset(y: 8)
+                        .fill((palette?.soft ?? Color.clear).opacity(0.9))
+                        .scaleEffect(1.12)
+                        .blur(radius: 14)
                 )
+                .shadow(color: Palette.shadow, radius: 10, x: 0, y: 5)
 
             VStack(alignment: .center, spacing: 2) {
                 Text(item.title)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
                     .foregroundColor(Palette.textPrimary)
                     .lineLimit(1)
                 if !item.subtitle.isEmpty {
                     Text(item.subtitle)
-                        .font(.system(size: 12.5))
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundColor(Palette.textSecondary)
                         .lineLimit(1)
                 }
@@ -600,7 +611,7 @@ struct MusicCollectionView: View {
                 }
             }
             .frame(width: 236, height: 236)
-            .shadow(color: (pagePalette?.base ?? Color.black).opacity(0.9), radius: 30, x: 0, y: 18)
+            .shadow(color: (pagePalette?.accent ?? Palette.shadow).opacity(0.35), radius: 28, x: 0, y: 16)
 
             VStack(spacing: 6) {
                 let eyebrow = eyebrowText
@@ -875,7 +886,7 @@ struct MusicArtistView: View {
                 }
             }
             .frame(width: 190, height: 190)
-            .shadow(color: (pagePalette?.base ?? Color.black).opacity(0.9), radius: 30, x: 0, y: 18)
+            .shadow(color: (pagePalette?.accent ?? Palette.shadow).opacity(0.35), radius: 28, x: 0, y: 16)
 
             VStack(spacing: 6) {
                 Eyebrow(text: "Исполнитель", color: (pagePalette?.ink ?? Palette.textSecondary).opacity(0.8))

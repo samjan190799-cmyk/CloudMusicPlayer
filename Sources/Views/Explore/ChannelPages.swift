@@ -170,7 +170,7 @@ struct YouTubeChannelView: View {
                 }
             }
             .frame(width: 170, height: 170)
-            .shadow(color: (pagePalette?.base ?? Color.black).opacity(0.9), radius: 30, x: 0, y: 18)
+            .shadow(color: (pagePalette?.accent ?? Palette.shadow).opacity(0.35), radius: 28, x: 0, y: 16)
 
             VStack(spacing: 6) {
                 Eyebrow(text: "Канал", color: (pagePalette?.ink ?? Palette.textSecondary).opacity(0.8))

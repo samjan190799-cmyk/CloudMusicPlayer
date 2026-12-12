@@ -457,7 +457,7 @@ private struct ArtistCell: View {
                 .clipShape(Circle())
             }
             .aspectRatio(1, contentMode: .fit)
-            .shadow(color: Color.black.opacity(0.3), radius: 8, x: 0, y: 4)
+            .shadow(color: Palette.shadow, radius: 10, x: 0, y: 5)
 
             VStack(spacing: 2) {
                 Text(artist.name)
@@ -487,7 +487,7 @@ struct ArtistDetailView: View {
                         ArtworkView(artwork: cover.artworkKey, cornerRadius: 90, maxPixel: 540)
                             .frame(width: 180, height: 180)
                             .clipShape(Circle())
-                            .shadow(color: Color.black.opacity(0.45), radius: 24, x: 0, y: 12)
+                            .shadow(color: Palette.shadow, radius: 24, x: 0, y: 12)
                     }
                     Text(artist.name)
                         .font(.system(size: 28, weight: .bold))

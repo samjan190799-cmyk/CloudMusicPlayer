@@ -39,7 +39,7 @@ struct InstructionSteps: View {
                 HStack(alignment: .top, spacing: 10) {
                     Text("\(index + 1)")
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(.black)
+                        .foregroundColor(.white)
                         .frame(width: 20, height: 20)
                         .background(Circle().fill(accent))
                     Text(step)
@@ -160,7 +160,7 @@ struct TelegramConnectForm: View {
                 HStack(spacing: 8) {
                     if service.isLoading {
                         ProgressView()
-                            .tint(.black)
+                            .tint(.white)
                     }
                     Text("Подключить бота")
                 }

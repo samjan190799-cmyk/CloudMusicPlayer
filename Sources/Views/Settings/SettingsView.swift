@@ -91,11 +91,11 @@ struct SettingsView: View {
                                         .frame(width: 34, height: 34)
                                     if accentRaw == theme.rawValue {
                                         Circle()
-                                            .strokeBorder(Color.white, lineWidth: 2.5)
+                                            .strokeBorder(theme.color.opacity(0.45), lineWidth: 2.5)
                                             .frame(width: 44, height: 44)
                                         Image(systemName: "checkmark")
                                             .font(.system(size: 13, weight: .heavy))
-                                            .foregroundColor(.black)
+                                            .foregroundColor(.white)
                                     }
                                 }
                                 .frame(width: 44, height: 44)

@@ -30,23 +30,24 @@ enum GeneratedArtwork {
         let orb2Position: CGPoint
     }
 
+    /// (верх, низ, «солнце», второе «солнце») — пастель средней яркости, белый текст читается
     private static let palettes: [(Color, Color, Color, Color)] = [
-        // сумерки
-        (Color(red: 0.34, green: 0.22, blue: 0.38), Color(red: 0.10, green: 0.08, blue: 0.16), Color(red: 0.93, green: 0.56, blue: 0.47), Color(red: 0.55, green: 0.42, blue: 0.84)),
-        // океан
-        (Color(red: 0.13, green: 0.28, blue: 0.37), Color(red: 0.04, green: 0.09, blue: 0.14), Color(red: 0.43, green: 0.78, blue: 0.82), Color(red: 0.30, green: 0.46, blue: 0.86)),
-        // лес
-        (Color(red: 0.17, green: 0.30, blue: 0.25), Color(red: 0.05, green: 0.10, blue: 0.08), Color(red: 0.76, green: 0.84, blue: 0.50), Color(red: 0.33, green: 0.68, blue: 0.56)),
-        // угли
-        (Color(red: 0.39, green: 0.19, blue: 0.15), Color(red: 0.12, green: 0.05, blue: 0.05), Color(red: 0.98, green: 0.64, blue: 0.40), Color(red: 0.82, green: 0.34, blue: 0.38)),
-        // слива
-        (Color(red: 0.30, green: 0.16, blue: 0.30), Color(red: 0.09, green: 0.05, blue: 0.10), Color(red: 0.88, green: 0.53, blue: 0.75), Color(red: 0.52, green: 0.38, blue: 0.84)),
+        // сирень
+        (Color(red: 0.62, green: 0.58, blue: 0.86), Color(red: 0.42, green: 0.38, blue: 0.70), Color(red: 0.98, green: 0.78, blue: 0.86), Color(red: 0.70, green: 0.84, blue: 0.98)),
+        // море
+        (Color(red: 0.46, green: 0.74, blue: 0.80), Color(red: 0.26, green: 0.50, blue: 0.62), Color(red: 0.86, green: 0.97, blue: 0.90), Color(red: 0.62, green: 0.74, blue: 0.98)),
+        // мята
+        (Color(red: 0.52, green: 0.80, blue: 0.70), Color(red: 0.28, green: 0.56, blue: 0.50), Color(red: 0.97, green: 0.95, blue: 0.74), Color(red: 0.70, green: 0.92, blue: 0.84)),
+        // персик
+        (Color(red: 0.96, green: 0.70, blue: 0.60), Color(red: 0.80, green: 0.46, blue: 0.46), Color(red: 1.00, green: 0.90, blue: 0.70), Color(red: 0.98, green: 0.66, blue: 0.74)),
+        // пудра
+        (Color(red: 0.92, green: 0.64, blue: 0.76), Color(red: 0.68, green: 0.40, blue: 0.60), Color(red: 1.00, green: 0.86, blue: 0.86), Color(red: 0.78, green: 0.70, blue: 0.98)),
         // песок
-        (Color(red: 0.40, green: 0.33, blue: 0.24), Color(red: 0.13, green: 0.10, blue: 0.08), Color(red: 0.96, green: 0.80, blue: 0.57), Color(red: 0.80, green: 0.56, blue: 0.42)),
-        // сталь
-        (Color(red: 0.22, green: 0.26, blue: 0.34), Color(red: 0.07, green: 0.08, blue: 0.11), Color(red: 0.66, green: 0.76, blue: 0.94), Color(red: 0.88, green: 0.70, blue: 0.80)),
-        // мох
-        (Color(red: 0.26, green: 0.30, blue: 0.19), Color(red: 0.08, green: 0.09, blue: 0.05), Color(red: 0.90, green: 0.85, blue: 0.52), Color(red: 0.52, green: 0.74, blue: 0.46))
+        (Color(red: 0.88, green: 0.76, blue: 0.58), Color(red: 0.66, green: 0.52, blue: 0.40), Color(red: 1.00, green: 0.94, blue: 0.76), Color(red: 0.96, green: 0.74, blue: 0.62)),
+        // небо
+        (Color(red: 0.58, green: 0.72, blue: 0.94), Color(red: 0.34, green: 0.48, blue: 0.80), Color(red: 0.90, green: 0.94, blue: 1.00), Color(red: 0.96, green: 0.78, blue: 0.88)),
+        // олива
+        (Color(red: 0.70, green: 0.78, blue: 0.56), Color(red: 0.46, green: 0.56, blue: 0.36), Color(red: 0.98, green: 0.94, blue: 0.70), Color(red: 0.66, green: 0.86, blue: 0.70))
     ]
 
     static func style(for seed: String) -> Style {
@@ -70,11 +71,11 @@ enum GeneratedArtwork {
     /// Пара цветов (светлый, тёмный) — для свечения и подложек
     static func colors(for seed: String) -> (Color, Color) {
         let current = Self.style(for: seed)
-        return (current.orb, current.bottom)
+        return (current.top, current.bottom)
     }
 
     static func baseUIColor(for seed: String) -> UIColor {
-        UIColor(Self.style(for: seed).orb)
+        UIColor(Self.style(for: seed).top)
     }
 }
 
@@ -107,14 +108,16 @@ struct GeneratedCover: View {
                 if let symbol = symbol {
                     Image(systemName: symbol)
                         .font(.system(size: side * 0.32, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.88))
+                        .foregroundColor(.white.opacity(0.92))
+                        .shadow(color: Color.black.opacity(0.15), radius: 3, x: 0, y: 1)
                 } else if side >= 96 {
                     // Крупная обложка — как постер: название в нижнем углу
                     VStack(alignment: .leading, spacing: 0) {
                         Spacer(minLength: 0)
                         Text(cleanTitle)
                             .font(.system(size: max(side * 0.105, 11), weight: .bold))
-                            .foregroundColor(.white.opacity(0.94))
+                            .foregroundColor(.white.opacity(0.96))
+                            .shadow(color: Color.black.opacity(0.18), radius: 4, x: 0, y: 1)
                             .lineLimit(3)
                             .minimumScaleFactor(0.7)
                             .multilineTextAlignment(.leading)
@@ -124,7 +127,8 @@ struct GeneratedCover: View {
                 } else {
                     Text(initial)
                         .font(.system(size: side * 0.38, weight: .semibold, design: .rounded))
-                        .foregroundColor(.white.opacity(0.88))
+                        .foregroundColor(.white.opacity(0.94))
+                        .shadow(color: Color.black.opacity(0.15), radius: 3, x: 0, y: 1)
                         .minimumScaleFactor(0.5)
                 }
             }
@@ -147,43 +151,57 @@ struct GeneratedCover: View {
 
 // MARK: - Палитра обложки
 
-/// Приглушённая палитра, взятая из обложки: у каждого трека и альбома свой «конверт».
-/// Цвета намеренно спокойные — подбираются к обложке, а не копируют её яркость.
+/// Палитра, взятая из обложки: у каждого трека и альбома свой экран.
+/// Цвета пастельные — подбираются к обложке, а не копируют её яркость.
 struct ArtworkPalette: Equatable {
-    /// Глубокий тон — фон страницы и карточки
-    let base: Color
-    /// Мягкое свечение
-    let glow: Color
-    /// Светлый пастельный акцент — кнопки, индикаторы (на нём читается тёмный текст)
+    /// Почти белый оттенок обложки — фон страницы
+    let wash: Color
+    /// Пастель — пятна фона, подложки карточек
+    let soft: Color
+    /// Насыщенная пастель — верх фона плеера
+    let tint: Color
+    /// Глубокий тон — низ фона плеера
+    let deep: Color
+    /// Акцент на светлом: кнопки, индикаторы (на нём читается белый текст)
     let accent: Color
-    /// Светлый тонированный цвет для второстепенного текста
+    /// Контрастная пастель — круглая кнопка воспроизведения в плеере
+    let contrast: Color
+    /// Тёмный тонированный цвет для текста на светлом фоне
     let ink: Color
 
-    static let neutral = ArtworkPalette(
-        base: Color(white: 0.16),
-        glow: Color(white: 0.40),
-        accent: Color(white: 0.86),
-        ink: Color(white: 0.80)
-    )
+    static let neutral = ArtworkPalette.from(UIColor(red: 0.55, green: 0.56, blue: 0.70, alpha: 1))
 
     static func from(_ color: UIColor) -> ArtworkPalette {
         var hue: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, alpha: CGFloat = 0
         color.getHue(&hue, saturation: &sat, brightness: &bri, alpha: &alpha)
 
-        // Почти серая обложка — спокойная тёплая серая палитра
+        func make(_ h: CGFloat, _ s: CGFloat, _ b: CGFloat) -> Color {
+            var wrapped = h.truncatingRemainder(dividingBy: 1)
+            if wrapped < 0 { wrapped += 1 }
+            return Color(UIColor(hue: wrapped, saturation: min(max(s, 0), 1), brightness: min(max(b, 0), 1), alpha: 1))
+        }
+
+        // Почти серая обложка — спокойная сиренево-серая палитра с тёплым контрастом
         if sat < 0.1 {
+            let h: CGFloat = 0.68
             return ArtworkPalette(
-                base: Color(UIColor(hue: hue, saturation: sat, brightness: 0.22, alpha: 1)),
-                glow: Color(UIColor(hue: hue, saturation: sat, brightness: 0.42, alpha: 1)),
-                accent: Color(UIColor(hue: hue, saturation: min(sat, 0.06), brightness: 0.88, alpha: 1)),
-                ink: Color(UIColor(hue: hue, saturation: min(sat, 0.05), brightness: 0.82, alpha: 1))
+                wash: make(h, 0.03, 0.97),
+                soft: make(h, 0.08, 0.9),
+                tint: make(h, 0.1, 0.62),
+                deep: make(h, 0.14, 0.34),
+                accent: make(h, 0.18, 0.42),
+                contrast: make(0.04, 0.38, 0.96),
+                ink: make(h, 0.12, 0.24)
             )
         }
         return ArtworkPalette(
-            base: Color(UIColor(hue: hue, saturation: min(sat, 0.5) * 0.85, brightness: 0.27, alpha: 1)),
-            glow: Color(UIColor(hue: hue, saturation: min(sat, 0.55), brightness: 0.56, alpha: 1)),
-            accent: Color(UIColor(hue: hue, saturation: min(max(sat * 0.6, 0.26), 0.48), brightness: 0.9, alpha: 1)),
-            ink: Color(UIColor(hue: hue, saturation: 0.14, brightness: 0.9, alpha: 1))
+            wash: make(hue, min(sat, 0.5) * 0.28, 0.97),
+            soft: make(hue, min(sat, 0.6) * 0.55, 0.93),
+            tint: make(hue, min(max(sat * 0.75, 0.26), 0.48), 0.7),
+            deep: make(hue, min(max(sat * 0.8, 0.3), 0.55), 0.4),
+            accent: make(hue, min(max(sat, 0.45), 0.66), 0.56),
+            contrast: make(hue + 0.42, 0.42, 0.96),
+            ink: make(hue, min(max(sat, 0.3), 0.5), 0.26)
         )
     }
 
@@ -419,7 +437,7 @@ struct ArtworkView: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5)
+                .strokeBorder(Color.black.opacity(0.05), lineWidth: 0.5)
         )
         .task(id: artwork.cacheID) {
             guard artwork.hasRemoteOrLocalImage else {

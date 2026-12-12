@@ -120,7 +120,7 @@ struct PlaylistDetailView: View {
                 VStack(spacing: 14) {
                     PlaylistArtwork(playlist: playlist, cornerRadius: 16)
                         .frame(width: 220, height: 220)
-                        .shadow(color: Color.black.opacity(0.5), radius: 26, x: 0, y: 14)
+                        .shadow(color: pagePalette.accent.opacity(0.3), radius: 26, x: 0, y: 14)
 
                     VStack(spacing: 4) {
                         Eyebrow(text: isFavorites ? "Ваше избранное" : "Ваш плейлист", color: pagePalette.ink.opacity(0.8))

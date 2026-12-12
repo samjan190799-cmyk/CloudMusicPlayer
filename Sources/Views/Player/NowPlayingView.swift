@@ -2,8 +2,9 @@ import SwiftUI
 import MediaPlayer
 import AVKit
 
-/// Полноэкранный плеер. Фон и акценты берут цвет из обложки текущего трека.
-/// Свайп вниз — свернуть, свайп по обложке влево/вправо — переключить трек.
+/// Полноэкранный плеер. Обложка занимает верх экрана и плавно перетекает в фон своего цвета —
+/// у каждого трека получается свой экран. Вместо полосы прогресса — «волна».
+/// Свайп вниз — свернуть, свайп по обложке влево/вправо — переключить трек, двойной тап — в избранное.
 struct NowPlayingView: View {
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var artwork = NowPlayingArtwork.shared
@@ -17,9 +18,14 @@ struct NowPlayingView: View {
     @State private var scrubValue: Double = 0
     @State private var showQueue = false
 
-    /// Акцент плеера — пастельный цвет из обложки (или общий акцент, если динамический цвет выключен)
-    private var tint: Color {
-        dynamicColor ? artwork.palette.accent : accent
+    /// Палитра экрана — из обложки (или спокойная нейтральная, если динамический цвет выключен)
+    private var palette: ArtworkPalette {
+        dynamicColor ? artwork.palette : ArtworkPalette.neutral
+    }
+
+    /// Цвет активных кнопок (перемешивание, повтор, скорость, таймер)
+    private var highlight: Color {
+        dynamicColor ? palette.contrast : accent
     }
 
     var body: some View {
@@ -28,7 +34,15 @@ struct NowPlayingView: View {
 
             GeometryReader { proxy in
                 if let track = player.currentTrack {
-                    content(track: track, size: proxy.size)
+                    let topInset = proxy.safeAreaInsets.top
+                    let coverHeight = max(min(proxy.size.height - 380, proxy.size.width * 1.05), 220)
+
+                    ZStack(alignment: .top) {
+                        heroCover(for: track, width: proxy.size.width, height: coverHeight + topInset + 70)
+                            .offset(y: -topInset)
+
+                        content(track: track, coverHeight: coverHeight)
+                    }
                 }
             }
         }
@@ -43,77 +57,75 @@ struct NowPlayingView: View {
     // MARK: - Фон
 
     private var backgroundLayer: some View {
-        ZStack {
-            Palette.background
-
-            // Палитра обложки: глубокий тон сверху, мягкое свечение и размытая обложка.
-            // Цвет подбирается к обложке, а не копирует её яркость — фон не слепит.
-            let palette = dynamicColor ? artwork.palette : ArtworkPalette.neutral
-
-            LinearGradient(
-                colors: [palette.base, palette.base.opacity(0.75), Palette.background],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            if let image = artwork.image, artwork.trackID == player.currentTrack?.id {
-                Color.clear
-                    .overlay(
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                            .blur(radius: 90)
-                            .scaleEffect(1.35)
-                            .opacity(0.38)
-                    )
-                    .clipped()
-                    .transition(.opacity)
-            }
-
-            RadialGradient(
-                colors: [palette.glow.opacity(0.3), palette.glow.opacity(0)],
-                center: .top,
-                startRadius: 40,
-                endRadius: 520
-            )
-
-            LinearGradient(
-                colors: [Color.black.opacity(0), Color.black.opacity(0.35)],
-                startPoint: .center,
-                endPoint: .bottom
-            )
-        }
+        LinearGradient(
+            stops: [
+                .init(color: palette.tint, location: 0),
+                .init(color: palette.tint, location: 0.3),
+                .init(color: palette.deep, location: 0.78),
+                .init(color: palette.deep, location: 1)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.6), value: artwork.palette)
+        .animation(.easeInOut(duration: 0.6), value: palette)
+    }
+
+    /// Обложка на весь верх: снизу растворяется в цвете фона
+    private func heroCover(for track: PlayerTrack, width: CGFloat, height: CGFloat) -> some View {
+        let isActive = player.playbackState == .playing || player.playbackState == .loading
+
+        return NowPlayingArtworkView(track: track, cornerRadius: 0)
+            .frame(width: width, height: height)
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: 0.6),
+                        .init(color: .black.opacity(0), location: 1)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .scaleEffect(isActive ? 1.0 : 0.94, anchor: .top)
+            .animation(.spring(response: 0.6, dampingFraction: 0.75), value: isActive)
+            .offset(x: artworkOffset)
+            .opacity(1 - min(abs(artworkOffset) / 400, 0.4))
+            .allowsHitTesting(false)
     }
 
     // MARK: - Контент
 
-    private func content(track: PlayerTrack, size: CGSize) -> some View {
+    private func content(track: PlayerTrack, coverHeight: CGFloat) -> some View {
         let display = track.display
-        let artworkSide = max(min(size.width - 56, size.height * 0.44), 160)
 
         return VStack(spacing: 0) {
             header(for: track)
                 .padding(.top, 6)
 
-            Spacer(minLength: 12)
+            // Область обложки: жесты переключения и «в избранное»
+            Color.clear
+                .frame(height: max(coverHeight - 50, 120))
+                .contentShape(Rectangle())
+                .gesture(artworkGesture)
+                .onTapGesture(count: 2) {
+                    playlists.toggleFavorite(track: track.toPlaylistTrack())
+                    HapticManager.shared.triggerNotification(type: .success)
+                }
+                .accessibilityLabel("Обложка. Смахните, чтобы переключить трек")
 
-            artworkView(for: track, side: artworkSide)
-
-            Spacer(minLength: 16)
-
-            VStack(spacing: 22) {
+            VStack(spacing: 18) {
                 titleRow(track: track, display: display)
-                scrubber
+                waveform(for: track)
                 transportControls
                 volumeRow
                 bottomActions
             }
-            .padding(.horizontal, 28)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 24)
+
+            Spacer(minLength: 8)
         }
-        .frame(width: size.width, height: size.height)
     }
 
     // MARK: Шапка
@@ -121,27 +133,26 @@ struct NowPlayingView: View {
     private func header(for track: PlayerTrack) -> some View {
         VStack(spacing: 8) {
             Capsule()
-                .fill(Color.white.opacity(0.35))
+                .fill(Color.white.opacity(0.7))
                 .frame(width: 38, height: 5)
+                .shadow(color: Color.black.opacity(0.15), radius: 2)
 
             HStack {
-                CircleIconButton(systemName: "chevron.down", size: 38, iconSize: 15, background: Color.white.opacity(0.12)) {
+                glassCircle(systemName: "chevron.down") {
                     AppRouter.shared.collapsePlayer()
                 }
                 .accessibilityLabel("Свернуть плеер")
 
                 Spacer()
 
-                VStack(spacing: 1) {
-                    Text("СЕЙЧАС ИГРАЕТ")
-                        .font(.system(size: 11, weight: .semibold))
-                        .tracking(1.2)
-                        .foregroundColor(Color.white.opacity(0.6))
-                    Text(sourceTitle(for: track))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                }
+                Text(sourceTitle(for: track))
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .foregroundColor(Palette.textPrimary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .background(Capsule().fill(.ultraThinMaterial))
+                    .overlay(Capsule().strokeBorder(Palette.glassEdge, lineWidth: 0.6))
 
                 Spacer()
 
@@ -150,14 +161,27 @@ struct NowPlayingView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(width: 38, height: 38)
-                        .background(Circle().fill(Color.white.opacity(0.12)))
+                        .foregroundColor(Palette.textPrimary)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(.ultraThinMaterial))
+                        .overlay(Circle().strokeBorder(Palette.glassEdge, lineWidth: 0.6))
                 }
                 .accessibilityLabel("Ещё")
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 18)
         }
+    }
+
+    private func glassCircle(systemName: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundColor(Palette.textPrimary)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(.ultraThinMaterial))
+                .overlay(Circle().strokeBorder(Palette.glassEdge, lineWidth: 0.6))
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.9))
     }
 
     @ViewBuilder
@@ -199,7 +223,7 @@ struct NowPlayingView: View {
 
     private func sourceTitle(for track: PlayerTrack) -> String {
         let name = track.sourceName
-        if name.contains("YouTube") { return "YouTube" }
+        if name.contains("YouTube") { return "YouTube Music" }
         if name.contains("Google") { return "Google Диск" }
         if name.contains("Яндекс") { return "Яндекс Диск" }
         if name.contains("Telegram") { return "Telegram" }
@@ -207,80 +231,74 @@ struct NowPlayingView: View {
         return name.isEmpty ? "Медиатека" : name
     }
 
-    // MARK: Обложка
-
-    private func artworkView(for track: PlayerTrack, side: CGFloat) -> some View {
-        let isActive = player.playbackState == .playing || player.playbackState == .loading
-
-        return NowPlayingArtworkView(track: track, cornerRadius: 16)
-            .frame(width: side, height: side)
-            .shadow(color: Color.black.opacity(isActive ? 0.5 : 0.3), radius: isActive ? 34 : 18, x: 0, y: isActive ? 20 : 10)
-            .scaleEffect(isActive ? 1.0 : 0.84)
-            .animation(.spring(response: 0.55, dampingFraction: 0.68), value: isActive)
-            .offset(x: artworkOffset)
-            .rotationEffect(.degrees(Double(artworkOffset) / 40))
-            .gesture(artworkGesture)
-            .onTapGesture(count: 2) {
-                playlists.toggleFavorite(track: track.toPlaylistTrack())
-                HapticManager.shared.triggerNotification(type: .success)
-            }
-            .accessibilityLabel("Обложка. Смахните, чтобы переключить трек")
-    }
-
-    // MARK: Название и избранное
+    // MARK: Название
 
     private func titleRow(track: PlayerTrack, display: TrackText.Display) -> some View {
         let isFavorite = playlists.isTrackFavorite(trackId: track.id)
 
-        return HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+        return HStack(alignment: .center, spacing: 10) {
+            roundButton(systemName: "text.book.closed", isActive: false) {
+                AppRouter.shared.showStory(track)
+            }
+            .accessibilityLabel("История трека")
+
+            VStack(spacing: 4) {
                 Text(display.title)
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 24, weight: .heavy, design: .rounded))
                     .foregroundColor(.white)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Text(display.artist)
-                    .font(.system(size: 17))
-                    .foregroundColor(Color.white.opacity(0.7))
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(Color.white.opacity(0.78))
                     .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .multilineTextAlignment(.center)
+            .shadow(color: Color.black.opacity(0.15), radius: 6, x: 0, y: 2)
             .id(track.id)
 
-            Button {
+            roundButton(systemName: isFavorite ? "heart.fill" : "heart", isActive: isFavorite) {
                 HapticManager.shared.triggerImpact(style: .medium)
                 playlists.toggleFavorite(track: track.toPlaylistTrack())
-            } label: {
-                Image(systemName: isFavorite ? "heart.fill" : "heart")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundColor(isFavorite ? tint : .white)
-                    .scaleEffect(isFavorite ? 1.08 : 1.0)
-                    .animation(.spring(response: 0.3, dampingFraction: 0.5), value: isFavorite)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(Color.white.opacity(0.12)))
             }
-            .buttonStyle(PressableButtonStyle(scale: 0.85))
             .accessibilityLabel(isFavorite ? "Убрать из избранного" : "В избранное")
         }
     }
 
-    // MARK: Прогресс
+    private func roundButton(systemName: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(isActive ? highlight : .white)
+                .scaleEffect(isActive ? 1.08 : 1.0)
+                .animation(.spring(response: 0.3, dampingFraction: 0.5), value: isActive)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(Color.white.opacity(0.16)))
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.85))
+    }
 
-    private var scrubber: some View {
+    // MARK: Волна (прогресс и перемотка)
+
+    private func waveform(for track: PlayerTrack) -> some View {
+        let bars = Self.waveBars(seed: track.id, count: 54)
         let duration = max(player.duration, 0)
         let value = isScrubbing ? scrubValue : player.currentTime
 
-        return VStack(spacing: 6) {
+        return VStack(spacing: 8) {
             GeometryReader { proxy in
                 let fraction = duration > 0 ? CGFloat(min(max(value / duration, 0), 1)) : 0
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.22))
-                    Capsule()
-                        .fill(Color.white)
-                        .frame(width: max(proxy.size.width * fraction, isScrubbing ? 8 : 4))
+                HStack(alignment: .center, spacing: 2.5) {
+                    ForEach(0..<bars.count, id: \.self) { index in
+                        let isPlayed = CGFloat(index) / CGFloat(bars.count) < fraction
+                        Capsule()
+                            .fill(isPlayed ? Color.white : Color.white.opacity(0.3))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: max(4, proxy.size.height * bars[index] * (isScrubbing ? 1.0 : 0.88)))
+                    }
                 }
-                .frame(height: isScrubbing ? 9 : 5)
-                .frame(maxHeight: .infinity)
+                .frame(width: proxy.size.width, height: proxy.size.height)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -304,8 +322,11 @@ struct NowPlayingView: View {
                         }
                 )
             }
-            .frame(height: 22)
+            .frame(height: 46)
             .animation(.easeOut(duration: 0.15), value: isScrubbing)
+            .accessibilityElement()
+            .accessibilityLabel("Перемотка")
+            .accessibilityValue("\(Formatters.time(value)) из \(Formatters.time(duration))")
 
             HStack {
                 Text(Formatters.time(value))
@@ -316,10 +337,28 @@ struct NowPlayingView: View {
                 Spacer()
                 Text("-" + Formatters.time(max(duration - value, 0)))
             }
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: 12, weight: .bold, design: .rounded))
             .monospacedDigit()
-            .foregroundColor(Color.white.opacity(isScrubbing ? 0.95 : 0.6))
+            .foregroundColor(Color.white.opacity(isScrubbing ? 0.95 : 0.7))
         }
+    }
+
+    /// Стабильная «волна» трека: своя у каждого, тише в начале и в конце
+    static func waveBars(seed: String, count: Int) -> [CGFloat] {
+        var state = StableHash.value(seed)
+        var previous: CGFloat = 0.5
+        var values: [CGFloat] = []
+        values.reserveCapacity(count)
+        for index in 0..<count {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let random = CGFloat((state >> 33) % 1000) / 1000
+            let position = CGFloat(index) / CGFloat(max(count - 1, 1))
+            let envelope = 0.5 + 0.5 * sin(position * .pi)
+            let value = (previous * 0.4 + random * 0.6) * envelope
+            previous = value
+            values.append(min(max(value * 1.3, 0.14), 1))
+        }
+        return values
     }
 
     // MARK: Кнопки управления
@@ -332,25 +371,15 @@ struct NowPlayingView: View {
     private var transportControls: some View {
         HStack {
             if isLongForm {
-                Button {
+                sideButton(systemName: "gobackward.15", isActive: false) {
                     HapticManager.shared.triggerImpact(style: .light)
                     player.skipBackward15()
-                } label: {
-                    Image(systemName: "gobackward.15")
-                        .font(.system(size: 21, weight: .semibold))
-                        .foregroundColor(Color.white.opacity(0.85))
-                        .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Назад на 15 секунд")
             } else {
-                Button {
+                sideButton(systemName: "shuffle", isActive: player.isShuffleEnabled) {
                     HapticManager.shared.triggerSelection()
                     player.toggleShuffle()
-                } label: {
-                    Image(systemName: "shuffle")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundColor(player.isShuffleEnabled ? tint : Color.white.opacity(0.7))
-                        .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(player.isShuffleEnabled ? "Перемешивание включено" : "Перемешивание выключено")
             }
@@ -361,10 +390,10 @@ struct NowPlayingView: View {
                 HapticManager.shared.triggerImpact(style: .light)
                 player.previousTrack()
             } label: {
-                Image(systemName: "backward.fill")
-                    .font(.system(size: 30))
+                Image(systemName: "backward.end.fill")
+                    .font(.system(size: 26))
                     .foregroundColor(.white)
-                    .frame(width: 60, height: 60)
+                    .frame(width: 56, height: 56)
             }
             .buttonStyle(PressableButtonStyle(scale: 0.85))
             .accessibilityLabel("Предыдущий трек")
@@ -377,16 +406,16 @@ struct NowPlayingView: View {
             } label: {
                 ZStack {
                     Circle()
-                        .fill(Color.white)
-                        .frame(width: 76, height: 76)
-                        .shadow(color: Color.black.opacity(0.25), radius: 12, x: 0, y: 6)
+                        .fill(dynamicColor ? palette.contrast : Color.white)
+                        .frame(width: 78, height: 78)
+                        .shadow(color: Color.black.opacity(0.22), radius: 14, x: 0, y: 8)
                     if player.playbackState == .loading {
                         ProgressView()
-                            .tint(.black)
+                            .tint(palette.deep)
                     } else {
                         Image(systemName: player.playbackState == .playing ? "pause.fill" : "play.fill")
-                            .font(.system(size: 30))
-                            .foregroundColor(.black)
+                            .font(.system(size: 30, weight: .bold))
+                            .foregroundColor(palette.deep)
                             .offset(x: player.playbackState == .playing ? 0 : 2)
                     }
                 }
@@ -400,10 +429,10 @@ struct NowPlayingView: View {
                 HapticManager.shared.triggerImpact(style: .light)
                 player.nextTrack()
             } label: {
-                Image(systemName: "forward.fill")
-                    .font(.system(size: 30))
+                Image(systemName: "forward.end.fill")
+                    .font(.system(size: 26))
                     .foregroundColor(.white)
-                    .frame(width: 60, height: 60)
+                    .frame(width: 56, height: 56)
             }
             .buttonStyle(PressableButtonStyle(scale: 0.85))
             .accessibilityLabel("Следующий трек")
@@ -411,29 +440,29 @@ struct NowPlayingView: View {
             Spacer()
 
             if isLongForm {
-                Button {
+                sideButton(systemName: "goforward.30", isActive: false) {
                     HapticManager.shared.triggerImpact(style: .light)
                     player.skipForward30()
-                } label: {
-                    Image(systemName: "goforward.30")
-                        .font(.system(size: 21, weight: .semibold))
-                        .foregroundColor(Color.white.opacity(0.85))
-                        .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Вперёд на 30 секунд")
             } else {
-                Button {
+                sideButton(systemName: player.repeatMode == .one ? "repeat.1" : "repeat", isActive: player.repeatMode != .none) {
                     HapticManager.shared.triggerSelection()
                     player.toggleRepeatMode()
-                } label: {
-                    Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundColor(player.repeatMode == .none ? Color.white.opacity(0.7) : tint)
-                        .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(repeatLabel)
             }
         }
+    }
+
+    private func sideButton(systemName: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundColor(isActive ? highlight : Color.white.opacity(0.75))
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.85))
     }
 
     private var repeatLabel: String {
@@ -455,7 +484,7 @@ struct NowPlayingView: View {
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 12))
         }
-        .foregroundColor(Color.white.opacity(0.6))
+        .foregroundColor(Color.white.opacity(0.65))
     }
 
     // MARK: Нижние действия
@@ -476,9 +505,9 @@ struct NowPlayingView: View {
                 }
             } label: {
                 Text(rateTitle(Double(player.playbackRate)))
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(player.playbackRate == 1.0 ? Color.white.opacity(0.75) : tint)
-                    .frame(width: 52, height: 40)
+                    .font(.system(size: 14, weight: .heavy, design: .rounded))
+                    .foregroundColor(player.playbackRate == 1.0 ? Color.white.opacity(0.8) : highlight)
+                    .frame(width: 56, height: 40)
             }
             .accessibilityLabel("Скорость воспроизведения")
 
@@ -503,34 +532,20 @@ struct NowPlayingView: View {
                         .font(.system(size: 18))
                     if let remaining = player.sleepTimerTimeRemaining {
                         Text(Formatters.time(remaining))
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
                             .monospacedDigit()
                     }
                 }
-                .foregroundColor(player.sleepTimerTimeRemaining == nil ? Color.white.opacity(0.75) : tint)
-                .frame(minWidth: 52, minHeight: 40)
+                .foregroundColor(player.sleepTimerTimeRemaining == nil ? Color.white.opacity(0.8) : highlight)
+                .frame(minWidth: 56, minHeight: 40)
             }
             .accessibilityLabel("Таймер сна")
 
             Spacer()
 
             AirPlayButton()
-                .frame(width: 52, height: 40)
+                .frame(width: 56, height: 40)
                 .accessibilityLabel("AirPlay")
-
-            Spacer()
-
-            Button {
-                if let track = player.currentTrack {
-                    AppRouter.shared.showStory(track)
-                }
-            } label: {
-                Image(systemName: "text.book.closed")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(Color.white.opacity(0.75))
-                    .frame(width: 52, height: 40)
-            }
-            .accessibilityLabel("История трека")
 
             Spacer()
 
@@ -539,11 +554,16 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: "list.bullet")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(Color.white.opacity(0.75))
-                    .frame(width: 52, height: 40)
+                    .foregroundColor(Color.white.opacity(0.8))
+                    .frame(width: 56, height: 40)
             }
             .accessibilityLabel("Очередь")
         }
+        .padding(.horizontal, 4)
+        .background(
+            Capsule()
+                .fill(Color.white.opacity(0.12))
+        )
     }
 
     private func rateTitle(_ rate: Double) -> String {
@@ -637,7 +657,7 @@ struct SystemVolumeSlider: UIViewRepresentable {
     private func styleSlider(in view: MPVolumeView) {
         guard let slider = view.subviews.compactMap({ $0 as? UISlider }).first else { return }
         slider.minimumTrackTintColor = .white
-        slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.22)
+        slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.25)
     }
 
     private static func thumbImage() -> UIImage {
@@ -654,7 +674,7 @@ struct SystemVolumeSlider: UIViewRepresentable {
 struct AirPlayButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        picker.tintColor = UIColor.white.withAlphaComponent(0.75)
+        picker.tintColor = UIColor.white.withAlphaComponent(0.8)
         picker.activeTintColor = .white
         picker.prioritizesVideoDevices = false
         return picker

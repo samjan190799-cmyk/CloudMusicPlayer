@@ -1,30 +1,39 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Палитра «Aurora · Конверт»
+// MARK: - Дизайн-система «Пастель»
 //
-// Тёмная многослойная основа и спокойный акцент (выбирается в настройках).
-// Всё, что связано с конкретной музыкой, берёт цвет из своей обложки (`ArtworkPalette`):
-// у каждого трека, альбома и канала свой «конверт», но без кислотных цветов.
+// Светлый воздушный фон с мягкими пятнами (мята, лаванда, пудра), матовое стекло вместо плашек,
+// крупные скругления и округлые заголовки. Цвет каждой страницы альбома, плейлиста и плеера
+// берётся из её обложки (`ArtworkPalette`), поэтому у каждого трека — свой экран.
 
 enum Palette {
-    /// Основной фон приложения
-    static let background = Color(red: 0.039, green: 0.039, blue: 0.051)
-    /// Приподнятый фон (листы, мини-плеер)
-    static let backgroundRaised = Color(red: 0.075, green: 0.075, blue: 0.094)
-    /// Поверхность карточек
-    static let surface = Color.white.opacity(0.06)
-    /// Более заметная поверхность (нажатые элементы, поля ввода)
-    static let surfaceStrong = Color.white.opacity(0.10)
-    /// Тонкая обводка
-    static let stroke = Color.white.opacity(0.08)
+    /// Основа фона (под пастельными пятнами)
+    static let background = Color(red: 0.957, green: 0.960, blue: 0.976)
+    /// Непрозрачная поверхность (листы, баннеры)
+    static let backgroundRaised = Color.white
+    /// Стекло карточек поверх фона
+    static let surface = Color.white.opacity(0.62)
+    /// Плотная поверхность: поля, второстепенные кнопки, чипы
+    static let surfaceStrong = Color.white.opacity(0.9)
+    /// Тонкие разделители
+    static let stroke = Color.black.opacity(0.07)
+    /// Светлая кромка стекла
+    static let glassEdge = Color.white.opacity(0.85)
+    /// Мягкая тень под стеклом
+    static let shadow = Color(red: 0.22, green: 0.24, blue: 0.38).opacity(0.12)
 
-    static let textPrimary = Color.white
-    static let textSecondary = Color.white.opacity(0.62)
-    static let textTertiary = Color.white.opacity(0.38)
+    static let textPrimary = Color(red: 0.09, green: 0.095, blue: 0.12)
+    static let textSecondary = Color(red: 0.36, green: 0.37, blue: 0.44)
+    static let textTertiary = Color(red: 0.58, green: 0.60, blue: 0.67)
 
-    static let danger = Color(red: 1.0, green: 0.36, blue: 0.38)
-    static let success = Color(red: 0.24, green: 0.86, blue: 0.59)
+    static let danger = Color(red: 0.86, green: 0.25, blue: 0.29)
+    static let success = Color(red: 0.11, green: 0.62, blue: 0.43)
+
+    // Пятна фона по умолчанию
+    static let mint = Color(red: 0.74, green: 0.93, blue: 0.89)
+    static let lavender = Color(red: 0.84, green: 0.80, blue: 0.98)
+    static let blush = Color(red: 0.98, green: 0.86, blue: 0.91)
 }
 
 // MARK: - Акцентные темы
@@ -52,15 +61,15 @@ enum AccentTheme: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Достаточно глубокие оттенки: на них читается белый текст, а на светлом фоне они не кричат
     var color: Color {
         switch self {
-        // Чуть приглушённые оттенки: заметные, но не режут глаз на тёмном фоне
-        case .coral: return Color(red: 0.97, green: 0.53, blue: 0.45)
-        case .violet: return Color(red: 0.66, green: 0.60, blue: 0.98)
-        case .mint: return Color(red: 0.42, green: 0.84, blue: 0.67)
-        case .sky: return Color(red: 0.45, green: 0.70, blue: 0.98)
-        case .amber: return Color(red: 0.96, green: 0.75, blue: 0.40)
-        case .rose: return Color(red: 0.95, green: 0.48, blue: 0.64)
+        case .coral: return Color(red: 0.90, green: 0.42, blue: 0.36)
+        case .violet: return Color(red: 0.49, green: 0.40, blue: 0.90)
+        case .mint: return Color(red: 0.13, green: 0.62, blue: 0.52)
+        case .sky: return Color(red: 0.20, green: 0.52, blue: 0.92)
+        case .amber: return Color(red: 0.86, green: 0.56, blue: 0.12)
+        case .rose: return Color(red: 0.88, green: 0.32, blue: 0.52)
         }
     }
 }
@@ -72,15 +81,14 @@ private struct AccentColorKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// Текущий акцентный цвет приложения
+    /// Текущий акцентный цвет (на страницах с обложкой — цвет обложки)
     var accent: Color {
         get { self[AccentColorKey.self] }
         set { self[AccentColorKey.self] = newValue }
     }
 }
 
-/// Применяет тему приложения: акцент, tint и тёмную схему.
-/// Вешается на корень и на корень каждого модального листа.
+/// Тема приложения: акцент, tint и светлая схема. Вешается на корень и на каждый лист.
 struct ThemedModifier: ViewModifier {
     @AppStorage(AccentTheme.storageKey) private var accentRaw = AccentTheme.coral.rawValue
 
@@ -89,7 +97,7 @@ struct ThemedModifier: ViewModifier {
         return content
             .environment(\.accent, accent)
             .tint(accent)
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(.light)
     }
 }
 
@@ -102,65 +110,75 @@ extension View {
 // MARK: - Типографика
 
 extension Font {
-    static let appLargeTitle = Font.system(size: 34, weight: .bold)
+    /// Заголовок вкладки
+    static let appLargeTitle = Font.system(size: 32, weight: .heavy, design: .rounded)
     /// Название на шапке страницы (альбом, плейлист, канал)
-    static let appHeroTitle = Font.system(size: 28, weight: .bold)
-    /// Надзаголовок «АЛЬБОМ • 2001» — с разрядкой, как в журнале
-    static let appEyebrow = Font.system(size: 11, weight: .semibold)
-    static let appTitle = Font.system(size: 22, weight: .bold)
-    static let appHeadline = Font.system(size: 17, weight: .semibold)
+    static let appHeroTitle = Font.system(size: 28, weight: .heavy, design: .rounded)
+    /// Заголовок секции
+    static let appTitle = Font.system(size: 20, weight: .bold, design: .rounded)
+    static let appHeadline = Font.system(size: 17, weight: .bold, design: .rounded)
     static let appRowTitle = Font.system(size: 16, weight: .semibold)
     static let appBody = Font.system(size: 15, weight: .regular)
     static let appSubheadline = Font.system(size: 14, weight: .regular)
     static let appCaption = Font.system(size: 12, weight: .medium)
+    /// Надзаголовок «АЛЬБОМ • 2001»
+    static let appEyebrow = Font.system(size: 11, weight: .bold, design: .rounded)
 }
 
 // MARK: - Отступы и скругления
 
 enum Metrics {
-    static let screenPadding: CGFloat = 20
-    static let cardRadius: CGFloat = 18
-    static let artworkRadius: CGFloat = 10
-    static let sectionSpacing: CGFloat = 30
+    static let screenPadding: CGFloat = 18
+    static let cardRadius: CGFloat = 24
+    static let artworkRadius: CGFloat = 14
+    static let sectionSpacing: CGFloat = 28
 }
 
 // MARK: - Фон приложения
 
+/// Светлый фон с мягкими пятнами. С палитрой обложки пятна принимают её цвета.
 struct AppBackground: View {
-    /// Цвет мягкого свечения сверху (по умолчанию — акцент)
+    /// Цвет одного из пятен (например, цвет играющего трека на главной)
     var glow: Color? = nil
     /// Палитра обложки: страница альбома, плейлиста или канала окрашивается в «свой» цвет
     var palette: ArtworkPalette? = nil
-    @Environment(\.accent) private var accent
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Palette.background
-            if let palette = palette {
-                LinearGradient(
-                    colors: [palette.base, palette.base.opacity(0.6), Palette.background],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 620)
-                RadialGradient(
-                    colors: [palette.glow.opacity(0.32), palette.glow.opacity(0)],
-                    center: .top,
-                    startRadius: 20,
-                    endRadius: 380
-                )
-                .frame(height: 520)
-            } else {
-                LinearGradient(
-                    colors: [(glow ?? accent).opacity(0.24), (glow ?? accent).opacity(0.0)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 380)
+        let first = palette?.soft ?? Palette.mint
+        let second = palette?.wash ?? Palette.lavender
+        // Свечение экрана (цвет сервиса или играющего трека) — мягче, чем пятна палитры
+        let third = glow.map { $0.opacity(0.55) } ?? palette?.soft ?? Palette.blush
+
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let height = proxy.size.height
+            ZStack {
+                Palette.background
+
+                blob(first, diameter: width * 1.5)
+                    .position(x: width * 0.05, y: height * 0.08)
+                blob(second, diameter: width * 1.4)
+                    .position(x: width * 0.95, y: height * 0.38)
+                blob(third, diameter: width * 1.3)
+                    .position(x: width * 0.2, y: height * 0.92)
             }
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.5), value: palette)
+        .animation(.easeInOut(duration: 0.6), value: palette)
+        .animation(.easeInOut(duration: 0.6), value: glow)
+    }
+
+    private func blob(_ color: Color, diameter: CGFloat) -> some View {
+        Circle()
+            .fill(
+                RadialGradient(
+                    colors: [color.opacity(0.85), color.opacity(0)],
+                    center: .center,
+                    startRadius: 0,
+                    endRadius: diameter / 2
+                )
+            )
+            .frame(width: diameter, height: diameter)
     }
 }
 
@@ -174,44 +192,48 @@ struct Eyebrow: View {
     var body: some View {
         Text(text.uppercased())
             .font(.appEyebrow)
-            .tracking(1.4)
+            .tracking(1.3)
             .foregroundColor(color)
             .lineLimit(1)
     }
 }
 
-// MARK: - Модификаторы
+// MARK: - Стекло
+
+/// Матовое стекло: размытие, белая вуаль, светлая кромка и мягкая тень
+private struct GlassModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    var tint: Color? = nil
+    var shadow: Bool = true
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return content
+            .background(
+                shape
+                    .fill(.ultraThinMaterial)
+                    .overlay(shape.fill(Color.white.opacity(0.42)))
+                    .overlay(shape.fill((tint ?? Color.clear).opacity(0.22)))
+                    .shadow(color: shadow ? Palette.shadow : .clear, radius: 18, x: 0, y: 8)
+            )
+            .overlay(shape.strokeBorder(Palette.glassEdge, lineWidth: 0.8))
+    }
+}
 
 extension View {
-    /// Карточка на поверхности с тонкой обводкой
-    func cardBackground(cornerRadius: CGFloat = Metrics.cardRadius) -> some View {
-        background(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Palette.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Palette.stroke, lineWidth: 1)
-        )
+    /// Карточка из матового стекла
+    func glass(cornerRadius: CGFloat = Metrics.cardRadius, tint: Color? = nil, shadow: Bool = true) -> some View {
+        modifier(GlassModifier(cornerRadius: cornerRadius, tint: tint, shadow: shadow))
     }
 
-    /// «Конверт»: карточка, окрашенная в приглушённый цвет своей обложки
-    func sleeveBackground(_ palette: ArtworkPalette?, cornerRadius: CGFloat = 16) -> some View {
-        let base = palette?.base ?? Color.white.opacity(0.05)
-        return background(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [base.opacity(palette == nil ? 1 : 0.95), base.opacity(palette == nil ? 1 : 0.55)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5)
-        )
+    /// Стеклянная карточка (общий фон блоков)
+    func cardBackground(cornerRadius: CGFloat = Metrics.cardRadius) -> some View {
+        glass(cornerRadius: cornerRadius)
+    }
+
+    /// Стеклянная карточка, слегка окрашенная в цвет своей обложки
+    func sleeveBackground(_ palette: ArtworkPalette?, cornerRadius: CGFloat = 20) -> some View {
+        glass(cornerRadius: cornerRadius, tint: palette?.soft)
     }
 
     /// Акцент страницы — из палитры её обложки (кнопки, индикаторы, текущий трек)
@@ -224,12 +246,12 @@ extension View {
         toolbar(.hidden, for: .navigationBar)
     }
 
-    /// Стиль навигационной панели для вложенных экранов
+    /// Навигационная панель вложенных экранов: прозрачная, при прокрутке — матовая
     func appNavigationBar(title: String) -> some View {
         navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Palette.background.opacity(0.92), for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .toolbarColorScheme(.light, for: .navigationBar)
     }
 }
 
@@ -238,7 +260,9 @@ private struct ArtworkAccentModifier: ViewModifier {
     @Environment(\.accent) private var accent
 
     func body(content: Content) -> some View {
-        content.environment(\.accent, palette?.accent ?? accent)
+        content
+            .environment(\.accent, palette?.accent ?? accent)
+            .tint(palette?.accent ?? accent)
     }
 }
 
@@ -251,39 +275,43 @@ struct PressableButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1.0)
-            .opacity(configuration.isPressed ? 0.8 : 1.0)
-            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
-    }
-}
-
-/// Главная кнопка действия (залитая акцентом капсула)
-struct PrimaryCapsuleButtonStyle: ButtonStyle {
-    @Environment(\.accent) private var accent
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundColor(.black)
-            .padding(.horizontal, 20)
-            .frame(height: 46)
-            .frame(maxWidth: .infinity)
-            .background(Capsule().fill(accent))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
             .opacity(configuration.isPressed ? 0.85 : 1.0)
             .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
-/// Второстепенная кнопка (полупрозрачная капсула)
+/// Главная кнопка: капсула цвета акцента с белым текстом
+struct PrimaryCapsuleButtonStyle: ButtonStyle {
+    @Environment(\.accent) private var accent
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 15, weight: .bold, design: .rounded))
+            .foregroundColor(.white)
+            .padding(.horizontal, 20)
+            .frame(height: 48)
+            .frame(maxWidth: .infinity)
+            .background(
+                Capsule()
+                    .fill(accent)
+                    .shadow(color: accent.opacity(0.35), radius: 12, x: 0, y: 6)
+            )
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .opacity(configuration.isPressed ? 0.9 : 1.0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+    }
+}
+
+/// Второстепенная кнопка: стеклянная капсула
 struct SecondaryCapsuleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundColor(.white)
+            .font(.system(size: 15, weight: .semibold, design: .rounded))
+            .foregroundColor(Palette.textPrimary)
             .padding(.horizontal, 20)
-            .frame(height: 46)
+            .frame(height: 48)
             .frame(maxWidth: .infinity)
-            .background(Capsule().fill(Palette.surfaceStrong))
+            .glass(cornerRadius: 24, shadow: false)
             .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
             .opacity(configuration.isPressed ? 0.85 : 1.0)
             .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)

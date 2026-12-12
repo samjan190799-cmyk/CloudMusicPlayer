@@ -755,12 +755,12 @@ struct Genre: Identifiable, Equatable {
     var id: String { query }
 
     static let all: [Genre] = [
-        Genre(title: "Поп", query: "Pop", icon: "sparkles", colors: [Color(red: 1.0, green: 0.38, blue: 0.55), Color(red: 0.55, green: 0.12, blue: 0.45)]),
-        Genre(title: "Хип-хоп", query: "Hip-Hop", icon: "music.mic", colors: [Color(red: 1.0, green: 0.62, blue: 0.22), Color(red: 0.5, green: 0.16, blue: 0.1)]),
-        Genre(title: "Электроника", query: "Electronic", icon: "waveform", colors: [Color(red: 0.3, green: 0.65, blue: 1.0), Color(red: 0.12, green: 0.1, blue: 0.48)]),
-        Genre(title: "Рок", query: "Rock", icon: "guitars.fill", colors: [Color(red: 0.95, green: 0.3, blue: 0.3), Color(red: 0.25, green: 0.05, blue: 0.08)]),
-        Genre(title: "Чилл и lo-fi", query: "Chill Lofi Beats", icon: "cup.and.saucer.fill", colors: [Color(red: 0.4, green: 0.85, blue: 0.7), Color(red: 0.06, green: 0.3, blue: 0.35)]),
-        Genre(title: "Для тренировки", query: "Workout Beats", icon: "figure.run", colors: [Color(red: 0.7, green: 0.5, blue: 1.0), Color(red: 0.25, green: 0.08, blue: 0.45)])
+        Genre(title: "Поп", query: "Pop", icon: "sparkles", colors: [Color(red: 0.98, green: 0.66, blue: 0.76), Color(red: 0.80, green: 0.48, blue: 0.82)]),
+        Genre(title: "Хип-хоп", query: "Hip-Hop", icon: "music.mic", colors: [Color(red: 1.0, green: 0.80, blue: 0.56), Color(red: 0.94, green: 0.56, blue: 0.48)]),
+        Genre(title: "Электроника", query: "Electronic", icon: "waveform", colors: [Color(red: 0.58, green: 0.78, blue: 0.98), Color(red: 0.44, green: 0.50, blue: 0.92)]),
+        Genre(title: "Рок", query: "Rock", icon: "guitars.fill", colors: [Color(red: 0.96, green: 0.64, blue: 0.60), Color(red: 0.76, green: 0.40, blue: 0.50)]),
+        Genre(title: "Чилл и lo-fi", query: "Chill Lofi Beats", icon: "cup.and.saucer.fill", colors: [Color(red: 0.58, green: 0.88, blue: 0.78), Color(red: 0.36, green: 0.66, blue: 0.70)]),
+        Genre(title: "Для тренировки", query: "Workout Beats", icon: "figure.run", colors: [Color(red: 0.78, green: 0.68, blue: 0.98), Color(red: 0.56, green: 0.46, blue: 0.88)])
     ]
 
     static func == (lhs: Genre, rhs: Genre) -> Bool {
@@ -776,22 +776,26 @@ private struct GenreTile: View {
         ZStack(alignment: .bottomLeading) {
             LinearGradient(colors: genre.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
             Image(systemName: genre.icon)
-                .font(.system(size: 38, weight: .semibold))
-                .foregroundColor(.white.opacity(0.25))
+                .font(.system(size: 40, weight: .semibold))
+                .foregroundColor(.white.opacity(0.35))
                 .rotationEffect(.degrees(-14))
-                .offset(x: 12, y: 6)
+                .offset(x: 10, y: 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             Text(genre.title)
-                .font(.system(size: 16, weight: .bold))
+                .font(.system(size: 16, weight: .heavy, design: .rounded))
                 .foregroundColor(.white)
-                .padding(12)
+                .shadow(color: Color.black.opacity(0.15), radius: 3, x: 0, y: 1)
+                .padding(14)
         }
-        .frame(height: 78)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .frame(height: 84)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.white.opacity(isSelected ? 0.9 : 0), lineWidth: 2)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.white.opacity(isSelected ? 1 : 0.5), lineWidth: isSelected ? 3 : 0.8)
         )
+        .shadow(color: (genre.colors.last ?? Color.clear).opacity(isSelected ? 0.4 : 0.2), radius: isSelected ? 12 : 8, x: 0, y: 4)
+        .scaleEffect(isSelected ? 1.02 : 1)
+        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isSelected)
     }
 }
 
@@ -810,40 +814,49 @@ private struct ChartCard: View {
 
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomLeading) {
-                ArtworkView(artwork: track.artworkKey, cornerRadius: 12, maxPixel: 500)
-                    .frame(width: 168, height: 168)
+                ArtworkView(artwork: track.artworkKey, cornerRadius: 24, maxPixel: 500)
+                    .frame(width: 170, height: 170)
 
-                LinearGradient(colors: [.clear, Color.black.opacity(0.7)], startPoint: .center, endPoint: .bottom)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
 
                 HStack(alignment: .bottom) {
                     Text("\(rank)")
-                        .font(.system(size: 40, weight: .heavy, design: .rounded))
+                        .font(.system(size: 42, weight: .heavy, design: .rounded))
                         .foregroundColor(.white)
-                        .shadow(color: Color.black.opacity(0.4), radius: 6)
+                        .shadow(color: Color.black.opacity(0.3), radius: 6)
                     Spacer()
-                    if isCurrent {
-                        PlayingBars(isAnimating: isPlaying, color: .black, height: 14)
-                            .padding(7)
-                            .background(Circle().fill(accent))
+                    ZStack {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 32, height: 32)
+                        if isCurrent {
+                            PlayingBars(isAnimating: isPlaying, color: accent, height: 12)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(Palette.textPrimary)
+                                .offset(x: 1)
+                        }
                     }
                 }
-                .padding(10)
+                .padding(12)
             }
-            .frame(width: 168, height: 168)
-            .shadow(color: Color.black.opacity(0.35), radius: 10, x: 0, y: 6)
+            .frame(width: 170, height: 170)
+            .shadow(color: Palette.shadow, radius: 12, x: 0, y: 6)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(display.title)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
                     .foregroundColor(isCurrent ? accent : Palette.textPrimary)
                     .lineLimit(1)
                 Text(display.artist)
-                    .font(.system(size: 13))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundColor(Palette.textSecondary)
                     .lineLimit(1)
             }
+            .padding(.horizontal, 4)
         }
-        .frame(width: 168, alignment: .leading)
+        .frame(width: 170, alignment: .leading)
     }
 }

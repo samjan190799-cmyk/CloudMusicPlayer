@@ -36,7 +36,7 @@ struct SectionHeader: View {
     @Environment(\.accent) private var accent
 
     var body: some View {
-        HStack(alignment: .lastTextBaseline) {
+        HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.appTitle)
@@ -49,9 +49,15 @@ struct SectionHeader: View {
             }
             Spacer()
             if let actionTitle = actionTitle, let action = action {
-                Button(actionTitle, action: action)
-                    .font(.system(size: 14, weight: .semibold))
+                Button(action: action) {
+                    HStack(spacing: 3) {
+                        Text(actionTitle)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
+                    }
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundColor(accent)
+                }
             }
         }
         .padding(.horizontal, Metrics.screenPadding)
@@ -90,24 +96,25 @@ struct TrackRow<Accessory: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 13) {
             if let number = number {
                 Text("\(number)")
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundColor(isCurrent ? accent : Palette.textTertiary)
                     .monospacedDigit()
-                    .frame(width: 24)
+                    .frame(width: 22)
             }
 
             ZStack {
-                ArtworkView(artwork: artwork, cornerRadius: 8, maxPixel: 160)
+                ArtworkView(artwork: artwork, cornerRadius: 14, maxPixel: 170)
                 if isCurrent {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.black.opacity(0.45))
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(accent.opacity(0.55))
                     PlayingBars(isAnimating: isPlaying, color: .white, height: 16)
                 }
             }
-            .frame(width: 50, height: 50)
+            .frame(width: 54, height: 54)
+            .shadow(color: Palette.shadow, radius: 6, x: 0, y: 3)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
@@ -120,16 +127,18 @@ struct TrackRow<Accessory: View>: View {
                     .lineLimit(1)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
             accessory
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(accent.opacity(isCurrent ? 0.11 : 0))
-                .padding(.horizontal, -8)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(isCurrent ? Color.white.opacity(0.7) : Color.clear)
+                .shadow(color: isCurrent ? Palette.shadow : .clear, radius: 10, x: 0, y: 4)
         )
+        .padding(.horizontal, -8)
         .contentShape(Rectangle())
         .animation(.easeInOut(duration: 0.25), value: isCurrent)
     }
@@ -157,13 +166,14 @@ extension TrackRow where Accessory == EmptyView {
     }
 }
 
-/// Кнопка «…» для строк треков
+/// Кнопка «⋮» для строк треков
 struct MoreMenuLabel: View {
     var body: some View {
         Image(systemName: "ellipsis")
             .font(.system(size: 16, weight: .bold))
+            .rotationEffect(.degrees(90))
             .foregroundColor(Palette.textSecondary)
-            .frame(width: 36, height: 44)
+            .frame(width: 34, height: 44)
             .contentShape(Rectangle())
     }
 }
@@ -256,14 +266,15 @@ struct DownloadStatusButton: View {
                 Image(systemName: "arrow.down.circle")
                     .font(.system(size: 20, weight: .regular))
                     .foregroundColor(Palette.textSecondary)
-                    .frame(width: 36, height: 44)
+                    .frame(width: 34, height: 44)
             }
             .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("Скачать")
         case .downloading(let progress):
             Button(action: onCancel) {
                 ZStack {
                     Circle()
-                        .stroke(Palette.surfaceStrong, lineWidth: 2.5)
+                        .stroke(Palette.stroke, lineWidth: 2.5)
                     Circle()
                         .trim(from: 0, to: CGFloat(max(progress, 0.03)))
                         .stroke(accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
@@ -274,21 +285,24 @@ struct DownloadStatusButton: View {
                         .frame(width: 7, height: 7)
                 }
                 .frame(width: 22, height: 22)
-                .frame(width: 36, height: 44)
+                .frame(width: 34, height: 44)
             }
             .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("Отменить загрузку")
         case .downloaded:
-            Image(systemName: "arrow.down.circle.fill")
+            Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 20))
                 .foregroundColor(accent)
-                .frame(width: 36, height: 44)
+                .frame(width: 34, height: 44)
+                .accessibilityLabel("Скачано")
         case .failed:
             Button(action: onDownload) {
                 Image(systemName: "exclamationmark.arrow.circlepath")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundColor(Palette.danger)
-                    .frame(width: 36, height: 44)
+                    .frame(width: 34, height: 44)
             }
+            .accessibilityLabel("Повторить загрузку")
         }
     }
 }
@@ -325,14 +339,11 @@ struct EmptyStateView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(accent.opacity(0.14))
-                    .frame(width: 76, height: 76)
-                Image(systemName: icon)
-                    .font(.system(size: 30, weight: .semibold))
-                    .foregroundColor(accent)
-            }
+            Image(systemName: icon)
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundColor(accent)
+                .frame(width: 72, height: 72)
+                .background(Circle().fill(accent.opacity(0.13)))
             Text(title)
                 .font(.appHeadline)
                 .foregroundColor(Palette.textPrimary)
@@ -350,8 +361,10 @@ struct EmptyStateView: View {
             }
         }
         .padding(.vertical, 28)
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 22)
         .frame(maxWidth: .infinity)
+        .glass()
+        .padding(.horizontal, Metrics.screenPadding)
     }
 }
 
@@ -362,11 +375,14 @@ struct SearchField: View {
     var placeholder: String = "Поиск"
     var onSubmit: (() -> Void)? = nil
 
+    @Environment(\.accent) private var accent
+
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(Palette.textTertiary)
+                .padding(.leading, 4)
             TextField("", text: $text, prompt: Text(placeholder).foregroundColor(Palette.textTertiary))
                 .font(.appBody)
                 .foregroundColor(Palette.textPrimary)
@@ -381,14 +397,24 @@ struct SearchField: View {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundColor(Palette.textTertiary)
                 }
+                .accessibilityLabel("Очистить")
             }
+            Button {
+                onSubmit?()
+            } label: {
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(accent))
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.9))
+            .accessibilityLabel("Найти")
         }
-        .padding(.horizontal, 12)
-        .frame(height: 42)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Palette.surfaceStrong)
-        )
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(height: 48)
+        .glass(cornerRadius: 24, shadow: false)
     }
 }
 
@@ -407,15 +433,19 @@ struct ChipButton: View {
             action()
         }) {
             Text(title)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(isSelected ? .black : Palette.textPrimary)
-                .padding(.horizontal, 14)
-                .frame(height: 34)
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundColor(isSelected ? .white : Palette.textPrimary)
+                .padding(.horizontal, 15)
+                .frame(height: 36)
                 .background(
-                    Capsule().fill(isSelected ? accent : Palette.surfaceStrong)
+                    Capsule()
+                        .fill(isSelected ? accent : Color.white.opacity(0.7))
+                        .shadow(color: isSelected ? accent.opacity(0.3) : Palette.shadow, radius: 8, x: 0, y: 3)
                 )
+                .overlay(Capsule().strokeBorder(Palette.glassEdge.opacity(isSelected ? 0 : 1), lineWidth: 0.8))
         }
         .buttonStyle(PressableButtonStyle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -434,7 +464,12 @@ struct CircleIconButton: View {
                 .font(.system(size: iconSize, weight: .semibold))
                 .foregroundColor(Palette.textPrimary)
                 .frame(width: size, height: size)
-                .background(Circle().fill(background))
+                .background(
+                    Circle()
+                        .fill(background)
+                        .shadow(color: Palette.shadow, radius: 8, x: 0, y: 3)
+                )
+                .overlay(Circle().strokeBorder(Palette.glassEdge, lineWidth: 0.8))
         }
         .buttonStyle(PressableButtonStyle(scale: 0.9))
     }
@@ -463,56 +498,60 @@ struct PlayShuffleButtons: View {
 
 // MARK: - Карточка трека для каруселей
 
-/// «Конверт»: обложка на подложке цвета самой обложки. Так каждый трек в карусели
-/// выглядит по-своему, но спокойно — цвет приглушён.
+/// Обложка-карточка: название прямо на обложке, круглая белая кнопка ▶ в углу,
+/// исполнитель — под карточкой
 struct MediaCard: View {
     let artwork: ArtworkKey
     let title: String
     let subtitle: String
-    var width: CGFloat = 148
+    var width: CGFloat = 150
     var isCurrent: Bool = false
     var isPlaying: Bool = false
 
     @Environment(\.accent) private var accent
-    @State private var palette: ArtworkPalette? = nil
 
     var body: some View {
-        let inset: CGFloat = 7
-        let current = palette ?? ArtworkColor.initialPalette(for: artwork)
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .bottom) {
+                ArtworkView(artwork: artwork, cornerRadius: 22, maxPixel: width * 2.5)
+                    .frame(width: width, height: width)
 
-        VStack(alignment: .leading, spacing: 9) {
-            ZStack(alignment: .bottomLeading) {
-                ArtworkView(artwork: artwork, cornerRadius: 11, maxPixel: width * 2.5) { image in
-                    let loaded = ArtworkColor.palette(from: image, cacheKey: artwork.cacheID)
-                    if loaded != palette {
-                        withAnimation(.easeOut(duration: 0.35)) { palette = loaded }
+                LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.5)], startPoint: .center, endPoint: .bottom)
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+
+                HStack(alignment: .bottom, spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundColor(.white)
+                        .lineLimit(2)
+                        .shadow(color: Color.black.opacity(0.25), radius: 4, x: 0, y: 1)
+                    Spacer(minLength: 0)
+                    ZStack {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 30, height: 30)
+                        if isCurrent {
+                            PlayingBars(isAnimating: isPlaying, color: accent, height: 12)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(Palette.textPrimary)
+                                .offset(x: 1)
+                        }
                     }
                 }
-                .frame(width: width - inset * 2, height: width - inset * 2)
-                if isCurrent {
-                    PlayingBars(isAnimating: isPlaying, color: .black, height: 14)
-                        .padding(7)
-                        .background(Circle().fill(current?.accent ?? accent))
-                        .padding(8)
-                }
+                .padding(10)
             }
+            .frame(width: width, height: width)
+            .shadow(color: Palette.shadow, radius: 12, x: 0, y: 6)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(isCurrent ? (current?.accent ?? accent) : Palette.textPrimary)
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.system(size: 12.5))
-                    .foregroundColor((current?.ink ?? Color.white).opacity(0.66))
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 3)
-            .padding(.bottom, 3)
+            Text(subtitle)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(isCurrent ? accent : Palette.textSecondary)
+                .lineLimit(1)
+                .padding(.horizontal, 4)
         }
-        .padding(inset)
         .frame(width: width, alignment: .leading)
-        .sleeveBackground(current, cornerRadius: 17)
         .contentShape(Rectangle())
     }
 }
@@ -546,13 +585,14 @@ struct PlaylistArtwork: View {
         } else if isFavorites {
             ZStack {
                 LinearGradient(
-                    colors: [Color(red: 1.0, green: 0.36, blue: 0.48), Color(red: 0.42, green: 0.16, blue: 0.62)],
+                    colors: [Color(red: 0.98, green: 0.62, blue: 0.72), Color(red: 0.62, green: 0.50, blue: 0.92)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
                 Image(systemName: "heart.fill")
-                    .font(.system(size: side * 0.34, weight: .semibold))
+                    .font(.system(size: side * 0.32, weight: .semibold))
                     .foregroundColor(.white)
+                    .shadow(color: Color.black.opacity(0.12), radius: 4, x: 0, y: 2)
             }
         } else if playlist.tracks.count >= 4 {
             let tiles = Array(playlist.tracks.prefix(4))
@@ -584,22 +624,20 @@ struct PlaylistArtwork: View {
 struct ToastView: View {
     let toast: AppRouter.Toast
 
+    @Environment(\.accent) private var accent
+
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: toast.icon)
                 .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(accent)
             Text(toast.message)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundColor(Palette.textPrimary)
                 .lineLimit(2)
         }
-        .foregroundColor(.white)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .background(
-            Capsule()
-                .fill(Palette.backgroundRaised.opacity(0.96))
-                .shadow(color: Color.black.opacity(0.4), radius: 16, x: 0, y: 8)
-        )
-        .overlay(Capsule().strokeBorder(Palette.stroke, lineWidth: 1))
+        .glass(cornerRadius: 24)
     }
 }

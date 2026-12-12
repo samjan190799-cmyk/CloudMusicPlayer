@@ -103,7 +103,7 @@ struct QueueView: View {
             } label: {
                 Image(systemName: "shuffle")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(player.isShuffleEnabled ? .black : Palette.textPrimary)
+                    .foregroundColor(player.isShuffleEnabled ? .white : Palette.textPrimary)
                     .frame(width: 34, height: 30)
                     .background(Capsule().fill(player.isShuffleEnabled ? accent : Palette.surfaceStrong))
             }
@@ -115,7 +115,7 @@ struct QueueView: View {
             } label: {
                 Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(player.repeatMode == .none ? Palette.textPrimary : .black)
+                    .foregroundColor(player.repeatMode == .none ? Palette.textPrimary : .white)
                     .frame(width: 34, height: 30)
                     .background(Capsule().fill(player.repeatMode == .none ? Palette.surfaceStrong : accent))
             }

@@ -22,7 +22,7 @@ struct TrackStoryView: View {
         ScrollView {
             VStack(spacing: 22) {
                 Capsule()
-                    .fill(Color.white.opacity(0.3))
+                    .fill(Color.black.opacity(0.15))
                     .frame(width: 38, height: 5)
                     .padding(.top, 10)
 
@@ -70,7 +70,7 @@ struct TrackStoryView: View {
             }
         }
         .frame(width: 210, height: 210)
-        .shadow(color: pagePalette.base.opacity(0.9), radius: 30, x: 0, y: 18)
+        .shadow(color: pagePalette.accent.opacity(0.35), radius: 28, x: 0, y: 16)
     }
 
     // MARK: Главы
@@ -79,7 +79,7 @@ struct TrackStoryView: View {
         HStack(alignment: .top, spacing: 14) {
             ZStack {
                 Circle()
-                    .fill(pagePalette.glow.opacity(0.32))
+                    .fill(pagePalette.soft)
                     .frame(width: 38, height: 38)
                 Image(systemName: icon)
                     .font(.system(size: 15, weight: .semibold))

@@ -1,7 +1,7 @@
 import SwiftUI
 import Combine
 
-/// Корневой экран: вкладки, плавающий мини-плеер, полноэкранный плеер и общие листы
+/// Корневой экран: вкладки, плавающие мини-плеер и таб-бар из стекла, полноэкранный плеер и общие листы
 struct ContentView: View {
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var status = PlaybackStatus.shared
@@ -10,19 +10,25 @@ struct ContentView: View {
     /// так сохраняются прокрутка и навигация при переключении
     @State private var visitedTabs: Set<AppTab> = [.home]
 
-    var body: some View {
-        ZStack {
-            Palette.background
-                .ignoresSafeArea()
+    /// Высота плавающих панелей: контент получает такой отступ снизу и докручивается до конца
+    private var bottomInset: CGFloat {
+        var height: CGFloat = AppTabBar.height + 14
+        if status.hasTrack {
+            height += MiniPlayerView.height + 10
+        }
+        return height
+    }
 
-            // Нижняя панель — часть раскладки: контент заканчивается над мини-плеером
-            // и ничего не просвечивает сквозь него
-            VStack(spacing: 0) {
-                tabContent
-                bottomBar
-            }
-            // Таб-бар и мини-плеер остаются внизу под клавиатурой, а не всплывают над ней
-            .ignoresSafeArea(.keyboard, edges: .bottom)
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            AppBackground()
+
+            tabContent
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Color.clear.frame(height: bottomInset)
+                }
+
+            bottomBar
 
             if router.isPlayerExpanded && status.hasTrack {
                 NowPlayingView()
@@ -41,6 +47,9 @@ struct ContentView: View {
                 .allowsHitTesting(false)
             }
         }
+        // Панели остаются внизу под клавиатурой, а не всплывают над ней
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: status.hasTrack)
         .sheet(item: $router.addToPlaylistTrack) { track in
             AddToPlaylistView(track: track)
                 .themed()
@@ -80,7 +89,6 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
     }
 
     @ViewBuilder
@@ -97,38 +105,27 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Нижняя панель (мини-плеер + таб-бар)
+    // MARK: - Плавающие панели
 
     private var bottomBar: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 10) {
             PlaybackErrorBanner()
 
             if status.hasTrack {
                 MiniPlayerView()
-                    .padding(.horizontal, 10)
-                    .padding(.top, 8)
-                    .padding(.bottom, 6)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+
             AppTabBar()
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: status.hasTrack)
-        // Сплошной фон без прозрачности и тонкая линия сверху — граница с контентом
-        .background(
-            Palette.background
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(Palette.stroke)
-                        .frame(height: 0.5)
-                }
-                .ignoresSafeArea(edges: .bottom)
-        )
+        .padding(.horizontal, 14)
+        .padding(.bottom, 4)
     }
 }
 
 // MARK: - Баннер ошибки воспроизведения
 
-/// Показывает понятное сообщение, если трек не удалось загрузить. Тап — скрыть.
+/// Понятное сообщение, если трек не удалось загрузить. Тап — скрыть.
 struct PlaybackErrorBanner: View {
     @ObservedObject private var player = AudioPlayerManager.shared
 
@@ -137,7 +134,7 @@ struct PlaybackErrorBanner: View {
             if let message = player.playbackErrorMessage {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundColor(Color(red: 1.0, green: 0.75, blue: 0.25))
+                        .foregroundColor(Color(red: 0.92, green: 0.55, blue: 0.12))
                     Text(message)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(Palette.textPrimary)
@@ -150,17 +147,7 @@ struct PlaybackErrorBanner: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Palette.backgroundRaised)
-                        .shadow(color: Color.black.opacity(0.4), radius: 14, x: 0, y: 6)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Palette.stroke, lineWidth: 1)
-                )
-                .padding(.horizontal, 10)
-                .padding(.bottom, 6)
+                .glass(cornerRadius: 18)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     player.playbackErrorMessage = nil
@@ -176,12 +163,15 @@ struct PlaybackErrorBanner: View {
 
 // MARK: - Таб-бар
 
+/// Стеклянная капсула: у выбранной вкладки — подсветка акцентом и подпись
 struct AppTabBar: View {
+    static let height: CGFloat = 64
+
     @ObservedObject private var router = AppRouter.shared
     @Environment(\.accent) private var accent
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 4) {
             ForEach(AppTab.allCases) { tab in
                 let isSelected = router.selectedTab == tab
                 Button {
@@ -189,24 +179,35 @@ struct AppTabBar: View {
                         router.select(tab)
                     }
                 } label: {
-                    VStack(spacing: 4) {
+                    HStack(spacing: 6) {
                         Image(systemName: tab.icon)
-                            .font(.system(size: 19, weight: .semibold))
-                            .frame(height: 24)
-                        Text(tab.title)
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
+                        if isSelected {
+                            Text(tab.title)
+                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
                     }
-                    .foregroundColor(isSelected ? accent : Palette.textTertiary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 6)
-                    .padding(.bottom, 4)
-                    .contentShape(Rectangle())
+                    .foregroundColor(isSelected ? .white : Palette.textSecondary)
+                    .padding(.horizontal, isSelected ? 14 : 0)
+                    .frame(maxWidth: isSelected ? nil : .infinity)
+                    .frame(height: 46)
+                    .background(
+                        Capsule()
+                            .fill(isSelected ? accent : Color.clear)
+                            .shadow(color: isSelected ? accent.opacity(0.35) : .clear, radius: 8, x: 0, y: 4)
+                    )
+                    .contentShape(Capsule())
                 }
-                .buttonStyle(PressableButtonStyle(scale: 0.9))
+                .buttonStyle(PressableButtonStyle(scale: 0.92))
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 9)
+        .frame(height: Self.height)
+        .glass(cornerRadius: Self.height / 2)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: router.selectedTab)
     }
 }

@@ -26,7 +26,7 @@ struct CloudHubView: View {
                                     title: "Google Диск",
                                     subtitle: google.isAuthenticated ? Formatters.tracks(google.tracks.count) : "Не подключён",
                                     icon: "externaldrive.fill",
-                                    colors: [Color(red: 0.26, green: 0.52, blue: 0.96), Color(red: 0.13, green: 0.66, blue: 0.33)],
+                                    colors: [Color(red: 0.45, green: 0.68, blue: 0.98), Color(red: 0.40, green: 0.78, blue: 0.58)],
                                     isConnected: google.isAuthenticated
                                 )
                             }
@@ -37,7 +37,7 @@ struct CloudHubView: View {
                                     title: "Яндекс Диск",
                                     subtitle: yandex.isAuthenticated ? Formatters.tracks(yandex.tracks.count) : "Не подключён",
                                     icon: "y.circle.fill",
-                                    colors: [Color(red: 1.0, green: 0.8, blue: 0.0), Color(red: 0.98, green: 0.24, blue: 0.2)],
+                                    colors: [Color(red: 1.0, green: 0.82, blue: 0.40), Color(red: 0.97, green: 0.50, blue: 0.44)],
                                     isConnected: yandex.isAuthenticated
                                 )
                             }
@@ -50,7 +50,7 @@ struct CloudHubView: View {
                                         ? "\(telegram.botUsername) · \(Formatters.tracks(telegram.tracks.count))"
                                         : "Не подключён",
                                     icon: "paperplane.fill",
-                                    colors: [Color(red: 0.16, green: 0.67, blue: 0.96), Color(red: 0.1, green: 0.4, blue: 0.85)],
+                                    colors: [Color(red: 0.48, green: 0.78, blue: 0.98), Color(red: 0.36, green: 0.58, blue: 0.94)],
                                     isConnected: telegram.isAuthenticated
                                 )
                             }
@@ -69,7 +69,7 @@ struct CloudHubView: View {
                                     title: "Импорт из «Файлов»",
                                     subtitle: "MP3, M4A, FLAC, WAV, OGG, OPUS",
                                     icon: "square.and.arrow.down.fill",
-                                    colors: [Color(red: 0.55, green: 0.47, blue: 1.0), Color(red: 0.3, green: 0.18, blue: 0.7)],
+                                    colors: [Color(red: 0.72, green: 0.66, blue: 0.98), Color(red: 0.52, green: 0.44, blue: 0.90)],
                                     isConnected: nil
                                 )
                             }
@@ -83,7 +83,7 @@ struct CloudHubView: View {
                                         ? Formatters.tracks(scanner.deviceTracks.count)
                                         : "Песни из приложения «Музыка» без DRM",
                                     icon: "music.note",
-                                    colors: [Color(red: 1.0, green: 0.3, blue: 0.4), Color(red: 0.7, green: 0.1, blue: 0.3)],
+                                    colors: [Color(red: 0.98, green: 0.58, blue: 0.64), Color(red: 0.86, green: 0.40, blue: 0.56)],
                                     isConnected: scanner.isAppleMusicAuthorized ? true : nil
                                 )
                             }
@@ -106,7 +106,7 @@ struct CloudHubView: View {
                                 title: "Скачанное",
                                 subtitle: downloadsSubtitle,
                                 icon: "arrow.down.circle.fill",
-                                colors: [Color(red: 0.2, green: 0.82, blue: 0.62), Color(red: 0.04, green: 0.3, blue: 0.35)],
+                                colors: [Color(red: 0.52, green: 0.86, blue: 0.74), Color(red: 0.28, green: 0.64, blue: 0.68)],
                                 isConnected: nil
                             )
                         }

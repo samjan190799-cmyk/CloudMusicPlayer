@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// Плавающий мини-плеер над таб-баром.
-/// Тап — открыть плеер, свайп вверх — тоже, свайп влево/вправо — следующий/предыдущий трек.
+/// Плавающий мини-плеер из стекла над таб-баром.
+/// Тап или свайп вверх — открыть плеер, свайп влево/вправо — следующий/предыдущий трек.
 struct MiniPlayerView: View {
+    static let height: CGFloat = 66
+
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var artwork = NowPlayingArtwork.shared
     @AppStorage("dynamicPlayerColor") private var dynamicColor = true
@@ -16,8 +18,9 @@ struct MiniPlayerView: View {
         }
     }
 
+    /// Цвет кнопки и прогресса — из обложки играющего трека
     private var tint: Color {
-        dynamicColor ? artwork.color : accent
+        dynamicColor ? artwork.palette.accent : accent
     }
 
     private var progress: CGFloat {
@@ -29,18 +32,18 @@ struct MiniPlayerView: View {
         let display = track.display
 
         return HStack(spacing: 12) {
-            NowPlayingArtworkView(track: track, cornerRadius: 8)
-                .frame(width: 44, height: 44)
-                .shadow(color: Color.black.opacity(0.3), radius: 6, x: 0, y: 3)
+            NowPlayingArtworkView(track: track, cornerRadius: 14)
+                .frame(width: 46, height: 46)
+                .shadow(color: Palette.shadow, radius: 6, x: 0, y: 3)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(display.title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.white)
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundColor(Palette.textPrimary)
                     .lineLimit(1)
                 Text(display.artist)
-                    .font(.system(size: 13))
-                    .foregroundColor(Color.white.opacity(0.7))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(Palette.textSecondary)
                     .lineLimit(1)
             }
             .id(track.id)
@@ -55,31 +58,34 @@ struct MiniPlayerView: View {
                 player.nextTrack()
             } label: {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 20))
-                    .foregroundColor(.white)
-                    .frame(width: 40, height: 44)
+                    .font(.system(size: 18))
+                    .foregroundColor(Palette.textPrimary)
+                    .frame(width: 38, height: 44)
             }
             .buttonStyle(PressableButtonStyle(scale: 0.85))
             .accessibilityLabel("Следующий трек")
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 6)
-        .frame(height: 60)
-        .background(background)
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
+        .frame(height: Self.height)
         .overlay(alignment: .bottom) {
             GeometryReader { proxy in
-                Capsule()
-                    .fill(Color.white.opacity(0.9))
-                    .frame(width: proxy.size.width * progress, height: 2)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Palette.stroke)
+                    Capsule()
+                        .fill(tint)
+                        .frame(width: proxy.size.width * progress)
+                }
             }
-            .frame(height: 2)
-            .padding(.horizontal, 14)
-            .padding(.bottom, 1)
+            .frame(height: 3)
+            .padding(.horizontal, 22)
+            .padding(.bottom, 5)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .shadow(color: Color.black.opacity(0.45), radius: 18, x: 0, y: 8)
+        .glass(cornerRadius: 24, tint: dynamicColor ? artwork.palette.soft : nil)
+        .animation(.easeInOut(duration: 0.5), value: artwork.palette)
         .offset(x: dragOffset)
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .onTapGesture {
             AppRouter.shared.expandPlayer()
         }
@@ -88,47 +94,29 @@ struct MiniPlayerView: View {
         .accessibilityLabel("Сейчас играет: \(display.title), \(display.artist)")
     }
 
-    private var background: some View {
-        ZStack {
-            Palette.backgroundRaised
-            if dynamicColor {
-                // Мягкий «конверт» текущего трека
-                LinearGradient(
-                    colors: [artwork.palette.glow.opacity(0.7), artwork.palette.base],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            } else {
-                LinearGradient(
-                    colors: [tint.opacity(0.6), tint.opacity(0.3)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            }
-            Color.black.opacity(0.12)
-        }
-        .animation(.easeInOut(duration: 0.5), value: artwork.palette)
-        .animation(.easeInOut(duration: 0.5), value: tint)
-    }
-
     private var playPauseButton: some View {
         Button {
             HapticManager.shared.triggerImpact(style: .medium)
             player.togglePlayPause()
         } label: {
             ZStack {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 42, height: 42)
+                    .shadow(color: tint.opacity(0.35), radius: 6, x: 0, y: 3)
                 if player.playbackState == .loading {
                     ProgressView()
                         .tint(.white)
                 } else {
                     Image(systemName: player.playbackState == .playing ? "pause.fill" : "play.fill")
-                        .font(.system(size: 22))
+                        .font(.system(size: 17, weight: .bold))
                         .foregroundColor(.white)
+                        .offset(x: player.playbackState == .playing ? 0 : 1)
                 }
             }
-            .frame(width: 40, height: 44)
+            .frame(width: 44, height: 44)
         }
-        .buttonStyle(PressableButtonStyle(scale: 0.85))
+        .buttonStyle(PressableButtonStyle(scale: 0.88))
         .accessibilityLabel(player.playbackState == .playing ? "Пауза" : "Воспроизвести")
     }
 
