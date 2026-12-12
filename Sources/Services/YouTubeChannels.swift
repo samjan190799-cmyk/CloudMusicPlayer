@@ -44,7 +44,7 @@ enum YouTubeChannelAPI {
         var items: [MusicItem] = []
         var seen = Set<String>()
         var tokens: [String] = []
-        walk(root) { dict in
+        walk(withoutHeader(root)) { dict in
             if let token = continuationToken(in: dict) {
                 tokens.append(token)
             }
@@ -62,7 +62,7 @@ enum YouTubeChannelAPI {
             }
             return false
         }
-        return YouTubeMusicAPI.SearchResult(items: items, nextToken: tokens.last)
+        return YouTubeMusicAPI.SearchResult(items: items, nextToken: tokens.first)
     }
 
     // MARK: Страница канала
@@ -99,7 +99,7 @@ enum YouTubeChannelAPI {
         var items: [MusicItem] = []
         var seen = Set<String>()
         var tokens: [String] = []
-        walk(root) { dict in
+        walk(withoutHeader(root)) { dict in
             if let token = continuationToken(in: dict) {
                 tokens.append(token)
             }
@@ -117,7 +117,7 @@ enum YouTubeChannelAPI {
             }
             return false
         }
-        return PlaylistsPage(items: items, nextToken: tokens.last)
+        return PlaylistsPage(items: items, nextToken: tokens.first)
     }
 
     /// Плейлист обычного YouTube в виде страницы — запасной вариант, если YouTube Music его не открыл
@@ -224,6 +224,13 @@ enum YouTubeChannelAPI {
         if let simple = dict["simpleText"] as? String { return simple }
         if let content = dict["content"] as? String { return content }
         return ""
+    }
+
+    /// Ответ без шапки: в ней свои токены (например, «О канале»), не относящиеся к списку
+    private static func withoutHeader(_ root: [String: Any]) -> [String: Any] {
+        var body = root
+        body["header"] = nil
+        return body
     }
 
     /// Токен подгрузки списка — только из `continuationItemRenderer`. Остальные `continuationCommand`
@@ -358,7 +365,7 @@ enum YouTubeChannelAPI {
         var videos: [YouTubeTrack] = []
         var seen = Set<String>()
         var tokens: [String] = []
-        walk(root) { dict in
+        walk(withoutHeader(root)) { dict in
             if let token = continuationToken(in: dict) {
                 tokens.append(token)
             }
@@ -378,7 +385,7 @@ enum YouTubeChannelAPI {
             }
             return false
         }
-        return (videos, tokens.last)
+        return (videos, tokens.first)
     }
 
     private static func video(from renderer: [String: Any], fallbackUploader: String) -> YouTubeTrack? {
