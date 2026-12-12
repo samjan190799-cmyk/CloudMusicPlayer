@@ -1,10 +1,11 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Палитра «Aurora»
+// MARK: - Палитра «Aurora · Конверт»
 //
-// Тёмная многослойная основа, один акцентный цвет (выбирается в настройках)
-// и динамический цвет текущей обложки в плеере.
+// Тёмная многослойная основа и спокойный акцент (выбирается в настройках).
+// Всё, что связано с конкретной музыкой, берёт цвет из своей обложки (`ArtworkPalette`):
+// у каждого трека, альбома и канала свой «конверт», но без кислотных цветов.
 
 enum Palette {
     /// Основной фон приложения
@@ -53,12 +54,13 @@ enum AccentTheme: String, CaseIterable, Identifiable {
 
     var color: Color {
         switch self {
-        case .coral: return Color(red: 1.00, green: 0.42, blue: 0.33)
-        case .violet: return Color(red: 0.56, green: 0.49, blue: 1.00)
-        case .mint: return Color(red: 0.24, green: 0.86, blue: 0.62)
-        case .sky: return Color(red: 0.29, green: 0.64, blue: 1.00)
-        case .amber: return Color(red: 1.00, green: 0.70, blue: 0.22)
-        case .rose: return Color(red: 1.00, green: 0.31, blue: 0.55)
+        // Чуть приглушённые оттенки: заметные, но не режут глаз на тёмном фоне
+        case .coral: return Color(red: 0.97, green: 0.53, blue: 0.45)
+        case .violet: return Color(red: 0.66, green: 0.60, blue: 0.98)
+        case .mint: return Color(red: 0.42, green: 0.84, blue: 0.67)
+        case .sky: return Color(red: 0.45, green: 0.70, blue: 0.98)
+        case .amber: return Color(red: 0.96, green: 0.75, blue: 0.40)
+        case .rose: return Color(red: 0.95, green: 0.48, blue: 0.64)
         }
     }
 }
@@ -100,7 +102,11 @@ extension View {
 // MARK: - Типографика
 
 extension Font {
-    static let appLargeTitle = Font.system(size: 32, weight: .bold)
+    static let appLargeTitle = Font.system(size: 34, weight: .bold)
+    /// Название на шапке страницы (альбом, плейлист, канал)
+    static let appHeroTitle = Font.system(size: 28, weight: .bold)
+    /// Надзаголовок «АЛЬБОМ • 2001» — с разрядкой, как в журнале
+    static let appEyebrow = Font.system(size: 11, weight: .semibold)
     static let appTitle = Font.system(size: 22, weight: .bold)
     static let appHeadline = Font.system(size: 17, weight: .semibold)
     static let appRowTitle = Font.system(size: 16, weight: .semibold)
@@ -123,19 +129,54 @@ enum Metrics {
 struct AppBackground: View {
     /// Цвет мягкого свечения сверху (по умолчанию — акцент)
     var glow: Color? = nil
+    /// Палитра обложки: страница альбома, плейлиста или канала окрашивается в «свой» цвет
+    var palette: ArtworkPalette? = nil
     @Environment(\.accent) private var accent
 
     var body: some View {
         ZStack(alignment: .top) {
             Palette.background
-            LinearGradient(
-                colors: [(glow ?? accent).opacity(0.28), (glow ?? accent).opacity(0.0)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 360)
+            if let palette = palette {
+                LinearGradient(
+                    colors: [palette.base, palette.base.opacity(0.6), Palette.background],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 620)
+                RadialGradient(
+                    colors: [palette.glow.opacity(0.32), palette.glow.opacity(0)],
+                    center: .top,
+                    startRadius: 20,
+                    endRadius: 380
+                )
+                .frame(height: 520)
+            } else {
+                LinearGradient(
+                    colors: [(glow ?? accent).opacity(0.24), (glow ?? accent).opacity(0.0)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 380)
+            }
         }
         .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.5), value: palette)
+    }
+}
+
+// MARK: - Надзаголовок
+
+/// Маленькая строка над названием: «АЛЬБОМ • 2001», «ИСТОРИЯ ТРЕКА»
+struct Eyebrow: View {
+    let text: String
+    var color: Color = Palette.textSecondary
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(.appEyebrow)
+            .tracking(1.4)
+            .foregroundColor(color)
+            .lineLimit(1)
     }
 }
 
@@ -154,6 +195,30 @@ extension View {
         )
     }
 
+    /// «Конверт»: карточка, окрашенная в приглушённый цвет своей обложки
+    func sleeveBackground(_ palette: ArtworkPalette?, cornerRadius: CGFloat = 16) -> some View {
+        let base = palette?.base ?? Color.white.opacity(0.05)
+        return background(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [base.opacity(palette == nil ? 1 : 0.95), base.opacity(palette == nil ? 1 : 0.55)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5)
+        )
+    }
+
+    /// Акцент страницы — из палитры её обложки (кнопки, индикаторы, текущий трек)
+    func artworkAccent(_ palette: ArtworkPalette?) -> some View {
+        modifier(ArtworkAccentModifier(palette: palette))
+    }
+
     /// Скрывает системную навигационную панель на корневых экранах вкладок
     func hiddenNavigationBar() -> some View {
         toolbar(.hidden, for: .navigationBar)
@@ -165,6 +230,15 @@ extension View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Palette.background.opacity(0.92), for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
+    }
+}
+
+private struct ArtworkAccentModifier: ViewModifier {
+    let palette: ArtworkPalette?
+    @Environment(\.accent) private var accent
+
+    func body(content: Content) -> some View {
+        content.environment(\.accent, palette?.accent ?? accent)
     }
 }
 

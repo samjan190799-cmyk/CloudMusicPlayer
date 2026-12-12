@@ -101,6 +101,11 @@ struct YouTubeChannelView: View {
 
     @StateObject private var model: ChannelPageModel
     @State private var tab: Tab = .videos
+    @State private var palette: ArtworkPalette? = nil
+
+    private var pagePalette: ArtworkPalette? {
+        palette ?? ArtworkColor.initialPalette(for: coverKey)
+    }
 
     init(seed: MusicItem) {
         self.seed = seed
@@ -139,7 +144,8 @@ struct YouTubeChannelView: View {
             .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
-        .background(AppBackground(glow: GeneratedArtwork.colors(for: seed.id).0))
+        .artworkAccent(pagePalette)
+        .background(AppBackground(palette: pagePalette))
         .appNavigationBar(title: "")
         .task {
             await model.load()
@@ -154,12 +160,20 @@ struct YouTubeChannelView: View {
     // MARK: Шапка
 
     private var header: some View {
-        VStack(spacing: 14) {
-            ArtworkView(artwork: coverKey, cornerRadius: 80, maxPixel: 450, symbol: "music.mic")
-                .frame(width: 160, height: 160)
-                .shadow(color: Color.black.opacity(0.5), radius: 26, x: 0, y: 14)
+        let key = coverKey
 
-            VStack(spacing: 5) {
+        return VStack(spacing: 16) {
+            ArtworkView(artwork: key, cornerRadius: 85, maxPixel: 450, symbol: "music.mic") { image in
+                let loaded = ArtworkColor.palette(from: image, cacheKey: key.cacheID)
+                if loaded != palette {
+                    withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+                }
+            }
+            .frame(width: 170, height: 170)
+            .shadow(color: (pagePalette?.base ?? Color.black).opacity(0.9), radius: 30, x: 0, y: 18)
+
+            VStack(spacing: 6) {
+                Eyebrow(text: "Канал", color: (pagePalette?.ink ?? Palette.textSecondary).opacity(0.8))
                 Text(name)
                     .font(.system(size: 26, weight: .bold))
                     .foregroundColor(Palette.textPrimary)

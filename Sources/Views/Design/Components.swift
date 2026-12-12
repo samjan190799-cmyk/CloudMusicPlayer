@@ -125,7 +125,13 @@ struct TrackRow<Accessory: View>: View {
             accessory
         }
         .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(accent.opacity(isCurrent ? 0.11 : 0))
+                .padding(.horizontal, -8)
+        )
         .contentShape(Rectangle())
+        .animation(.easeInOut(duration: 0.25), value: isCurrent)
     }
 }
 
@@ -204,6 +210,12 @@ struct TrackMenuItems: View {
             AppRouter.shared.addToPlaylist(track.toPlaylistTrack())
         } label: {
             Label("Добавить в плейлист", systemImage: "text.badge.plus")
+        }
+
+        Button {
+            AppRouter.shared.showStory(track)
+        } label: {
+            Label("История трека", systemImage: "text.book.closed")
         }
 
         if let onDownload = onDownload {
@@ -451,6 +463,8 @@ struct PlayShuffleButtons: View {
 
 // MARK: - Карточка трека для каруселей
 
+/// «Конверт»: обложка на подложке цвета самой обложки. Так каждый трек в карусели
+/// выглядит по-своему, но спокойно — цвет приглушён.
 struct MediaCard: View {
     let artwork: ArtworkKey
     let title: String
@@ -460,33 +474,45 @@ struct MediaCard: View {
     var isPlaying: Bool = false
 
     @Environment(\.accent) private var accent
+    @State private var palette: ArtworkPalette? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let inset: CGFloat = 7
+        let current = palette ?? ArtworkColor.initialPalette(for: artwork)
+
+        VStack(alignment: .leading, spacing: 9) {
             ZStack(alignment: .bottomLeading) {
-                ArtworkView(artwork: artwork, cornerRadius: 12, maxPixel: width * 2.5)
-                    .frame(width: width, height: width)
+                ArtworkView(artwork: artwork, cornerRadius: 11, maxPixel: width * 2.5) { image in
+                    let loaded = ArtworkColor.palette(from: image, cacheKey: artwork.cacheID)
+                    if loaded != palette {
+                        withAnimation(.easeOut(duration: 0.35)) { palette = loaded }
+                    }
+                }
+                .frame(width: width - inset * 2, height: width - inset * 2)
                 if isCurrent {
                     PlayingBars(isAnimating: isPlaying, color: .black, height: 14)
                         .padding(7)
-                        .background(Circle().fill(accent))
+                        .background(Circle().fill(current?.accent ?? accent))
                         .padding(8)
                 }
             }
-            .shadow(color: Color.black.opacity(0.35), radius: 10, x: 0, y: 6)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(isCurrent ? accent : Palette.textPrimary)
+                    .foregroundColor(isCurrent ? (current?.accent ?? accent) : Palette.textPrimary)
                     .lineLimit(1)
                 Text(subtitle)
-                    .font(.system(size: 13))
-                    .foregroundColor(Palette.textSecondary)
+                    .font(.system(size: 12.5))
+                    .foregroundColor((current?.ink ?? Color.white).opacity(0.66))
                     .lineLimit(1)
             }
+            .padding(.horizontal, 3)
+            .padding(.bottom, 3)
         }
+        .padding(inset)
         .frame(width: width, alignment: .leading)
+        .sleeveBackground(current, cornerRadius: 17)
         .contentShape(Rectangle())
     }
 }

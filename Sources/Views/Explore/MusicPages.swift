@@ -267,39 +267,99 @@ struct MusicItemRow: View {
     }
 }
 
-/// Карточка карусели: альбом, исполнитель, плейлист или видео
+/// Карточка карусели. Альбом, плейлист и видео — «конверт» в цвете обложки,
+/// исполнитель и канал — круглое фото с мягким ореолом того же цвета.
 struct MusicItemCard: View {
     let item: MusicItem
     var width: CGFloat = 138
     /// Своя обложка (например, сохранённая на устройстве)
     var artwork: ArtworkKey? = nil
 
-    var body: some View {
-        VStack(alignment: item.kind.isRound ? .center : .leading, spacing: 8) {
-            ArtworkView(
-                artwork: artwork ?? item.artworkKey,
-                cornerRadius: item.kind.isRound ? width / 2 : 12,
-                maxPixel: width * 2.5,
-                symbol: item.kind.isRound ? "music.mic" : nil
-            )
-            .frame(width: width, height: item.kind == .video ? width * 0.5625 : width)
-            .shadow(color: Color.black.opacity(0.35), radius: 10, x: 0, y: 6)
+    @State private var palette: ArtworkPalette? = nil
 
-            VStack(alignment: item.kind.isRound ? .center : .leading, spacing: 2) {
+    private var key: ArtworkKey {
+        artwork ?? item.artworkKey
+    }
+
+    var body: some View {
+        if item.kind.isRound {
+            roundCard
+        } else {
+            sleeveCard
+        }
+    }
+
+    private func artworkView(cornerRadius: CGFloat, side: CGFloat, height: CGFloat) -> some View {
+        let current = key
+        return ArtworkView(
+            artwork: current,
+            cornerRadius: cornerRadius,
+            maxPixel: side * 2.5,
+            symbol: item.kind.isRound ? "music.mic" : nil
+        ) { image in
+            let loaded = ArtworkColor.palette(from: image, cacheKey: current.cacheID)
+            if loaded != palette {
+                withAnimation(.easeOut(duration: 0.35)) { palette = loaded }
+            }
+        }
+        .frame(width: side, height: height)
+    }
+
+    private var sleeveCard: some View {
+        let inset: CGFloat = 7
+        let side = width - inset * 2
+        let current = palette ?? ArtworkColor.initialPalette(for: key)
+
+        return VStack(alignment: .leading, spacing: 9) {
+            artworkView(cornerRadius: 11, side: side, height: item.kind == .video ? side * 0.5625 : side)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Palette.textPrimary)
+                    .lineLimit(1)
+                Text(item.subtitle.isEmpty ? " " : item.subtitle)
+                    .font(.system(size: 12.5))
+                    .foregroundColor((current?.ink ?? Color.white).opacity(0.66))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 3)
+            .padding(.bottom, 3)
+        }
+        .padding(inset)
+        .frame(width: width, alignment: .leading)
+        .sleeveBackground(current, cornerRadius: 17)
+        .contentShape(Rectangle())
+    }
+
+    private var roundCard: some View {
+        let current = palette ?? ArtworkColor.initialPalette(for: key)
+
+        return VStack(alignment: .center, spacing: 9) {
+            artworkView(cornerRadius: width / 2, side: width, height: width)
+                .background(
+                    Circle()
+                        .fill((current?.glow ?? Color.clear).opacity(0.55))
+                        .blur(radius: 18)
+                        .scaleEffect(0.92)
+                        .offset(y: 8)
+                )
+
+            VStack(alignment: .center, spacing: 2) {
                 Text(item.title)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(Palette.textPrimary)
                     .lineLimit(1)
                 if !item.subtitle.isEmpty {
                     Text(item.subtitle)
-                        .font(.system(size: 13))
+                        .font(.system(size: 12.5))
                         .foregroundColor(Palette.textSecondary)
                         .lineLimit(1)
                 }
             }
-            .frame(width: width, alignment: item.kind.isRound ? .center : .leading)
+            .frame(width: width)
         }
-        .frame(width: width, alignment: .leading)
+        .frame(width: width)
         .contentShape(Rectangle())
     }
 }
@@ -457,10 +517,16 @@ struct MusicCollectionView: View {
 
     @StateObject private var model: MusicPageModel
     @ObservedObject private var saved = SavedAlbumsManager.shared
+    @State private var palette: ArtworkPalette? = nil
 
     init(seed: MusicItem) {
         self.seed = seed
         _model = StateObject(wrappedValue: MusicPageModel(browseId: seed.id))
+    }
+
+    /// Цвет страницы — из обложки альбома
+    private var pagePalette: ArtworkPalette? {
+        palette ?? ArtworkColor.initialPalette(for: coverKey)
     }
 
     private var savedCollection: SavedCollection? {
@@ -513,7 +579,8 @@ struct MusicCollectionView: View {
             .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
-        .background(AppBackground(glow: GeneratedArtwork.colors(for: seed.id).0))
+        .artworkAccent(pagePalette)
+        .background(AppBackground(palette: pagePalette))
         .appNavigationBar(title: "")
         .task {
             await model.load()
@@ -523,25 +590,38 @@ struct MusicCollectionView: View {
     // MARK: Шапка
 
     private var header: some View {
-        VStack(spacing: 14) {
-            ArtworkView(artwork: coverKey, cornerRadius: 16, maxPixel: 700)
-                .frame(width: 220, height: 220)
-                .shadow(color: Color.black.opacity(0.5), radius: 26, x: 0, y: 14)
+        let key = coverKey
 
-            VStack(spacing: 5) {
+        return VStack(spacing: 16) {
+            ArtworkView(artwork: key, cornerRadius: 16, maxPixel: 700) { image in
+                let loaded = ArtworkColor.palette(from: image, cacheKey: key.cacheID)
+                if loaded != palette {
+                    withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+                }
+            }
+            .frame(width: 236, height: 236)
+            .shadow(color: (pagePalette?.base ?? Color.black).opacity(0.9), radius: 30, x: 0, y: 18)
+
+            VStack(spacing: 6) {
+                let eyebrow = eyebrowText
+                if !eyebrow.isEmpty {
+                    Eyebrow(text: eyebrow, color: (pagePalette?.ink ?? Palette.textSecondary).opacity(0.8))
+                }
+
                 Text(title)
-                    .font(.system(size: 26, weight: .bold))
+                    .font(.appHeroTitle)
                     .foregroundColor(Palette.textPrimary)
                     .multilineTextAlignment(.center)
 
                 artistLine
 
-                let info = infoLine
-                if !info.isEmpty {
-                    Text(info)
+                let detail = detailText
+                if !detail.isEmpty {
+                    Text(detail)
                         .font(.appCaption)
                         .foregroundColor(Palette.textTertiary)
                         .multilineTextAlignment(.center)
+                        .padding(.top, 2)
                 }
             }
         }
@@ -572,32 +652,36 @@ struct MusicCollectionView: View {
                             .font(.system(size: 11, weight: .bold))
                     }
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(Palette.textSecondary)
+                    .foregroundColor(pagePalette?.ink ?? Palette.textSecondary)
                 }
                 .buttonStyle(.plain)
             } else {
                 Text(artistName)
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(Palette.textSecondary)
+                    .foregroundColor(pagePalette?.ink ?? Palette.textSecondary)
             }
         }
     }
 
-    private var infoLine: String {
-        var parts: [String] = []
+    /// «АЛЬБОМ • 2001» — тип и год над названием
+    private var eyebrowText: String {
         let subtitle = model.page?.subtitle ?? savedCollection?.subtitle ?? seed.subtitle
         // Исполнитель уже показан отдельной строкой
         let cleaned = subtitle
             .components(separatedBy: " • ")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && $0 != artistName }
             .joined(separator: " • ")
-        if !cleaned.isEmpty { parts.append(cleaned) }
+        if !cleaned.isEmpty { return cleaned }
+        return isAlbum ? "Альбом" : "Плейлист"
+    }
+
+    /// «11 треков • 45 минут»
+    private var detailText: String {
         if let detail = model.page?.detail, !detail.isEmpty {
-            parts.append(detail)
-        } else if !tracks.isEmpty {
-            parts.append(Formatters.tracks(tracks.count))
+            return detail
         }
-        return parts.joined(separator: " • ")
+        return tracks.isEmpty ? "" : Formatters.tracks(tracks.count)
     }
 
     // MARK: Кнопки
@@ -718,10 +802,15 @@ struct MusicArtistView: View {
 
     @StateObject private var model: MusicPageModel
     @State private var showsAllSongs = false
+    @State private var palette: ArtworkPalette? = nil
 
     init(seed: MusicItem) {
         self.seed = seed
         _model = StateObject(wrappedValue: MusicPageModel(browseId: seed.id))
+    }
+
+    private var pagePalette: ArtworkPalette? {
+        palette ?? ArtworkColor.initialPalette(for: coverKey)
     }
 
     private var name: String {
@@ -767,7 +856,8 @@ struct MusicArtistView: View {
             .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
-        .background(AppBackground(glow: GeneratedArtwork.colors(for: seed.id).0))
+        .artworkAccent(pagePalette)
+        .background(AppBackground(palette: pagePalette))
         .appNavigationBar(title: "")
         .task {
             await model.load()
@@ -775,14 +865,22 @@ struct MusicArtistView: View {
     }
 
     private var header: some View {
-        VStack(spacing: 14) {
-            ArtworkView(artwork: coverKey, cornerRadius: 90, maxPixel: 500, symbol: "music.mic")
-                .frame(width: 180, height: 180)
-                .shadow(color: Color.black.opacity(0.5), radius: 26, x: 0, y: 14)
+        let key = coverKey
 
-            VStack(spacing: 5) {
+        return VStack(spacing: 16) {
+            ArtworkView(artwork: key, cornerRadius: 95, maxPixel: 500, symbol: "music.mic") { image in
+                let loaded = ArtworkColor.palette(from: image, cacheKey: key.cacheID)
+                if loaded != palette {
+                    withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+                }
+            }
+            .frame(width: 190, height: 190)
+            .shadow(color: (pagePalette?.base ?? Color.black).opacity(0.9), radius: 30, x: 0, y: 18)
+
+            VStack(spacing: 6) {
+                Eyebrow(text: "Исполнитель", color: (pagePalette?.ink ?? Palette.textSecondary).opacity(0.8))
                 Text(name)
-                    .font(.system(size: 28, weight: .bold))
+                    .font(.system(size: 30, weight: .bold))
                     .foregroundColor(Palette.textPrimary)
                     .multilineTextAlignment(.center)
                 if let subtitle = model.page?.subtitle, !subtitle.isEmpty {

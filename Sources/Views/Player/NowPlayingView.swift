@@ -17,8 +17,9 @@ struct NowPlayingView: View {
     @State private var scrubValue: Double = 0
     @State private var showQueue = false
 
+    /// Акцент плеера — пастельный цвет из обложки (или общий акцент, если динамический цвет выключен)
     private var tint: Color {
-        dynamicColor ? artwork.color : accent
+        dynamicColor ? artwork.palette.accent : accent
     }
 
     var body: some View {
@@ -45,31 +46,45 @@ struct NowPlayingView: View {
         ZStack {
             Palette.background
 
+            // Палитра обложки: глубокий тон сверху, мягкое свечение и размытая обложка.
+            // Цвет подбирается к обложке, а не копирует её яркость — фон не слепит.
+            let palette = dynamicColor ? artwork.palette : ArtworkPalette.neutral
+
+            LinearGradient(
+                colors: [palette.base, palette.base.opacity(0.75), Palette.background],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
             if let image = artwork.image, artwork.trackID == player.currentTrack?.id {
                 Color.clear
                     .overlay(
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFill()
-                            .blur(radius: 80)
-                            .scaleEffect(1.3)
-                            .opacity(0.55)
+                            .blur(radius: 90)
+                            .scaleEffect(1.35)
+                            .opacity(0.38)
                     )
                     .clipped()
                     .transition(.opacity)
             }
 
+            RadialGradient(
+                colors: [palette.glow.opacity(0.3), palette.glow.opacity(0)],
+                center: .top,
+                startRadius: 40,
+                endRadius: 520
+            )
+
             LinearGradient(
-                colors: [tint.opacity(0.85), tint.opacity(0.45), Palette.background.opacity(0.92)],
-                startPoint: .top,
+                colors: [Color.black.opacity(0), Color.black.opacity(0.35)],
+                startPoint: .center,
                 endPoint: .bottom
             )
-            .opacity(0.9)
-
-            Color.black.opacity(0.22)
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.6), value: tint)
+        .animation(.easeInOut(duration: 0.6), value: artwork.palette)
     }
 
     // MARK: - Контент
@@ -170,6 +185,12 @@ struct NowPlayingView: View {
         }
 
         Button {
+            AppRouter.shared.showStory(track)
+        } label: {
+            Label("История трека", systemImage: "text.book.closed")
+        }
+
+        Button {
             showQueue = true
         } label: {
             Label("Очередь", systemImage: "list.bullet")
@@ -231,7 +252,7 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: isFavorite ? "heart.fill" : "heart")
                     .font(.system(size: 22, weight: .semibold))
-                    .foregroundColor(isFavorite ? accent : .white)
+                    .foregroundColor(isFavorite ? tint : .white)
                     .scaleEffect(isFavorite ? 1.08 : 1.0)
                     .animation(.spring(response: 0.3, dampingFraction: 0.5), value: isFavorite)
                     .frame(width: 44, height: 44)
@@ -328,7 +349,7 @@ struct NowPlayingView: View {
                 } label: {
                     Image(systemName: "shuffle")
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundColor(player.isShuffleEnabled ? accent : Color.white.opacity(0.7))
+                        .foregroundColor(player.isShuffleEnabled ? tint : Color.white.opacity(0.7))
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(player.isShuffleEnabled ? "Перемешивание включено" : "Перемешивание выключено")
@@ -407,7 +428,7 @@ struct NowPlayingView: View {
                 } label: {
                     Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundColor(player.repeatMode == .none ? Color.white.opacity(0.7) : accent)
+                        .foregroundColor(player.repeatMode == .none ? Color.white.opacity(0.7) : tint)
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(repeatLabel)
@@ -456,7 +477,7 @@ struct NowPlayingView: View {
             } label: {
                 Text(rateTitle(Double(player.playbackRate)))
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(player.playbackRate == 1.0 ? Color.white.opacity(0.75) : accent)
+                    .foregroundColor(player.playbackRate == 1.0 ? Color.white.opacity(0.75) : tint)
                     .frame(width: 52, height: 40)
             }
             .accessibilityLabel("Скорость воспроизведения")
@@ -486,7 +507,7 @@ struct NowPlayingView: View {
                             .monospacedDigit()
                     }
                 }
-                .foregroundColor(player.sleepTimerTimeRemaining == nil ? Color.white.opacity(0.75) : accent)
+                .foregroundColor(player.sleepTimerTimeRemaining == nil ? Color.white.opacity(0.75) : tint)
                 .frame(minWidth: 52, minHeight: 40)
             }
             .accessibilityLabel("Таймер сна")
@@ -496,6 +517,20 @@ struct NowPlayingView: View {
             AirPlayButton()
                 .frame(width: 52, height: 40)
                 .accessibilityLabel("AirPlay")
+
+            Spacer()
+
+            Button {
+                if let track = player.currentTrack {
+                    AppRouter.shared.showStory(track)
+                }
+            } label: {
+                Image(systemName: "text.book.closed")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(Color.white.opacity(0.75))
+                    .frame(width: 52, height: 40)
+            }
+            .accessibilityLabel("История трека")
 
             Spacer()
 

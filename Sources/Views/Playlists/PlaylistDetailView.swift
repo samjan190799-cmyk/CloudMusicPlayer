@@ -31,7 +31,8 @@ struct PlaylistDetailView: View {
                 EmptyStateView(icon: "music.note.list", title: "Плейлист удалён", message: "Этого плейлиста больше нет.")
             }
         }
-        .background(AppBackground(glow: glowColor))
+        .artworkAccent(pagePalette)
+        .background(AppBackground(palette: pagePalette))
         .appNavigationBar(title: playlist?.name ?? "")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -100,11 +101,12 @@ struct PlaylistDetailView: View {
         }
     }
 
-    private var glowColor: Color {
+    /// Свой цвет у каждого плейлиста; «Избранное» — тёплый розовый
+    private var pagePalette: ArtworkPalette {
         if isFavorites {
-            return Color(red: 1.0, green: 0.36, blue: 0.48)
+            return ArtworkPalette.from(UIColor(red: 0.95, green: 0.42, blue: 0.52, alpha: 1))
         }
-        return GeneratedArtwork.colors(for: playlistID.uuidString).0
+        return ArtworkPalette.fallback(seed: playlistID.uuidString)
     }
 
     // MARK: - Контент
@@ -121,8 +123,9 @@ struct PlaylistDetailView: View {
                         .shadow(color: Color.black.opacity(0.5), radius: 26, x: 0, y: 14)
 
                     VStack(spacing: 4) {
+                        Eyebrow(text: isFavorites ? "Ваше избранное" : "Ваш плейлист", color: pagePalette.ink.opacity(0.8))
                         Text(playlist.name)
-                            .font(.system(size: 26, weight: .bold))
+                            .font(.appHeroTitle)
                             .foregroundColor(Palette.textPrimary)
                             .multilineTextAlignment(.center)
                         Text(subtitle(count: playlist.tracks.count, duration: totalDuration))

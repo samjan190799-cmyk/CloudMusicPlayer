@@ -17,59 +17,179 @@ enum StableHash {
 
 // MARK: - Сгенерированные обложки
 
-/// Набор глубоких градиентов для треков без обложки.
-/// Каждый трек получает свой цвет, стабильный между запусками.
+/// Приглушённые «постерные» палитры для треков без обложки.
+/// Каждый трек получает свою, стабильную между запусками.
 enum GeneratedArtwork {
-    private static let gradients: [(Color, Color)] = [
-        (Color(red: 0.98, green: 0.42, blue: 0.33), Color(red: 0.45, green: 0.11, blue: 0.29)),
-        (Color(red: 0.55, green: 0.47, blue: 1.00), Color(red: 0.15, green: 0.12, blue: 0.42)),
-        (Color(red: 0.20, green: 0.82, blue: 0.62), Color(red: 0.04, green: 0.27, blue: 0.33)),
-        (Color(red: 0.30, green: 0.63, blue: 1.00), Color(red: 0.08, green: 0.15, blue: 0.40)),
-        (Color(red: 1.00, green: 0.71, blue: 0.25), Color(red: 0.52, green: 0.18, blue: 0.10)),
-        (Color(red: 1.00, green: 0.33, blue: 0.56), Color(red: 0.30, green: 0.07, blue: 0.30)),
-        (Color(red: 0.36, green: 0.86, blue: 0.95), Color(red: 0.12, green: 0.20, blue: 0.47)),
-        (Color(red: 0.80, green: 0.55, blue: 0.98), Color(red: 0.32, green: 0.10, blue: 0.40))
+    struct Style {
+        let top: Color
+        let bottom: Color
+        let orb: Color
+        let orb2: Color
+        /// Положение «солнц» (доли стороны)
+        let orbPosition: CGPoint
+        let orb2Position: CGPoint
+    }
+
+    private static let palettes: [(Color, Color, Color, Color)] = [
+        // сумерки
+        (Color(red: 0.34, green: 0.22, blue: 0.38), Color(red: 0.10, green: 0.08, blue: 0.16), Color(red: 0.93, green: 0.56, blue: 0.47), Color(red: 0.55, green: 0.42, blue: 0.84)),
+        // океан
+        (Color(red: 0.13, green: 0.28, blue: 0.37), Color(red: 0.04, green: 0.09, blue: 0.14), Color(red: 0.43, green: 0.78, blue: 0.82), Color(red: 0.30, green: 0.46, blue: 0.86)),
+        // лес
+        (Color(red: 0.17, green: 0.30, blue: 0.25), Color(red: 0.05, green: 0.10, blue: 0.08), Color(red: 0.76, green: 0.84, blue: 0.50), Color(red: 0.33, green: 0.68, blue: 0.56)),
+        // угли
+        (Color(red: 0.39, green: 0.19, blue: 0.15), Color(red: 0.12, green: 0.05, blue: 0.05), Color(red: 0.98, green: 0.64, blue: 0.40), Color(red: 0.82, green: 0.34, blue: 0.38)),
+        // слива
+        (Color(red: 0.30, green: 0.16, blue: 0.30), Color(red: 0.09, green: 0.05, blue: 0.10), Color(red: 0.88, green: 0.53, blue: 0.75), Color(red: 0.52, green: 0.38, blue: 0.84)),
+        // песок
+        (Color(red: 0.40, green: 0.33, blue: 0.24), Color(red: 0.13, green: 0.10, blue: 0.08), Color(red: 0.96, green: 0.80, blue: 0.57), Color(red: 0.80, green: 0.56, blue: 0.42)),
+        // сталь
+        (Color(red: 0.22, green: 0.26, blue: 0.34), Color(red: 0.07, green: 0.08, blue: 0.11), Color(red: 0.66, green: 0.76, blue: 0.94), Color(red: 0.88, green: 0.70, blue: 0.80)),
+        // мох
+        (Color(red: 0.26, green: 0.30, blue: 0.19), Color(red: 0.08, green: 0.09, blue: 0.05), Color(red: 0.90, green: 0.85, blue: 0.52), Color(red: 0.52, green: 0.74, blue: 0.46))
     ]
 
+    static func style(for seed: String) -> Style {
+        let hash = StableHash.value(seed)
+        let palette = palettes[Int(hash % UInt64(palettes.count))]
+        // Положение «солнц» тоже зависит от трека — обложки не повторяются
+        let a = CGFloat((hash >> 8) % 100) / 100
+        let b = CGFloat((hash >> 16) % 100) / 100
+        let c = CGFloat((hash >> 24) % 100) / 100
+        let d = CGFloat((hash >> 32) % 100) / 100
+        return Style(
+            top: palette.0,
+            bottom: palette.1,
+            orb: palette.2,
+            orb2: palette.3,
+            orbPosition: CGPoint(x: 0.2 + a * 0.6, y: 0.15 + b * 0.35),
+            orb2Position: CGPoint(x: 0.15 + c * 0.7, y: 0.6 + d * 0.3)
+        )
+    }
+
+    /// Пара цветов (светлый, тёмный) — для свечения и подложек
     static func colors(for seed: String) -> (Color, Color) {
-        gradients[Int(StableHash.value(seed) % UInt64(gradients.count))]
+        let current = Self.style(for: seed)
+        return (current.orb, current.bottom)
     }
 
     static func baseUIColor(for seed: String) -> UIColor {
-        UIColor(colors(for: seed).0)
+        UIColor(Self.style(for: seed).orb)
     }
 }
 
+/// Обложка-постер для трека без картинки: мягкие «солнца» на приглушённом фоне и название
 struct GeneratedCover: View {
     let seed: String
     let title: String
     var symbol: String? = nil
 
     var body: some View {
-        let pair = GeneratedArtwork.colors(for: seed)
+        let style = GeneratedArtwork.style(for: seed)
         GeometryReader { proxy in
-            let side = min(proxy.size.width, proxy.size.height)
+            let width = proxy.size.width
+            let height = proxy.size.height
+            let side = min(width, height)
+
             ZStack {
-                LinearGradient(colors: [pair.0, pair.1], startPoint: .topLeading, endPoint: .bottomTrailing)
+                LinearGradient(colors: [style.top, style.bottom], startPoint: .top, endPoint: .bottom)
+
+                Circle()
+                    .fill(RadialGradient(colors: [style.orb.opacity(0.85), style.orb.opacity(0)], center: .center, startRadius: 0, endRadius: side * 0.55))
+                    .frame(width: side * 1.1, height: side * 1.1)
+                    .position(x: width * style.orbPosition.x, y: height * style.orbPosition.y)
+
+                Circle()
+                    .fill(RadialGradient(colors: [style.orb2.opacity(0.6), style.orb2.opacity(0)], center: .center, startRadius: 0, endRadius: side * 0.5))
+                    .frame(width: side, height: side)
+                    .position(x: width * style.orb2Position.x, y: height * style.orb2Position.y)
+
                 if let symbol = symbol {
                     Image(systemName: symbol)
-                        .font(.system(size: side * 0.34, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.85))
+                        .font(.system(size: side * 0.32, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.88))
+                } else if side >= 96 {
+                    // Крупная обложка — как постер: название в нижнем углу
+                    VStack(alignment: .leading, spacing: 0) {
+                        Spacer(minLength: 0)
+                        Text(cleanTitle)
+                            .font(.system(size: max(side * 0.105, 11), weight: .bold))
+                            .foregroundColor(.white.opacity(0.94))
+                            .lineLimit(3)
+                            .minimumScaleFactor(0.7)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .padding(side * 0.09)
+                    .frame(width: width, height: height, alignment: .bottomLeading)
                 } else {
                     Text(initial)
-                        .font(.system(size: side * 0.42, weight: .heavy, design: .rounded))
-                        .foregroundColor(.white.opacity(0.9))
+                        .font(.system(size: side * 0.38, weight: .semibold, design: .rounded))
+                        .foregroundColor(.white.opacity(0.88))
                         .minimumScaleFactor(0.5)
                 }
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            .frame(width: width, height: height)
+            .clipped()
         }
+    }
+
+    private var cleanTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Без названия" : trimmed
     }
 
     private var initial: String {
         let letter = title.trimmingCharacters(in: .whitespacesAndNewlines)
             .first(where: { $0.isLetter || $0.isNumber })
         return letter.map { String($0).uppercased() } ?? "♪"
+    }
+}
+
+// MARK: - Палитра обложки
+
+/// Приглушённая палитра, взятая из обложки: у каждого трека и альбома свой «конверт».
+/// Цвета намеренно спокойные — подбираются к обложке, а не копируют её яркость.
+struct ArtworkPalette: Equatable {
+    /// Глубокий тон — фон страницы и карточки
+    let base: Color
+    /// Мягкое свечение
+    let glow: Color
+    /// Светлый пастельный акцент — кнопки, индикаторы (на нём читается тёмный текст)
+    let accent: Color
+    /// Светлый тонированный цвет для второстепенного текста
+    let ink: Color
+
+    static let neutral = ArtworkPalette(
+        base: Color(white: 0.16),
+        glow: Color(white: 0.40),
+        accent: Color(white: 0.86),
+        ink: Color(white: 0.80)
+    )
+
+    static func from(_ color: UIColor) -> ArtworkPalette {
+        var hue: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, alpha: CGFloat = 0
+        color.getHue(&hue, saturation: &sat, brightness: &bri, alpha: &alpha)
+
+        // Почти серая обложка — спокойная тёплая серая палитра
+        if sat < 0.1 {
+            return ArtworkPalette(
+                base: Color(UIColor(hue: hue, saturation: sat, brightness: 0.22, alpha: 1)),
+                glow: Color(UIColor(hue: hue, saturation: sat, brightness: 0.42, alpha: 1)),
+                accent: Color(UIColor(hue: hue, saturation: min(sat, 0.06), brightness: 0.88, alpha: 1)),
+                ink: Color(UIColor(hue: hue, saturation: min(sat, 0.05), brightness: 0.82, alpha: 1))
+            )
+        }
+        return ArtworkPalette(
+            base: Color(UIColor(hue: hue, saturation: min(sat, 0.5) * 0.85, brightness: 0.27, alpha: 1)),
+            glow: Color(UIColor(hue: hue, saturation: min(sat, 0.55), brightness: 0.56, alpha: 1)),
+            accent: Color(UIColor(hue: hue, saturation: min(max(sat * 0.6, 0.26), 0.48), brightness: 0.9, alpha: 1)),
+            ink: Color(UIColor(hue: hue, saturation: 0.14, brightness: 0.9, alpha: 1))
+        )
+    }
+
+    /// Палитра сгенерированной обложки (для треков без картинки)
+    static func fallback(seed: String) -> ArtworkPalette {
+        from(GeneratedArtwork.baseUIColor(for: seed))
     }
 }
 
@@ -274,6 +394,8 @@ struct ArtworkView: View {
     /// Сколько пикселей нужно загрузить (для списков достаточно ~200)
     var maxPixel: CGFloat = 220
     var symbol: String? = nil
+    /// Вызывается, когда картинка загружена (например, чтобы взять её палитру)
+    var onImage: ((UIImage) -> Void)? = nil
 
     @State private var image: UIImage? = nil
     @State private var loadedID: String? = nil
@@ -311,6 +433,9 @@ struct ArtworkView: View {
                 image = loaded
                 loadedID = artwork.cacheID
             }
+            if let loaded = loaded {
+                onImage?(loaded)
+            }
         }
     }
 }
@@ -319,6 +444,28 @@ struct ArtworkView: View {
 
 enum ArtworkColor {
     private static let cache = NSCache<NSString, UIColor>()
+    private static let rawCache = NSCache<NSString, UIColor>()
+
+    /// Приглушённая палитра обложки (кешируется по ключу)
+    static func palette(from image: UIImage, cacheKey: String) -> ArtworkPalette {
+        if let cached = rawCache.object(forKey: cacheKey as NSString) {
+            return ArtworkPalette.from(cached)
+        }
+        let raw = rawDominant(from: image) ?? UIColor(white: 0.4, alpha: 1)
+        rawCache.setObject(raw, forKey: cacheKey as NSString)
+        return ArtworkPalette.from(raw)
+    }
+
+    /// Палитра, если обложка уже разбиралась (без загрузки картинки)
+    static func cachedPalette(for cacheKey: String) -> ArtworkPalette? {
+        rawCache.object(forKey: cacheKey as NSString).map { ArtworkPalette.from($0) }
+    }
+
+    /// Палитра для ключа: из кеша, либо для обложек без картинки — сразу сгенерированная
+    static func initialPalette(for key: ArtworkKey) -> ArtworkPalette? {
+        if let cached = cachedPalette(for: key.cacheID) { return cached }
+        return key.hasRemoteOrLocalImage ? nil : ArtworkPalette.fallback(seed: key.id)
+    }
 
     /// Доминирующий «сочный» цвет изображения, подогнанный под тёмный фон
     static func dominant(from image: UIImage, cacheKey: String) -> UIColor {
@@ -396,8 +543,9 @@ enum ArtworkColor {
     private static func adjusted(_ color: UIColor) -> UIColor {
         var hue: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, alpha: CGFloat = 0
         color.getHue(&hue, saturation: &sat, brightness: &bri, alpha: &alpha)
-        let newSaturation = sat < 0.12 ? sat : min(max(sat, 0.38), 0.82)
-        let newBrightness = min(max(bri, 0.42), 0.72)
+        // Спокойнее, чем сама обложка: цвет должен подходить к ней, а не слепить
+        let newSaturation = sat < 0.12 ? sat : min(max(sat, 0.32), 0.6)
+        let newBrightness = min(max(bri, 0.4), 0.64)
         return UIColor(hue: hue, saturation: newSaturation, brightness: newBrightness, alpha: 1)
     }
 }
@@ -411,6 +559,8 @@ final class NowPlayingArtwork: ObservableObject {
 
     @Published private(set) var image: UIImage? = nil
     @Published private(set) var color: Color = Color(white: 0.35)
+    /// Палитра обложки текущего трека (фон плеера, «история трека»)
+    @Published private(set) var palette: ArtworkPalette = .neutral
     @Published private(set) var trackID: String? = nil
 
     /// Размер обложки для плеера в пикселях
@@ -443,16 +593,20 @@ final class NowPlayingArtwork: ObservableObject {
         if let cached = ThumbnailCache.shared.get(ArtworkLoader.cacheKey(for: key, maxPixel: Self.playerPixels)) {
             image = cached
             let uiColor = ArtworkColor.dominant(from: cached, cacheKey: key.cacheID)
+            let cachedPalette = ArtworkColor.palette(from: cached, cacheKey: key.cacheID)
             withAnimation(.easeInOut(duration: 0.5)) {
                 color = Color(uiColor)
+                palette = cachedPalette
             }
             return
         }
 
         let fallbackColor = Color(ArtworkColor.fallback(for: key.id))
+        let fallbackPalette = ArtworkPalette.fallback(seed: key.id)
         image = nil
         withAnimation(.easeInOut(duration: 0.5)) {
             color = fallbackColor
+            palette = fallbackPalette
         }
 
         guard key.hasRemoteOrLocalImage else { return }
@@ -461,11 +615,13 @@ final class NowPlayingArtwork: ObservableObject {
             let loaded = await ArtworkLoader.image(for: key, maxPixel: Self.playerPixels)
             guard !Task.isCancelled, let loaded = loaded else { return }
             let uiColor = ArtworkColor.dominant(from: loaded, cacheKey: key.cacheID)
+            let loadedPalette = ArtworkColor.palette(from: loaded, cacheKey: key.cacheID)
             await MainActor.run {
                 guard let self = self, self.trackID == track.id else { return }
                 self.image = loaded
                 withAnimation(.easeInOut(duration: 0.6)) {
                     self.color = Color(uiColor)
+                    self.palette = loadedPalette
                 }
             }
         }

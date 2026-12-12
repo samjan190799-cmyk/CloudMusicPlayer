@@ -6,6 +6,8 @@ struct HistoryEntry: Codable, Identifiable {
     var track: PlaylistTrack
     var lastPlayed: Date
     var playCount: Int
+    /// Когда трек включили впервые (у записей старых версий приложения нет)
+    var firstPlayed: Date? = nil
 
     var id: String { track.id }
 }
@@ -56,6 +58,10 @@ final class ListeningHistory: ObservableObject {
         return Array(top.prefix(limit)).map { $0.track }
     }
 
+    func entry(for trackId: String) -> HistoryEntry? {
+        entries.first(where: { $0.id == trackId })
+    }
+
     func playCount(for trackId: String) -> Int {
         entries.first(where: { $0.id == trackId })?.playCount ?? 0
     }
@@ -68,11 +74,16 @@ final class ListeningHistory: ObservableObject {
     private func record(_ track: PlayerTrack) {
         var updated = entries
         var count = 1
+        var firstPlayed: Date? = Date()
         if let index = updated.firstIndex(where: { $0.id == track.id }) {
             count = updated[index].playCount + 1
+            firstPlayed = updated[index].firstPlayed
             updated.remove(at: index)
         }
-        updated.insert(HistoryEntry(track: track.toPlaylistTrack(), lastPlayed: Date(), playCount: count), at: 0)
+        updated.insert(
+            HistoryEntry(track: track.toPlaylistTrack(), lastPlayed: Date(), playCount: count, firstPlayed: firstPlayed),
+            at: 0
+        )
         if updated.count > maxEntries {
             updated.removeLast(updated.count - maxEntries)
         }

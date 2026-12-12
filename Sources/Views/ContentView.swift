@@ -45,6 +45,10 @@ struct ContentView: View {
             AddToPlaylistView(track: track)
                 .themed()
         }
+        .sheet(item: $router.storyTrack) { track in
+            TrackStoryView(track: track)
+                .themed()
+        }
         .sheet(isPresented: $router.isSettingsPresented) {
             SettingsView()
                 .themed()

@@ -18,14 +18,16 @@
 
 * **Каналы и лейблы (обычный YouTube):** `Services/YouTubeChannels.swift` — клиент `WEB`: поиск каналов (`params=EgIQAg==`), вкладки канала «Видео» (`EgZ2aWRlb3PyBgQKAjoA`, подгрузка по `continuationCommand`) и «Плейлисты» (`EglwbGF5bGlzdHPyBgQKAkIA`), запасной разбор плейлиста `VL…`. Видео в ответе бывают в `videoRenderer` и в новом `lockupViewModel` (длительность — в `thumbnailBadgeViewModel`); без длительности (трансляции, анонсы) пропускаются. Экран — `Views/Explore/ChannelPages.swift`; у каждого трека в списках есть ♥ (`FavoriteButton` → «Избранное» с автоскачиванием), загрузка и меню. С YouTube Music на страницу канала ведёт «Все видео канала» (browseId исполнителя = id канала). Как и `YouTubeMusic.swift`, файл не должен зависеть от UI — его собирает смоук-тест.
 
-## 2. Дизайн-система «Aurora» (тёмная, обложка в центре)
+## 2. Дизайн-система «Aurora · Конверт» (тёмная, у каждой обложки свой цвет)
 * **Токены:** цвета, шрифты, отступы и стили кнопок — только из `Views/Design/Theme.swift` (`Palette`, `Font.app*`, `Metrics`, `PressableButtonStyle`, `PrimaryCapsuleButtonStyle`). Не хардкодить новые цвета на экранах.
 * **Акцент:** один акцентный цвет, выбирается в настройках (`AccentTheme`, ключ `accentTheme`). В вью брать его через `@Environment(\.accent)`. Корень приложения и корень каждого `.sheet` оборачивать в `.themed()`.
-* **Цвет из обложки:** мини-плеер и полноэкранный плеер окрашиваются доминирующим цветом обложки (`NowPlayingArtwork.shared.color`), если включён `dynamicPlayerColor`.
-* **Обложки:** всегда через `ArtworkView(artwork:)` / `NowPlayingArtworkView`. Для треков без обложки — стабильный сгенерированный градиент (`GeneratedCover`, `StableHash`; не использовать `String.hashValue`).
+* **Цвет из обложки («конверт»):** у каждой обложки своя приглушённая палитра `ArtworkPalette` (`base` — фон, `glow` — свечение, `accent` — пастельный акцент под тёмный текст, `ink` — светлый тонированный текст). Брать через `ArtworkColor.palette(from:cacheKey:)` из колбэка `ArtworkView(… onImage:)`; до загрузки — `ArtworkColor.initialPalette(for:)`. Карточки (`MediaCard`, `MusicItemCard`, `PlaylistCard`) — `.sleeveBackground(palette)`; страницы альбома, плейлиста, исполнителя, канала и «История трека» — `AppBackground(palette:)` + `.artworkAccent(palette)` (кнопки и текущий трек в цвете обложки). Плеер и мини-плеер — `NowPlayingArtwork.shared.palette`, если включён `dynamicPlayerColor`. Цвета намеренно спокойные: подбираются к обложке, а не копируют её яркость — не поднимать насыщенность и яркость палитры.
+* **Типографика:** крупные заголовки — `Font.appLargeTitle` / `appHeroTitle`, над названием на шапках — `Eyebrow` («АЛЬБОМ • 2001», с разрядкой).
+* **История трека:** `TrackStoryView` (главы: знакомство, прослушивания, откуда, подборки) — открывается через `AppRouter.shared.showStory(_:)` из `TrackMenuItems` и плеера; данные — `ListeningHistory` (`firstPlayed`, `playCount`, `lastPlayed`).
+* **Обложки:** всегда через `ArtworkView(artwork:)` / `NowPlayingArtworkView`. Для треков без обложки — стабильная «постерная» обложка (`GeneratedCover`: приглушённый фон, два мягких «солнца», название в углу; `StableHash`, не `String.hashValue`).
 * **Названия:** пользователю показывать `track.display.title` / `track.display.artist` (`TrackText`) — они очищены от расширений, «(Official Video)» и т.п.
 * **Списки:** строка трека — `TrackRow`, действия — `TrackMenuItems` (в `Menu` и в `.contextMenu`). Для подсветки текущего трека наблюдать `PlaybackStatus.shared`, а не `AudioPlayerManager` (он публикует время каждую секунду).
-* **Навигация:** вкладки и общие листы — через `AppRouter.shared` (`select(_:)`, `expandPlayer()`, `addToPlaylist(_:)`, `showToast(_:)`).
+* **Навигация:** вкладки и общие листы — через `AppRouter.shared` (`select(_:)`, `expandPlayer()`, `addToPlaylist(_:)`, `showStory(_:)`, `showToast(_:)`).
 * **Без фейков:** не добавлять имитации визуализаторов и «Dolby Atmos»-плашек — только то, что реально работает.
 
 ## 3. Тактильный отклик

@@ -6,11 +6,19 @@ struct PlaylistCard: View {
     let playlist: Playlist
     var width: CGFloat = 148
 
+    private var palette: ArtworkPalette {
+        if playlist.id == PlaylistManager.favoritesUUID {
+            return ArtworkPalette.from(UIColor(red: 0.95, green: 0.42, blue: 0.52, alpha: 1))
+        }
+        return ArtworkPalette.fallback(seed: playlist.id.uuidString)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            PlaylistArtwork(playlist: playlist, cornerRadius: 12)
-                .frame(width: width, height: width)
-                .shadow(color: Color.black.opacity(0.35), radius: 10, x: 0, y: 6)
+        let inset: CGFloat = 7
+
+        VStack(alignment: .leading, spacing: 9) {
+            PlaylistArtwork(playlist: playlist, cornerRadius: 11)
+                .frame(width: width - inset * 2, height: width - inset * 2)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(playlist.name)
@@ -18,12 +26,16 @@ struct PlaylistCard: View {
                     .foregroundColor(Palette.textPrimary)
                     .lineLimit(1)
                 Text(Formatters.tracks(playlist.tracks.count))
-                    .font(.system(size: 13))
-                    .foregroundColor(Palette.textSecondary)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(palette.ink.opacity(0.66))
                     .lineLimit(1)
             }
+            .padding(.horizontal, 3)
+            .padding(.bottom, 3)
         }
+        .padding(inset)
         .frame(width: width, alignment: .leading)
+        .sleeveBackground(palette, cornerRadius: 17)
         .contentShape(Rectangle())
     }
 }
@@ -34,23 +46,33 @@ struct NewPlaylistCard: View {
     @Environment(\.accent) private var accent
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let inset: CGFloat = 7
+
+        VStack(alignment: .leading, spacing: 9) {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
                 .foregroundColor(Palette.textTertiary)
-                .frame(width: width, height: width)
+                .frame(width: width - inset * 2, height: width - inset * 2)
                 .overlay(
                     Image(systemName: "plus")
                         .font(.system(size: 30, weight: .medium))
                         .foregroundColor(accent)
                 )
-            Text("Новый плейлист")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(Palette.textPrimary)
-            Text(" ")
-                .font(.system(size: 13))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Новый плейлист")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Palette.textPrimary)
+                Text("Соберите свою историю")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(Palette.textTertiary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 3)
+            .padding(.bottom, 3)
         }
+        .padding(inset)
         .frame(width: width, alignment: .leading)
+        .sleeveBackground(nil, cornerRadius: 17)
         .contentShape(Rectangle())
     }
 }

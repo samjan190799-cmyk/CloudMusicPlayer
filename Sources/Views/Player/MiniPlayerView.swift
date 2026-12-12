@@ -91,13 +91,23 @@ struct MiniPlayerView: View {
     private var background: some View {
         ZStack {
             Palette.backgroundRaised
-            LinearGradient(
-                colors: [tint.opacity(0.75), tint.opacity(0.4)],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            Color.black.opacity(0.18)
+            if dynamicColor {
+                // Мягкий «конверт» текущего трека
+                LinearGradient(
+                    colors: [artwork.palette.glow.opacity(0.7), artwork.palette.base],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            } else {
+                LinearGradient(
+                    colors: [tint.opacity(0.6), tint.opacity(0.3)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
+            Color.black.opacity(0.12)
         }
+        .animation(.easeInOut(duration: 0.5), value: artwork.palette)
         .animation(.easeInOut(duration: 0.5), value: tint)
     }
 

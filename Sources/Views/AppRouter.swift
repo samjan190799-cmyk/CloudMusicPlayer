@@ -42,6 +42,8 @@ final class AppRouter: ObservableObject {
     @Published var isPlayerExpanded = false
     @Published var isSettingsPresented = false
     @Published var addToPlaylistTrack: PlaylistTrack? = nil
+    /// Трек, для которого открыта «История трека»
+    @Published var storyTrack: PlayerTrack? = nil
     @Published var toast: Toast? = nil
 
     private var toastWorkItem: DispatchWorkItem?
@@ -69,6 +71,10 @@ final class AppRouter: ObservableObject {
 
     func addToPlaylist(_ track: PlaylistTrack) {
         addToPlaylistTrack = track
+    }
+
+    func showStory(_ track: PlayerTrack) {
+        storyTrack = track
     }
 
     func showToast(_ message: String, icon: String = "checkmark.circle.fill") {
