@@ -482,9 +482,9 @@ class AudioPlayerManager: NSObject, ObservableObject {
         
         var playerItem: AVPlayerItem? = nil
         
-        // 1. Офлайн файл из Медиатеки (или трек из приложения «Музыка» по ipod-library://)
-        if let localURL = track.localURL,
-           localURL.scheme == "ipod-library" || FileManager.default.fileExists(atPath: localURL.path) {
+        // 1. Офлайн файл: из Медиатеки, из приложения «Музыка» (ipod-library://) или скачанный
+        //    раньше, чем трек попал в плейлист/историю (у такого трека пути к файлу в записи нет)
+        if let localURL = offlineFileURL(for: track) {
             playerItem = AVPlayerItem(url: localURL)
         }
         // 2. Локальный файл из Кэша (CacheManager)
@@ -687,7 +687,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     self?.player?.playImmediately(atRate: self?.playbackRate ?? 1.0) // Моментальный запуск с выбранной скоростью
                     
                     // 📌 Автоматическое возобновление позиции для Аудиокниг и Подкастов
-                    if let savedPos = self?.getSavedPlayheadPosition(for: track.id), savedPos > 5 {
+                    if let savedPos = self?.getSavedPlayheadPosition(for: track), savedPos > 5 {
                         print("AudioPlayerManager: 📌 Возобновление с сохраненной позиции: \(savedPos) сек")
                         self?.seek(to: savedPos)
                     }
@@ -698,6 +698,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     print("AudioPlayerManager: ❌ Ошибка воспроизведения элемента: \(String(describing: item.error))")
                     self?.lastFailureDetail = AudioPlayerManager.failureDetail(for: item, error: item.error)
                     self?.dropBrokenCacheIfNeeded(item: item, track: track)
+                    if let urlAsset = item.asset as? AVURLAsset, urlAsset.url.isFileURL, let self = self {
+                        // Файл на устройстве не открылся — повторные попытки не помогут
+                        self.retryCount = self.maxRetries
+                    }
                     if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
                         // Сбрасываем кеш невалидного/просроченного аудио URL для YouTube
                         YouTubeService.shared.invalidateStreamCache(for: track.id)
@@ -754,7 +758,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 self.currentTime = seconds
                 // Сохраняем позицию каждые 2 секунды прослушивания
                 if Int(seconds) % 2 == 0 {
-                    self.savePlayheadPosition(for: track.id, position: seconds)
+                    self.savePlayheadPosition(for: track, position: seconds)
                 }
             }
         }
@@ -762,14 +766,49 @@ class AudioPlayerManager: NSObject, ObservableObject {
         updateNowPlayingInfo(for: track)
     }
 
-    private func savePlayheadPosition(for trackId: String, position: Double) {
-        guard position > 5 else { return }
-        UserDefaults.standard.set(position, forKey: "playhead_\(trackId)")
+    /// Запоминать место остановки нужно только для длинных записей (аудиокниги, подкасты, миксы).
+    /// Обычная песня всегда играет с начала: раньше позиция сохранялась у всех треков, и песня,
+    /// дослушанная до конца, при следующем нажатии возобновлялась за пару секунд до конца
+    /// и тут же сменялась следующей.
+    private func isLongForm(_ track: PlayerTrack, duration: Double) -> Bool {
+        track.sourceName == "Аудиокниги" || duration >= 20 * 60
     }
-    
-    private func getSavedPlayheadPosition(for trackId: String) -> Double? {
-        let val = UserDefaults.standard.double(forKey: "playhead_\(trackId)")
-        return val > 5 ? val : nil
+
+    private func savePlayheadPosition(for track: PlayerTrack, position: Double) {
+        guard position > 5, isLongForm(track, duration: duration), position < duration - 15 else { return }
+        UserDefaults.standard.set(position, forKey: "playhead_\(track.id)")
+    }
+
+    private func clearPlayheadPosition(for trackId: String) {
+        UserDefaults.standard.removeObject(forKey: "playhead_\(trackId)")
+    }
+
+    private func getSavedPlayheadPosition(for track: PlayerTrack) -> Double? {
+        let val = UserDefaults.standard.double(forKey: "playhead_\(track.id)")
+        guard val > 5 else { return nil }
+        // Старые записи (песни, дослушанные до конца) и позиции у самого конца не восстанавливаем
+        guard isLongForm(track, duration: duration), val < duration - 15 else {
+            clearPlayheadPosition(for: track.id)
+            return nil
+        }
+        return val
+    }
+
+    /// Файл трека на устройстве: путь, записанный в самом треке, а если его нет или файл удалён —
+    /// скачанный файл из Медиатеки, найденный по ID. Без этого трек из плейлиста, истории или поиска,
+    /// который уже скачан, снова стримился бы с YouTube (долгий старт и риск блокировки).
+    private func offlineFileURL(for track: PlayerTrack) -> URL? {
+        if let url = track.localURL,
+           url.scheme == "ipod-library" || FileManager.default.fileExists(atPath: url.path) {
+            return url
+        }
+        if let downloaded = DownloadManager.shared.localTracks.first(where: { $0.id == track.id }) {
+            let url = downloaded.localURL
+            if FileManager.default.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        return nil
     }
 
     /// Предзагрузка URL следующего трека в очереди для 0.01s мгновенного переключения
@@ -779,6 +818,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
         guard nextIndex >= 0 && nextIndex < activePlaylist.count else { return }
         let nextTrack = activePlaylist[nextIndex]
         let isCached = CacheManager.shared.isCached(trackId: nextTrack.id)
+        // Скачанному треку ссылка не нужна — он играет с диска
+        guard offlineFileURL(for: nextTrack) == nil else { return }
         if !isCached && (nextTrack.sourceName.contains("YouTube") || nextTrack.sourceName == "Аудиокниги") {
             YouTubeService.shared.getAudioURL(for: nextTrack.id) { _ in }
         }
@@ -963,6 +1004,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
     @objc private func playerItemDidReachEnd() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            // Дослушано до конца — в следующий раз начнём сначала
+            if let finished = self.currentTrack {
+                self.clearPlayheadPosition(for: finished.id)
+            }
             if self.repeatMode == .one {
                 self.seek(to: 0)
                 self.player?.play()
