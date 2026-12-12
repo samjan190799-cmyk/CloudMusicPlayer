@@ -91,7 +91,7 @@ struct NowPlayingView: View {
             .scaleEffect(isActive ? 1.0 : 0.94, anchor: .top)
             .animation(.spring(response: 0.6, dampingFraction: 0.75), value: isActive)
             .offset(x: artworkOffset)
-            .opacity(1 - min(abs(artworkOffset) / 400, 0.4))
+            .opacity(1.0 - Double(min(abs(artworkOffset) / CGFloat(400), CGFloat(0.4))))
             .allowsHitTesting(false)
     }
 
