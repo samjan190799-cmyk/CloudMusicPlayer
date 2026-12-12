@@ -56,7 +56,7 @@ struct ExploreView: View {
                         .foregroundColor(Palette.textPrimary)
                         .padding(.horizontal, Metrics.screenPadding)
 
-                    SearchField(text: $query, placeholder: "Треки, альбомы, исполнители") {
+                    SearchField(text: $query, placeholder: "Треки, альбомы, исполнители, каналы") {
                         if trimmedQuery.count >= 2 {
                             service.search(query: trimmedQuery)
                             musicSearch.search(query: trimmedQuery, force: true)
@@ -382,6 +382,7 @@ struct ExploreView: View {
             switch scope {
             case .all:
                 musicCarousel(.artists)
+                musicCarousel(.channels)
                 songResults
                 musicCarousel(.albums)
                 musicCarousel(.playlists)
@@ -390,7 +391,7 @@ struct ExploreView: View {
                 songResults
             case .videos:
                 youTubeResults
-            case .albums, .artists, .playlists:
+            case .albums, .artists, .channels, .playlists:
                 musicList(scope)
             }
         }

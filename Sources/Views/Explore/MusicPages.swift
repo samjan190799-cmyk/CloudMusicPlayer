@@ -15,6 +15,7 @@ final class MusicSearchModel: ObservableObject {
 
     @Published private(set) var albums = Bucket()
     @Published private(set) var artists = Bucket()
+    @Published private(set) var channels = Bucket()
     @Published private(set) var playlists = Bucket()
 
     private var query = ""
@@ -24,6 +25,7 @@ final class MusicSearchModel: ObservableObject {
         switch scope {
         case .albums: return albums
         case .artists: return artists
+        case .channels: return channels
         case .playlists: return playlists
         default: return Bucket()
         }
@@ -37,7 +39,7 @@ final class MusicSearchModel: ObservableObject {
         query = trimmed
         generation += 1
         let current = generation
-        for scope in [MusicSearchScope.artists, .albums, .playlists] {
+        for scope in [MusicSearchScope.artists, .channels, .albums, .playlists] {
             update(scope) { $0 = Bucket(isLoading: true) }
             Task { await load(scope, query: trimmed, token: nil, generation: current) }
         }
@@ -53,7 +55,12 @@ final class MusicSearchModel: ObservableObject {
     }
 
     private func load(_ scope: MusicSearchScope, query: String, token: String?, generation gen: Int) async {
-        let result = await YouTubeMusicAPI.search(query: query, scope: scope, continuation: token)
+        let result: YouTubeMusicAPI.SearchResult?
+        if scope == .channels {
+            result = await YouTubeChannelAPI.searchChannels(query: query, continuation: token)
+        } else {
+            result = await YouTubeMusicAPI.search(query: query, scope: scope, continuation: token)
+        }
         guard gen == generation else { return }
         update(scope) { bucket in
             bucket.isLoading = false
@@ -72,6 +79,7 @@ final class MusicSearchModel: ObservableObject {
         switch scope {
         case .albums: change(&albums)
         case .artists: change(&artists)
+        case .channels: change(&channels)
         case .playlists: change(&playlists)
         default: break
         }
@@ -96,7 +104,12 @@ final class MusicPageModel: ObservableObject {
         if page != nil && !force { return }
         isLoading = true
         failed = false
-        let result = await YouTubeMusicAPI.browse(id: browseId)
+        var result = await YouTubeMusicAPI.browse(id: browseId)
+        // Обычные плейлисты YouTube (например, с канала) каталог Music открывает не всегда
+        if (result?.tracks.isEmpty ?? true), browseId.hasPrefix("VL"),
+           let web = await YouTubeChannelAPI.playlistPage(id: browseId) {
+            result = web
+        }
         isLoading = false
         if let result = result, !(result.tracks.isEmpty && result.sections.isEmpty && result.title.isEmpty) {
             page = result
@@ -107,6 +120,13 @@ final class MusicPageModel: ObservableObject {
         } else {
             failed = true
         }
+    }
+}
+
+extension MusicItemKind {
+    /// Исполнители и каналы показываются круглыми
+    var isRound: Bool {
+        self == .artist || self == .channel
     }
 }
 
@@ -140,6 +160,8 @@ extension YouTubeTrack {
 struct MusicItemLink<Label: View>: View {
     let item: MusicItem
     var plain = false
+    /// Соседние песни и видео: при нажатии играет вся подборка, начиная с выбранного
+    var queue: [MusicItem] = []
     @ViewBuilder let label: () -> Label
 
     var body: some View {
@@ -176,11 +198,29 @@ struct MusicItemLink<Label: View>: View {
                 }
                 .buttonStyle(PressableButtonStyle())
             }
+        case .channel:
+            if plain {
+                NavigationLink {
+                    YouTubeChannelView(seed: item)
+                } label: {
+                    label()
+                }
+                .buttonStyle(.plain)
+            } else {
+                NavigationLink {
+                    YouTubeChannelView(seed: item)
+                } label: {
+                    label()
+                }
+                .buttonStyle(PressableButtonStyle())
+            }
         case .song, .video:
             Button {
                 let track = item.youTubeTrack.playerTrack()
+                let siblings = queue.filter { $0.kind == .song || $0.kind == .video }
+                let tracks = siblings.isEmpty ? [track] : siblings.map { $0.youTubeTrack.playerTrack() }
                 HapticManager.shared.triggerImpact(style: .medium)
-                TrackActions.playOrToggle(track, in: [track])
+                TrackActions.playOrToggle(track, in: tracks)
             } label: {
                 label()
             }
@@ -197,9 +237,9 @@ struct MusicItemRow: View {
         HStack(spacing: 12) {
             ArtworkView(
                 artwork: item.artworkKey,
-                cornerRadius: item.kind == .artist ? 27 : 8,
+                cornerRadius: item.kind.isRound ? 27 : 8,
                 maxPixel: 160,
-                symbol: item.kind == .artist ? "music.mic" : nil
+                symbol: item.kind.isRound ? "music.mic" : nil
             )
             .frame(width: 54, height: 54)
 
@@ -235,17 +275,17 @@ struct MusicItemCard: View {
     var artwork: ArtworkKey? = nil
 
     var body: some View {
-        VStack(alignment: item.kind == .artist ? .center : .leading, spacing: 8) {
+        VStack(alignment: item.kind.isRound ? .center : .leading, spacing: 8) {
             ArtworkView(
                 artwork: artwork ?? item.artworkKey,
-                cornerRadius: item.kind == .artist ? width / 2 : 12,
+                cornerRadius: item.kind.isRound ? width / 2 : 12,
                 maxPixel: width * 2.5,
-                symbol: item.kind == .artist ? "music.mic" : nil
+                symbol: item.kind.isRound ? "music.mic" : nil
             )
             .frame(width: width, height: item.kind == .video ? width * 0.5625 : width)
             .shadow(color: Color.black.opacity(0.35), radius: 10, x: 0, y: 6)
 
-            VStack(alignment: item.kind == .artist ? .center : .leading, spacing: 2) {
+            VStack(alignment: item.kind.isRound ? .center : .leading, spacing: 2) {
                 Text(item.title)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(Palette.textPrimary)
@@ -257,7 +297,7 @@ struct MusicItemCard: View {
                         .lineLimit(1)
                 }
             }
-            .frame(width: width, alignment: item.kind == .artist ? .center : .leading)
+            .frame(width: width, alignment: item.kind.isRound ? .center : .leading)
         }
         .frame(width: width, alignment: .leading)
         .contentShape(Rectangle())
@@ -276,8 +316,19 @@ struct MusicSectionsView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 14) {
                             ForEach(section.items) { item in
-                                MusicItemLink(item: item) {
+                                MusicItemLink(item: item, queue: section.items) {
                                     MusicItemCard(item: item, width: item.kind == .video ? 190 : 138)
+                                }
+                                .contextMenu {
+                                    if item.kind == .video || item.kind == .song {
+                                        TrackMenuItems(
+                                            track: item.youTubeTrack.playerTrack(),
+                                            onDownload: {
+                                                DownloadManager.shared.downloadYouTubeTrack(item.youTubeTrack)
+                                                AppRouter.shared.showToast("Загрузка началась", icon: "arrow.down.circle.fill")
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -297,6 +348,8 @@ struct MusicTrackList: View {
     var cover: ArtworkKey? = nil
     var showsNumbers = false
     var albumArtist = ""
+    /// Вызывается, когда на экране появился последний трек (для подгрузки следующей страницы)
+    var onReachEnd: (() -> Void)? = nil
 
     @ObservedObject private var status = PlaybackStatus.shared
 
@@ -331,6 +384,7 @@ struct MusicTrackList: View {
                 number: showsNumbers ? index + 1 : nil
             ) {
                 HStack(spacing: 0) {
+                    FavoriteButton(track: playerTrack)
                     LiveDownloadButton(trackID: track.id) {
                         HapticManager.shared.triggerImpact(style: .light)
                         DownloadManager.shared.downloadYouTubeTrack(track)
@@ -347,6 +401,11 @@ struct MusicTrackList: View {
         .contextMenu {
             menu(for: track, playerTrack: playerTrack)
         }
+        .onAppear {
+            if track.id == tracks.last?.id {
+                onReachEnd?()
+            }
+        }
     }
 
     private func menu(for track: YouTubeTrack, playerTrack: PlayerTrack) -> some View {
@@ -359,6 +418,35 @@ struct MusicTrackList: View {
             }
         }
         return TrackMenuItems(track: playerTrack, onDownload: download)
+    }
+}
+
+/// Сердечко: добавить трек в «Избранное» (по умолчанию он ещё и скачивается) или убрать
+struct FavoriteButton: View {
+    let track: PlayerTrack
+
+    @ObservedObject private var playlists = PlaylistManager.shared
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        let isFavorite = playlists.isTrackFavorite(trackId: track.id)
+
+        Button {
+            playlists.toggleFavorite(track: track.toPlaylistTrack())
+            HapticManager.shared.triggerImpact(style: .light)
+            AppRouter.shared.showToast(
+                isFavorite ? "Убрано из избранного" : "Добавлено в избранное",
+                icon: isFavorite ? "heart.slash" : "heart.fill"
+            )
+        } label: {
+            Image(systemName: isFavorite ? "heart.fill" : "heart")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(isFavorite ? accent : Palette.textSecondary)
+                .frame(width: 36, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isFavorite ? "Убрать из избранного" : "В избранное")
     }
 }
 
@@ -708,6 +796,43 @@ struct MusicArtistView: View {
         .padding(.horizontal, Metrics.screenPadding)
     }
 
+    /// Все видео этого же исполнителя или лейбла с обычного YouTube
+    @ViewBuilder
+    private var channelLink: some View {
+        if seed.id.hasPrefix("UC") {
+            NavigationLink {
+                YouTubeChannelView(
+                    seed: MusicItem(
+                        kind: .channel,
+                        id: seed.id,
+                        title: name,
+                        subtitle: "",
+                        artist: name,
+                        thumbnailURL: model.page?.coverURL ?? seed.thumbnailURL,
+                        duration: 0
+                    )
+                )
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "play.rectangle.on.rectangle")
+                        .font(.system(size: 16, weight: .semibold))
+                    Text("Все видео канала")
+                        .font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(Palette.textTertiary)
+                }
+                .foregroundColor(Palette.textPrimary)
+                .padding(.horizontal, 14)
+                .frame(height: 48)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.surfaceStrong))
+                .padding(.horizontal, Metrics.screenPadding)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     @ViewBuilder
     private func loaded(_ page: MusicPage) -> some View {
         let queue = page.tracks.map { $0.playerTrack() }
@@ -734,6 +859,8 @@ struct MusicArtistView: View {
                 .padding(.horizontal, Metrics.screenPadding)
             }
         }
+
+        channelLink
 
         if !page.sections.isEmpty {
             MusicSectionsView(sections: page.sections)

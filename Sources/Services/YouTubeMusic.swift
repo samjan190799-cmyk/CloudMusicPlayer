@@ -8,6 +8,8 @@ enum MusicItemKind: String, Codable {
     case album
     case artist
     case playlist
+    /// Канал обычного YouTube (лейблы, официальные каналы)
+    case channel
 }
 
 /// Один элемент выдачи или карусели: песня, видео, альбом, исполнитель или плейлист
@@ -52,6 +54,7 @@ enum MusicSearchScope: String, CaseIterable, Identifiable {
     case songs
     case albums
     case artists
+    case channels
     case playlists
     case videos
 
@@ -63,6 +66,7 @@ enum MusicSearchScope: String, CaseIterable, Identifiable {
         case .songs: return "Песни"
         case .albums: return "Альбомы"
         case .artists: return "Исполнители"
+        case .channels: return "Каналы"
         case .playlists: return "Плейлисты"
         case .videos: return "Видео"
         }
@@ -77,6 +81,8 @@ enum MusicSearchScope: String, CaseIterable, Identifiable {
         case .albums: return "EgWKAQIYAWoMEA4QChADEAQQCRAF"
         case .artists: return "EgWKAQIgAWoMEA4QChADEAQQCRAF"
         case .playlists: return "Eg-KAQwIABAAGAAgACgBMABqChAEEAMQCRAFEAo="
+        // Каналы ищутся в обычном YouTube (YouTubeChannelAPI), а не в каталоге YouTube Music
+        case .channels: return nil
         }
     }
 
@@ -87,6 +93,7 @@ enum MusicSearchScope: String, CaseIterable, Identifiable {
         case .videos: return .video
         case .albums: return .album
         case .artists: return .artist
+        case .channels: return .channel
         case .playlists: return .playlist
         }
     }

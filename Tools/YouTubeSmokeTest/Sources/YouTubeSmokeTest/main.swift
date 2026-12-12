@@ -392,6 +392,119 @@ if let sections = await YouTubeMusicAPI.browseSections(id: "FEmusic_new_releases
     check(false, "Новинки загружаются", "сетевая ошибка")
 }
 
+// MARK: - 3c. Официальные каналы и лейблы (обычный YouTube)
+
+func dumpWebOutline(path: String, payload: [String: Any]) async {
+    guard let root = await YouTubeChannelAPI.post(path: path, payload: payload) else {
+        print("   (структура недоступна: запрос не удался)")
+        return
+    }
+    var lines: [String] = []
+    outline(root, lines: &lines)
+    print("   --- структура ответа YouTube \(path) ---")
+    for line in lines { print("   | \(line)") }
+}
+
+section("Каналы: где живёт лейбл «Hajime Records»")
+let labelQuery = "Hajime Records"
+
+// Что про лейбл знает каталог YouTube Music (для диагностики)
+if let musicAll = await YouTubeMusicAPI.search(query: labelQuery, scope: .all) {
+    print("   YouTube Music, общая выдача: " + musicAll.items.prefix(8).map { "\($0.kind.rawValue):\($0.title)" }.joined(separator: " | "))
+}
+if let musicArtists = await YouTubeMusicAPI.search(query: labelQuery, scope: .artists) {
+    print("   YouTube Music, исполнители: " + musicArtists.items.prefix(5).map(\.title).joined(separator: " | "))
+}
+
+section("Каналы YouTube: поиск и страница")
+var labelChannel: MusicItem?
+if let channels = await YouTubeChannelAPI.searchChannels(query: labelQuery) {
+    check(!channels.items.isEmpty, "Поиск каналов вернул результаты", "пусто — возможно, изменилась разметка")
+    check(channels.items.allSatisfy { $0.kind == .channel && $0.id.hasPrefix("UC") }, "Каналы: тип и идентификатор UC…")
+    check(channels.items.contains { $0.thumbnailURL != nil }, "Каналы: есть аватарки")
+    for item in channels.items.prefix(5) {
+        print("   \(item.title) | \(item.subtitle) [\(item.id)]")
+    }
+    labelChannel = channels.items.first { $0.title.localizedCaseInsensitiveContains("hajime") } ?? channels.items.first
+    if channels.items.isEmpty {
+        await dumpWebOutline(path: "search", payload: ["query": labelQuery, "params": "EgIQAg=="])
+    }
+    if let token = channels.nextToken {
+        if let next = await YouTubeChannelAPI.searchChannels(query: labelQuery, continuation: token) {
+            check(!next.items.isEmpty, "Каналы: следующая страница", "пусто")
+        } else {
+            check(false, "Каналы: следующая страница", "сетевая ошибка")
+        }
+    } else {
+        warn("Каналы: нет токена продолжения — догрузка не проверена")
+    }
+} else {
+    check(false, "Поиск каналов отвечает", "сетевая ошибка или HTTP ≠ 200")
+}
+
+if let channel = labelChannel {
+    print("   канал: \(channel.title) [\(channel.id)]")
+    if let page = await YouTubeChannelAPI.channelVideos(id: channel.id, uploader: channel.title) {
+        check(!(page.info?.title.isEmpty ?? true), "Страница канала: есть название", page.info?.title ?? "")
+        check(page.info?.avatarURL != nil, "Страница канала: есть аватарка")
+        if (page.info?.subscribers ?? "").isEmpty {
+            warn("Страница канала: не распознано число подписчиков")
+        }
+        check(page.videos.count >= 5, "Страница канала: список видео", "видео: \(page.videos.count)")
+        check(page.videos.allSatisfy { $0.duration > 0 && !$0.title.isEmpty && !$0.uploader.isEmpty },
+              "Страница канала: у всех видео есть название, автор и длительность")
+        print("   «\(page.info?.title ?? "")» — \(page.info?.subscribers ?? "?"); видео на странице: \(page.videos.count)")
+        for track in page.videos.prefix(3) {
+            print("   • \(track.title) — \(track.uploader) [\(track.id), \(track.duration)с]")
+        }
+        if page.videos.isEmpty {
+            await dumpWebOutline(path: "browse", payload: ["browseId": channel.id, "params": "EgZ2aWRlb3PyBgQKAjoA"])
+        }
+        if let token = page.nextToken {
+            if let next = await YouTubeChannelAPI.channelVideos(id: channel.id, uploader: channel.title, continuation: token) {
+                let firstIds = Set(page.videos.map(\.id))
+                let fresh = next.videos.filter { !firstIds.contains($0.id) }.count
+                check(fresh > 0, "Страница канала: следующая страница видео", "новых: \(fresh)")
+            } else {
+                check(false, "Страница канала: следующая страница видео", "сетевая ошибка")
+            }
+        } else {
+            warn("Страница канала: нет токена продолжения — догрузка видео не проверена")
+        }
+    } else {
+        check(false, "Страница канала загружается", "сетевая ошибка")
+    }
+
+    if let playlists = await YouTubeChannelAPI.channelPlaylists(id: channel.id) {
+        if playlists.items.isEmpty {
+            warn("У канала не найдено плейлистов (возможно, их нет или изменилась разметка)")
+            await dumpWebOutline(path: "browse", payload: ["browseId": channel.id, "params": "EglwbGF5bGlzdHPyBgQKAkIA"])
+        } else {
+            check(playlists.items.allSatisfy { $0.kind == .playlist && $0.id.hasPrefix("VL") }, "Плейлисты канала: тип и идентификатор VL…")
+            for item in playlists.items.prefix(3) {
+                print("   плейлист: \(item.title) | \(item.subtitle) [\(item.id)]")
+            }
+            // Открываем первый плейлист обоими путями: каталог YouTube Music и обычный YouTube
+            if let first = playlists.items.first {
+                if let page = await YouTubeMusicAPI.browse(id: first.id), !page.tracks.isEmpty {
+                    print("   плейлист через YouTube Music: \(page.tracks.count) треков")
+                } else {
+                    warn("Плейлист канала не открылся через YouTube Music — используется запасной путь")
+                }
+                if let page = await YouTubeChannelAPI.playlistPage(id: first.id) {
+                    check(!page.tracks.isEmpty, "Плейлист канала открывается через обычный YouTube", "треков: \(page.tracks.count)")
+                } else {
+                    check(false, "Плейлист канала открывается через обычный YouTube")
+                }
+            }
+        }
+    } else {
+        check(false, "Плейлисты канала загружаются", "сетевая ошибка")
+    }
+} else {
+    check(false, "Нет канала для проверки страницы")
+}
+
 // MARK: - 4. Чарты (грузятся при создании сервиса)
 
 section("Чарты")
