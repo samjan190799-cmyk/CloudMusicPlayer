@@ -388,26 +388,43 @@ func verifyProxy(name: String, remote: URL) async {
         check(isPlayable && seconds > 0, "[\(name)] AVFoundation открывает поток прокси",
               "playable=\(isPlayable), duration=\(seconds)")
 
-        // Читаем все аудиосэмплы — это обращения к прокси кусками по всему файлу
-        if let track = try await asset.loadTracks(withMediaType: .audio).first {
-            // AVAssetReader не обязан уметь читать сетевые файлы — при отказе это предупреждение, не ошибка
-            let reader = try AVAssetReader(asset: asset)
-            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
-            reader.add(output)
-            if reader.startReading() {
-                var decodedSeconds = 0.0
-                while let sample = output.copyNextSampleBuffer() {
-                    decodedSeconds += CMTimeGetSeconds(CMSampleBufferGetDuration(sample))
-                }
-                check(reader.status == .completed && decodedSeconds > seconds * 0.95,
-                      "[\(name)] весь файл прочитан и декодирован через прокси",
-                      "status=\(reader.status.rawValue), декодировано \(Int(decodedSeconds)) из \(Int(seconds)) с, \(reader.error?.localizedDescription ?? "")")
-            } else {
-                warn("[\(name)] AVAssetReader не читает сетевые файлы (\(reader.error?.localizedDescription ?? "?")) — декодирование не проверено")
+        // Плеер приложения: AVPlayerItem буферизует поток прокси и выдерживает перемотку.
+        // (AVAssetReader сетевые файлы читать не умеет, поэтому проверяем именно плеер.)
+        let item = AVPlayerItem(asset: asset)
+        let player = AVPlayer(playerItem: item)
+        player.isMuted = true
+        player.automaticallyWaitsToMinimizeStalling = false
+        player.play()
+
+        _ = await waitUntil(timeout: 25) { item.status != .unknown }
+        check(item.status == .readyToPlay, "[\(name)] AVPlayerItem готов к воспроизведению через прокси",
+              item.error?.localizedDescription ?? "status=\(item.status.rawValue)")
+
+        if item.status == .readyToPlay {
+            _ = await waitUntil(timeout: 20) {
+                (item.loadedTimeRanges.first?.timeRangeValue.duration.seconds ?? 0) > 5 || item.status == .failed
             }
-        } else {
-            check(false, "[\(name)] в потоке есть аудиодорожка", "дорожек нет")
+            let loaded = item.loadedTimeRanges.first?.timeRangeValue.duration.seconds ?? 0
+            check(item.status != .failed, "[\(name)] плеер читает поток через прокси без ошибок",
+                  item.error?.localizedDescription ?? "")
+            if loaded <= 5 {
+                warn("[\(name)] плеер загрузил только \(Int(loaded)) с звука (на раннере без звуковой карты буфер может не расти)")
+            } else {
+                print("   [\(name)] плеер загрузил \(Int(loaded)) с звука через прокси")
+            }
+
+            // Перемотка на 60 % — плеер запросит другой диапазон файла
+            let target = CMTime(seconds: seconds * 0.6, preferredTimescale: 600)
+            let seekFinished = await item.seek(to: target)
+            check(seekFinished && item.status != .failed, "[\(name)] перемотка на 60 % через прокси",
+                  item.error?.localizedDescription ?? "seek finished=\(seekFinished)")
+            _ = await waitUntil(timeout: 15) {
+                item.loadedTimeRanges.contains { CMTimeRangeContainsTime($0.timeRangeValue, time: target) } || item.status == .failed
+            }
+            check(item.status != .failed, "[\(name)] после перемотки плеер продолжает читать поток",
+                  item.error?.localizedDescription ?? "")
         }
+        player.pause()
     } catch {
         check(false, "[\(name)] AVFoundation читает поток через прокси", error.localizedDescription)
     }

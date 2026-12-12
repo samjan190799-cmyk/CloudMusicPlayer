@@ -551,8 +551,11 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 
                 if let audioUrl = audioUrl,
                    YouTubeService.shared.shouldUseStreamProxy(for: audioUrl, duration: track.duration) {
-                    // Большой файл или ссылка резервного клиента: играем через локальный прокси
+                    // Большой файл: играем через локальный прокси
                     self.playViaStreamProxy(track: track, remoteURL: audioUrl)
+                } else if let audioUrl = audioUrl, YouTubeService.shared.requiresDownloadBeforePlayback(audioUrl) {
+                    // Небольшой файл по ссылке резервного клиента: AVPlayer её не открывает — играем скачанный файл
+                    self.playViaTemporaryFile(track: track, remoteURL: audioUrl)
                 } else if let audioUrl = audioUrl {
                     self.playYouTubeDirectly(track: track, audioUrl: audioUrl)
                 } else {

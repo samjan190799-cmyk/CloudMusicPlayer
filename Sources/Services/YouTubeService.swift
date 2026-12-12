@@ -309,7 +309,6 @@ class YouTubeService: ObservableObject {
     /// googlevideo обрывает ответ на большой запрос, а AVPlayer просит файл целиком, поэтому большие
     /// файлы (длинные треки, подкасты, аудиокниги) напрямую не играют. Короткие песни — как раньше.
     func shouldUseStreamProxy(for url: URL, duration: Double?) -> Bool {
-        if requiresDownloadBeforePlayback(url) { return true }
         let length = URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?.first(where: { $0.name == "clen" })?.value.flatMap({ Int64($0) })
         if let length = length {
