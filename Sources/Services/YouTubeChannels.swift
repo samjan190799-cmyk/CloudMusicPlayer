@@ -226,12 +226,20 @@ enum YouTubeChannelAPI {
         return ""
     }
 
+    /// Токен подгрузки списка — только из `continuationItemRenderer`. Остальные `continuationCommand`
+    /// (например, на чипах сортировки «Новые / Популярные / Старые») относятся к другим запросам.
     private static func continuationToken(in dict: [String: Any]) -> String? {
-        if let command = dict["continuationCommand"] as? [String: Any],
-           let token = command["token"] as? String, !token.isEmpty {
-            return token
+        guard let item = dict["continuationItemRenderer"] as? [String: Any] else { return nil }
+        var found: String?
+        walk(item) { node in
+            if found == nil,
+               let command = node["continuationCommand"] as? [String: Any],
+               let token = command["token"] as? String, !token.isEmpty {
+                found = token
+            }
+            return found != nil
         }
-        return nil
+        return found
     }
 
     private static func parseDuration(_ string: String) -> Int {

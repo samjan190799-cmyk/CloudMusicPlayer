@@ -464,7 +464,10 @@ if let channel = labelChannel {
             if let next = await YouTubeChannelAPI.channelVideos(id: channel.id, uploader: channel.title, continuation: token) {
                 let firstIds = Set(page.videos.map(\.id))
                 let fresh = next.videos.filter { !firstIds.contains($0.id) }.count
-                check(fresh > 0, "Страница канала: следующая страница видео", "новых: \(fresh)")
+                check(fresh > 0, "Страница канала: следующая страница видео", "новых: \(fresh), всего на странице: \(next.videos.count)")
+                if fresh == 0 {
+                    await dumpWebOutline(path: "browse", payload: ["continuation": token])
+                }
             } else {
                 check(false, "Страница канала: следующая страница видео", "сетевая ошибка")
             }
