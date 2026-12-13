@@ -958,6 +958,7 @@ func attachMeter(to item: AVPlayerItem, track: AVAssetTrack) -> AudioMeter? {
 }
 
 /// Где на шкале файла есть звук: перематываем 1:1 и «×2» и слушаем по 4 секунды
+@MainActor
 func probeTimeline(_ remote: URL, name: String) async {
     let durText = URLComponents(url: remote, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "dur" }?.value ?? ""
     guard let dur = Double(durText), dur > 20 else {
