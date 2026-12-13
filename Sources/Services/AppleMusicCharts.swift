@@ -25,32 +25,44 @@ struct AppleChartSong: Identifiable, Codable, Equatable {
     }
 }
 
-/// Регионы чартов Apple Music
-enum AppleChartRegion: String, CaseIterable, Identifiable {
-    case russia = "ru"
-    case global = "global"
-    case usa = "us"
-    case kazakhstan = "kz"
-    case belarus = "by"
-    case uk = "gb"
+/// Регион чарта Apple Music: витрина страны или «Мир»
+struct AppleChartRegion: Identifiable, Hashable {
+    /// Код витрины Apple Music («am», «ru», «us»…) или «global»
+    let code: String
 
-    var id: String { rawValue }
+    var id: String { code }
 
-    var title: String {
-        switch self {
-        case .russia: return "🇷🇺 Россия"
-        case .global: return "🌍 Мир"
-        case .usa: return "🇺🇸 США"
-        case .kazakhstan: return "🇰🇿 Казахстан"
-        case .belarus: return "🇧🇾 Беларусь"
-        case .uk: return "🇬🇧 Великобритания"
-        }
+    static let global = AppleChartRegion(code: "global")
+
+    static func country(_ code: String) -> AppleChartRegion {
+        AppleChartRegion(code: code.lowercased())
     }
+
+    var isGlobal: Bool { code == "global" }
 
     /// Витрина Apple Music, из которой берём чарт
-    var storefront: String {
-        self == .global ? "us" : rawValue
+    var storefront: String { isGlobal ? "us" : code }
+
+    var title: String {
+        if isGlobal { return "🌍 Мир" }
+        let upper = code.uppercased()
+        let name = Locale(identifier: "ru_RU").localizedString(forRegionCode: upper) ?? upper
+        return "\(Self.flag(upper)) \(name)"
     }
+
+    /// 🇦🇲 из «AM»
+    private static func flag(_ code: String) -> String {
+        guard code.count == 2 else { return "🏳️" }
+        var result = ""
+        for scalar in code.unicodeScalars {
+            guard let indicator = UnicodeScalar(127397 + scalar.value) else { return "🏳️" }
+            result.unicodeScalars.append(indicator)
+        }
+        return result
+    }
+
+    /// Популярные регионы после своей страны и «Мира»
+    static let popular = ["ru", "us", "am", "kz", "by", "ge", "ua", "gb", "de"].map(AppleChartRegion.country)
 }
 
 /// Чарты Apple Music: список песен из каталога, воспроизведение — через YouTube
@@ -58,6 +70,8 @@ final class AppleMusicChartsModel: ObservableObject {
     static let shared = AppleMusicChartsModel()
 
     @Published private(set) var region: AppleChartRegion
+    /// Страна пользователя: витрина его Apple ID (или регион телефона, пока она неизвестна)
+    @Published private(set) var homeRegion: AppleChartRegion
     @Published private(set) var songs: [AppleChartSong] = []
     @Published private(set) var chartTitle: String = ""
     @Published private(set) var isLoading = false
@@ -74,7 +88,9 @@ final class AppleMusicChartsModel: ObservableObject {
     /// Очередь, которую мы отдали плееру (чтобы дополнять её, пока она не изменилась)
     private var lastQueueIDs: [String] = []
 
-    private static let regionKey = "appleChartRegion"
+    /// Выбранный вручную регион (новый ключ: раньше по умолчанию сохранялась Россия)
+    private static let regionKey = "appleChartRegionChoice"
+    private var homeResolved = false
     /// Глобальный «Топ-100: Мир» — запасной id, если список дневных чартов не пришёл
     private static let globalPlaylistID = "pl.d25f5d1181894928af76c85c967f8f31"
 
@@ -84,8 +100,11 @@ final class AppleMusicChartsModel: ObservableObject {
     }
 
     private init() {
-        let saved = UserDefaults.standard.string(forKey: Self.regionKey).flatMap(AppleChartRegion.init(rawValue:))
-        region = saved ?? .russia
+        let deviceRegion = Locale.current.region?.identifier.lowercased()
+        let home = deviceRegion.map(AppleChartRegion.country) ?? .global
+        homeRegion = home
+        let saved = UserDefaults.standard.string(forKey: Self.regionKey).map { AppleChartRegion(code: $0) }
+        region = saved ?? home
         if let data = try? Data(contentsOf: Self.linksURL),
            let links = try? JSONDecoder().decode([String: YouTubeTrack].self, from: data) {
             resolved = links
@@ -98,19 +117,56 @@ final class AppleMusicChartsModel: ObservableObject {
 
     // MARK: Загрузка чарта
 
+    /// Своя страна первой, затем «Мир» и популярные
+    var regions: [AppleChartRegion] {
+        var list = [homeRegion, .global] + AppleChartRegion.popular
+        if !list.contains(region) { list.insert(region, at: 1) }
+        var seen = Set<String>()
+        return list.filter { seen.insert($0.code).inserted }
+    }
+
     func select(_ newRegion: AppleChartRegion) {
         guard newRegion != region || songs.isEmpty else { return }
         region = newRegion
-        UserDefaults.standard.set(newRegion.rawValue, forKey: Self.regionKey)
+        if newRegion == homeRegion {
+            UserDefaults.standard.removeObject(forKey: Self.regionKey)
+        } else {
+            UserDefaults.standard.set(newRegion.code, forKey: Self.regionKey)
+        }
         load()
     }
 
     func loadIfNeeded() {
         guard Self.isAuthorized else { return }
+        if !homeResolved {
+            resolveHomeThenLoad()
+            return
+        }
         if songs.isEmpty && !isLoading {
             load()
         } else if let cached = cache[region], Date().timeIntervalSince(cached.date) > 3600 {
             load(force: true)
+        }
+    }
+
+    /// Страна витрины Apple ID — по ней открываем чарт по умолчанию
+    private func resolveHomeThenLoad() {
+        homeResolved = true
+        isLoading = true
+        Task { [weak self] in
+            let code = try? await MusicDataRequest.currentCountryCode
+            await MainActor.run {
+                guard let self = self else { return }
+                if let code = code, !code.isEmpty {
+                    let home = AppleChartRegion.country(code)
+                    self.homeRegion = home
+                    if UserDefaults.standard.string(forKey: Self.regionKey) == nil {
+                        self.region = home
+                    }
+                }
+                self.isLoading = false
+                self.load()
+            }
         }
     }
 
@@ -141,7 +197,9 @@ final class AppleMusicChartsModel: ObservableObject {
                     self.chartTitle = result.title
                     self.resolveInBackground()
                 } else if self.songs.isEmpty {
-                    self.errorMessage = "Apple Music не ответил. Проверьте интернет и попробуйте ещё раз."
+                    self.errorMessage = result == nil
+                        ? "Apple Music не ответил. Проверьте интернет и попробуйте ещё раз."
+                        : "Для региона «\(target.title)» Apple Music не публикует чарт. Выберите другой."
                 }
             }
         }
@@ -351,7 +409,7 @@ final class AppleMusicChartsModel: ObservableObject {
 
     private static func fetchChart(for region: AppleChartRegion) async -> (songs: [AppleChartSong], title: String)? {
         do {
-            if region == .global {
+            if region.isGlobal {
                 let playlistID = (try? await globalPlaylistIDFromCharts()) ?? globalPlaylistID
                 let songs = try await playlistSongs(id: playlistID, storefront: region.storefront)
                 return (songs, "Топ-100: Мир")

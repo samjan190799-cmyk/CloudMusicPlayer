@@ -31,7 +31,7 @@ struct AppleChartsSection<Fallback: View>: View {
         }
         .onChange(of: access.status) { newStatus in
             if newStatus == .authorized {
-                charts.load()
+                charts.loadIfNeeded()
             }
         }
     }
@@ -41,7 +41,7 @@ struct AppleChartsSection<Fallback: View>: View {
     private var regionChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(AppleChartRegion.allCases) { region in
+                ForEach(charts.regions) { region in
                     ChipButton(title: region.title, isSelected: charts.region == region) {
                         charts.select(region)
                     }
