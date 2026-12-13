@@ -10,6 +10,8 @@ struct TrackStoryView: View {
     @ObservedObject private var downloads = DownloadManager.shared
     @Environment(\.dismiss) private var dismiss
     @State private var palette: ArtworkPalette? = nil
+    @State private var appleSong: AppleMusicSongInfo? = nil
+    @State private var appleAlbum: AppleMusicAlbumInfo? = nil
 
     private var pagePalette: ArtworkPalette {
         palette ?? ArtworkColor.initialPalette(for: track.artworkKey) ?? .neutral
@@ -46,6 +48,12 @@ struct TrackStoryView: View {
                     chapter(number: 2, icon: "repeat", title: "С вами", text: listensText(entry))
                     chapter(number: 3, icon: sourceIcon, title: "Откуда", text: sourceText)
                     chapter(number: 4, icon: "music.note.list", title: "В подборках", text: collectionsText)
+                    if let text = albumText {
+                        chapter(number: 5, icon: "opticaldisc", title: "Об альбоме", text: text)
+                    }
+                    if let notes = appleAlbum?.notes, !notes.isEmpty {
+                        chapter(number: albumText == nil ? 5 : 6, icon: "quote.opening", title: "Apple Music об альбоме", text: notes)
+                    }
                 }
                 .padding(.horizontal, Metrics.screenPadding)
 
@@ -57,6 +65,48 @@ struct TrackStoryView: View {
         .scrollIndicators(.hidden)
         .artworkAccent(pagePalette)
         .background(AppBackground(palette: pagePalette))
+        .task {
+            await loadAppleMusicStory()
+        }
+    }
+
+    // MARK: Apple Music
+
+    private func loadAppleMusicStory() async {
+        guard AppleMusicCatalog.isActive, track.sourceName != "Аудиокниги" else { return }
+        let display = track.display
+        guard let story = await AppleMusicCatalog.shared.story(title: display.title, artist: display.artist) else { return }
+        withAnimation(.easeOut(duration: 0.3)) {
+            appleSong = story.song
+            appleAlbum = story.album
+        }
+    }
+
+    /// «Из альбома «Kamikaze» (2018). Трек 3 из 13. Жанр — хип-хоп. Лейбл: …»
+    private var albumText: String? {
+        guard let song = appleSong else { return nil }
+        var parts: [String] = []
+        if let album = song.album, !album.isEmpty {
+            var line = "Из альбома «\(album)»"
+            if let date = appleAlbum?.releaseDate ?? song.releaseDate {
+                line += " (\(Calendar.current.component(.year, from: date)))"
+            }
+            parts.append(line + ".")
+        }
+        if let number = song.trackNumber {
+            if let count = appleAlbum?.trackCount, count > 0 {
+                parts.append("Трек \(number) из \(count).")
+            } else {
+                parts.append("Трек \(number).")
+            }
+        }
+        if let genre = song.genre, !genre.isEmpty {
+            parts.append("Жанр — \(genre.lowercased()).")
+        }
+        if let label = appleAlbum?.recordLabel, !label.isEmpty {
+            parts.append("Лейбл: \(label).")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     // MARK: Обложка

@@ -613,6 +613,8 @@ struct MusicCollectionView: View {
     @State private var palette: ArtworkPalette? = nil
     /// Официальный альбом с тем же названием — для плейлистов каналов, которые выглядят как альбом
     @State private var officialAlbum: MusicItem? = nil
+    /// Описание, дата выхода и лейбл из Apple Music
+    @State private var appleAlbum: AppleMusicAlbumInfo? = nil
     @State private var albumLookupID = ""
 
     init(seed: MusicItem) {
@@ -687,8 +689,67 @@ struct MusicCollectionView: View {
         }
         .task(id: model.page?.browseId ?? "") {
             await findOfficialAlbum()
+            await loadAppleMusicAlbum()
         }
     }
+
+    // MARK: Apple Music
+
+    private func loadAppleMusicAlbum() async {
+        guard isAlbum, AppleMusicCatalog.isActive, !title.isEmpty, model.page != nil else { return }
+        let info = await AppleMusicCatalog.shared.album(title: title, artist: artistName)
+        withAnimation(.easeOut(duration: 0.3)) {
+            appleAlbum = info
+        }
+    }
+
+    private func appleMusicCard(_ info: AppleMusicAlbumInfo) -> some View {
+        var facts: [String] = []
+        if let date = info.releaseDate {
+            facts.append(Self.releaseFormatter.string(from: date))
+        }
+        if info.trackCount > 0 {
+            facts.append(Formatters.tracks(info.trackCount))
+        }
+        if let genre = info.genre, !genre.isEmpty {
+            facts.append(genre)
+        }
+        if let label = info.recordLabel, !label.isEmpty {
+            facts.append(label)
+        }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Eyebrow(text: "Об альбоме · Apple Music", color: accent)
+            if let notes = info.notes, !notes.isEmpty {
+                Text(notes)
+                    .font(.appBody)
+                    .foregroundColor(Palette.textPrimary)
+                    .lineLimit(10)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !facts.isEmpty {
+                Text(facts.joined(separator: " · "))
+                    .font(.appCaption)
+                    .foregroundColor(Palette.textSecondary)
+            }
+            if let copyright = info.copyright, !copyright.isEmpty {
+                Text(copyright)
+                    .font(.system(size: 11))
+                    .foregroundColor(Palette.textTertiary)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glass(cornerRadius: 22)
+        .padding(.horizontal, Metrics.screenPadding)
+    }
+
+    private static let releaseFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.dateFormat = "d MMMM yyyy"
+        return formatter
+    }()
 
     // MARK: Официальный альбом
 
@@ -970,6 +1031,10 @@ struct MusicCollectionView: View {
                         .foregroundColor(Palette.textSecondary)
                         .lineLimit(6)
                         .padding(.horizontal, Metrics.screenPadding)
+                }
+
+                if let info = appleAlbum {
+                    appleMusicCard(info)
                 }
 
                 if let sections = model.page?.sections, !sections.isEmpty {

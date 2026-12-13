@@ -1209,7 +1209,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         
         // Асинхронно загружаем реальную обложку YouTube-трека для Lock Screen
         if track.localCoverURL == nil && (track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги") {
-            RemoteCoverUtility.loadCover(for: track.id) { [weak self] coverImage in
+            RemoteCoverUtility.loadCover(for: track.artworkKey) { [weak self] coverImage in
                 guard let coverImage = coverImage else { return }
                 DispatchQueue.main.async {
                     // Обновляем обложку в Lock Screen, только если этот трек ещё играет

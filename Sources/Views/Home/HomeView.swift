@@ -41,6 +41,8 @@ struct HomeView: View {
                         onboarding
                     }
 
+                    AppleMusicPromptCard()
+
                     recentSection
 
                     albumsSection

@@ -254,6 +254,8 @@ struct ArtworkKey: Hashable {
     let youTubeID: String?
     /// Любая картинка из сети (обложки альбомов, исполнителей, плейлистов YouTube Music)
     var remoteURL: URL? = nil
+    /// Исполнитель для поиска официальной обложки в Apple Music (у YouTube-треков; `title` — очищенное название)
+    var artist: String? = nil
 
     var cacheID: String {
         if let url = localCoverURL { return "file:" + url.path }
@@ -273,40 +275,46 @@ private func isYouTubeSource(_ sourceName: String) -> Bool {
 
 extension PlayerTrack {
     var artworkKey: ArtworkKey {
-        ArtworkKey(
+        let fromYouTube = isYouTubeSource(sourceName)
+        return ArtworkKey(
             id: id,
-            title: title,
+            title: fromYouTube ? display.title : title,
             localCoverURL: localCoverURL,
-            youTubeID: localCoverURL == nil && isYouTubeSource(sourceName) ? id : nil
+            youTubeID: localCoverURL == nil && fromYouTube ? id : nil,
+            artist: fromYouTube && sourceName != "Аудиокниги" ? display.artist : nil
         )
     }
 }
 
 extension PlaylistTrack {
     var artworkKey: ArtworkKey {
-        ArtworkKey(
+        let fromYouTube = isYouTubeSource(sourceName)
+        return ArtworkKey(
             id: id,
-            title: title,
+            title: fromYouTube ? display.title : title,
             localCoverURL: localCoverURL,
-            youTubeID: localCoverURL == nil && isYouTubeSource(sourceName) ? id : nil
+            youTubeID: localCoverURL == nil && fromYouTube ? id : nil,
+            artist: fromYouTube && sourceName != "Аудиокниги" ? display.artist : nil
         )
     }
 }
 
 extension LocalTrack {
     var artworkKey: ArtworkKey {
-        ArtworkKey(
+        let fromYouTube = source == .youtube
+        return ArtworkKey(
             id: id,
-            title: title,
+            title: fromYouTube ? display.title : title,
             localCoverURL: localCoverURL,
-            youTubeID: localCoverURL == nil && source == .youtube ? id : nil
+            youTubeID: localCoverURL == nil && fromYouTube ? id : nil,
+            artist: fromYouTube ? display.artist : nil
         )
     }
 }
 
 extension YouTubeTrack {
     var artworkKey: ArtworkKey {
-        ArtworkKey(id: id, title: title, localCoverURL: nil, youTubeID: id)
+        ArtworkKey(id: id, title: display.title, localCoverURL: nil, youTubeID: id, artist: display.artist)
     }
 }
 
@@ -316,7 +324,9 @@ enum ArtworkLoader {
     private static let youTubeQualities = ["maxresdefault", "hqdefault", "mqdefault", "sddefault"]
 
     static func cacheKey(for key: ArtworkKey, maxPixel: CGFloat) -> String {
-        key.cacheID + "@\(Int(maxPixel))"
+        // Обложка из Apple Music и обложка YouTube — разные картинки, кэшируем их отдельно
+        let catalog = key.artist != nil && AppleMusicCatalog.isActive ? "|am" : ""
+        return key.cacheID + catalog + "@\(Int(maxPixel))"
     }
 
     /// Загружает изображение для ключа. `maxPixel` ограничивает размер локальных файлов.
@@ -327,12 +337,21 @@ enum ArtworkLoader {
         }
 
         var result: UIImage? = nil
-        if let url = key.localCoverURL {
-            result = downsampledImage(at: url, maxPixel: maxPixel).map { trimmingLetterbox($0) }
-        } else if let ytID = key.youTubeID {
-            result = await youTubeImage(videoID: ytID)
-        } else if let url = key.remoteURL {
-            result = await remoteImage(at: url)
+        // YouTube-треки (и скачанные с YouTube): сначала официальная обложка из Apple Music
+        if let artist = key.artist, AppleMusicCatalog.isActive {
+            let size = Int(min(max(maxPixel, 300), 1200))
+            if let url = await AppleMusicCatalog.shared.artworkURL(title: key.title, artist: artist, size: size) {
+                result = await remoteImage(at: url)
+            }
+        }
+        if result == nil {
+            if let url = key.localCoverURL {
+                result = downsampledImage(at: url, maxPixel: maxPixel).map { trimmingLetterbox($0) }
+            } else if let ytID = key.youTubeID {
+                result = await youTubeImage(videoID: ytID)
+            } else if let url = key.remoteURL {
+                result = await remoteImage(at: url)
+            }
         }
 
         if let image = result {
@@ -491,6 +510,14 @@ enum ArtworkLoader {
 // MARK: - Обложка для Lock Screen (используется AudioPlayerManager)
 
 enum RemoteCoverUtility {
+    /// Обложка трека для Lock Screen тем же путём, что и в приложении (в том числе из Apple Music)
+    static func loadCover(for key: ArtworkKey, completion: @escaping (UIImage?) -> Void) {
+        Task.detached(priority: .utility) {
+            let image = await ArtworkLoader.image(for: key, maxPixel: 1000)
+            completion(image)
+        }
+    }
+
     static func loadCover(for videoId: String, completion: @escaping (UIImage?) -> Void) {
         if let cached = ThumbnailCache.shared.get(videoId) {
             completion(cached)

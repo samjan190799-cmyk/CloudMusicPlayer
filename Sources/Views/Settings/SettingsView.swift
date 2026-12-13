@@ -30,6 +30,7 @@ struct SettingsView: View {
                     appearanceSection
                     playbackSection
                     connectionsSection
+                    AppleMusicSettingsSection()
                     aiSection
                     storageSection
                     aboutSection
