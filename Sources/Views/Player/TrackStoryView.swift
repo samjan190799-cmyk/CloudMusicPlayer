@@ -22,7 +22,7 @@ struct TrackStoryView: View {
         ScrollView {
             VStack(spacing: 22) {
                 Capsule()
-                    .fill(Color.black.opacity(0.15))
+                    .fill(Palette.textTertiary.opacity(0.5))
                     .frame(width: 38, height: 5)
                     .padding(.top, 10)
 

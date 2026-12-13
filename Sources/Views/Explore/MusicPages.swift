@@ -347,7 +347,7 @@ struct MusicItemCard: View {
     private var roundCard: some View {
         VStack(alignment: .center, spacing: 9) {
             artworkView(cornerRadius: width / 2, width: width, height: width)
-                .overlay(Circle().strokeBorder(Color.white, lineWidth: 3))
+                .overlay(Circle().strokeBorder(Palette.glassEdge, lineWidth: 3))
                 .background(
                     Circle()
                         .fill((palette?.soft ?? Color.clear).opacity(0.9))

@@ -135,7 +135,7 @@ struct TrackRow<Accessory: View>: View {
         .padding(.horizontal, 8)
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(isCurrent ? Color.white.opacity(0.7) : Color.clear)
+                .fill(isCurrent ? Palette.highlight : Color.clear)
                 .shadow(color: isCurrent ? Palette.shadow : .clear, radius: 10, x: 0, y: 4)
         )
         .padding(.horizontal, -8)
@@ -439,7 +439,7 @@ struct ChipButton: View {
                 .frame(height: 36)
                 .background(
                     Capsule()
-                        .fill(isSelected ? accent : Color.white.opacity(0.7))
+                        .fill(isSelected ? accent : Palette.highlight)
                         .shadow(color: isSelected ? accent.opacity(0.3) : Palette.shadow, radius: 8, x: 0, y: 3)
                 )
                 .overlay(Capsule().strokeBorder(Palette.glassEdge.opacity(isSelected ? 0 : 1), lineWidth: 0.8))

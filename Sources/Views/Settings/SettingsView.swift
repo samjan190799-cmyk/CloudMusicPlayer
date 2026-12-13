@@ -9,6 +9,7 @@ struct SettingsView: View {
     @ObservedObject private var history = ListeningHistory.shared
 
     @AppStorage(AccentTheme.storageKey) private var accentRaw = AccentTheme.coral.rawValue
+    @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
     @AppStorage("dynamicPlayerColor") private var dynamicPlayerColor = true
     @AppStorage("autoDownloadFavorites") private var autoDownloadFavorites = true
     @AppStorage("selectedAIProvider") private var selectedAIProvider = "gemini"
@@ -72,6 +73,49 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         SettingsGroup(title: "Оформление") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Тема")
+                    .font(.appRowTitle)
+                    .foregroundColor(Palette.textPrimary)
+                HStack(spacing: 10) {
+                    ForEach(AppearanceMode.allCases) { mode in
+                        let isSelected = appearanceRaw == mode.rawValue
+                        Button {
+                            HapticManager.shared.triggerSelection()
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                appearanceRaw = mode.rawValue
+                            }
+                        } label: {
+                            VStack(spacing: 8) {
+                                Image(systemName: mode.icon)
+                                    .font(.system(size: 20, weight: .semibold))
+                                Text(mode.title)
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                            }
+                            .foregroundColor(isSelected ? .white : Palette.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 74)
+                            .background(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(isSelected ? accent : Palette.highlight)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .strokeBorder(Palette.stroke, lineWidth: isSelected ? 0 : 0.8)
+                            )
+                        }
+                        .buttonStyle(PressableButtonStyle(scale: 0.95))
+                        .accessibilityLabel("Тема: \(mode.title)")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+
+            SettingsDivider()
+
             VStack(alignment: .leading, spacing: 12) {
                 Text("Акцентный цвет")
                     .font(.appRowTitle)

@@ -154,20 +154,26 @@ struct GeneratedCover: View {
 /// Палитра, взятая из обложки: у каждого трека и альбома свой экран.
 /// Цвета пастельные — подбираются к обложке, а не копируют её яркость.
 struct ArtworkPalette: Equatable {
-    /// Почти белый оттенок обложки — фон страницы
+    /// Почти белый (в тёмной теме — глубокий) оттенок обложки — фон страницы
     let wash: Color
-    /// Пастель — пятна фона, подложки карточек
+    /// Пастель (в тёмной теме — приглушённый тон) — пятна фона, подложки карточек
     let soft: Color
     /// Насыщенная пастель — верх фона плеера
     let tint: Color
     /// Глубокий тон — низ фона плеера
     let deep: Color
-    /// Акцент на светлом: кнопки, индикаторы (на нём читается белый текст)
+    /// Акцент: кнопки, индикаторы (на нём читается белый текст)
     let accent: Color
     /// Контрастная пастель — круглая кнопка воспроизведения в плеере
     let contrast: Color
-    /// Тёмный тонированный цвет для текста на светлом фоне
+    /// Цвет текста в тон обложки: тёмный днём, светлый ночью
     let ink: Color
+    /// Исходный цвет — по нему палитры сравниваются (цвета с вариантами для тем напрямую не сравнить)
+    let signature: String
+
+    static func == (lhs: ArtworkPalette, rhs: ArtworkPalette) -> Bool {
+        lhs.signature == rhs.signature
+    }
 
     static let neutral = ArtworkPalette.from(UIColor(red: 0.55, green: 0.56, blue: 0.70, alpha: 1))
 
@@ -175,33 +181,39 @@ struct ArtworkPalette: Equatable {
         var hue: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, alpha: CGFloat = 0
         color.getHue(&hue, saturation: &sat, brightness: &bri, alpha: &alpha)
 
-        func make(_ h: CGFloat, _ s: CGFloat, _ b: CGFloat) -> Color {
+        func ui(_ h: CGFloat, _ s: CGFloat, _ b: CGFloat) -> UIColor {
             var wrapped = h.truncatingRemainder(dividingBy: 1)
             if wrapped < 0 { wrapped += 1 }
-            return Color(UIColor(hue: wrapped, saturation: min(max(s, 0), 1), brightness: min(max(b, 0), 1), alpha: 1))
+            return UIColor(hue: wrapped, saturation: min(max(s, 0), 1), brightness: min(max(b, 0), 1), alpha: 1)
         }
+        func both(_ light: UIColor, _ dark: UIColor) -> Color {
+            adaptiveColor(light: light, dark: dark)
+        }
+        let signature = String(format: "%.3f-%.3f-%.3f", Double(hue), Double(sat), Double(bri))
 
         // Почти серая обложка — спокойная сиренево-серая палитра с тёплым контрастом
         if sat < 0.1 {
             let h: CGFloat = 0.68
             return ArtworkPalette(
-                wash: make(h, 0.03, 0.97),
-                soft: make(h, 0.08, 0.9),
-                tint: make(h, 0.1, 0.62),
-                deep: make(h, 0.14, 0.34),
-                accent: make(h, 0.18, 0.42),
-                contrast: make(0.04, 0.38, 0.96),
-                ink: make(h, 0.12, 0.24)
+                wash: both(ui(h, 0.03, 0.97), ui(h, 0.12, 0.15)),
+                soft: both(ui(h, 0.08, 0.9), ui(h, 0.14, 0.3)),
+                tint: Color(ui(h, 0.1, 0.62)),
+                deep: Color(ui(h, 0.14, 0.34)),
+                accent: both(ui(h, 0.18, 0.42), ui(h, 0.16, 0.7)),
+                contrast: Color(ui(0.04, 0.38, 0.96)),
+                ink: both(ui(h, 0.12, 0.24), ui(h, 0.06, 0.9)),
+                signature: signature
             )
         }
         return ArtworkPalette(
-            wash: make(hue, min(sat, 0.5) * 0.28, 0.97),
-            soft: make(hue, min(sat, 0.6) * 0.55, 0.93),
-            tint: make(hue, min(max(sat * 0.75, 0.26), 0.48), 0.7),
-            deep: make(hue, min(max(sat * 0.8, 0.3), 0.55), 0.4),
-            accent: make(hue, min(max(sat, 0.45), 0.66), 0.56),
-            contrast: make(hue + 0.42, 0.42, 0.96),
-            ink: make(hue, min(max(sat, 0.3), 0.5), 0.26)
+            wash: both(ui(hue, min(sat, 0.5) * 0.28, 0.97), ui(hue, min(sat, 0.5) * 0.55, 0.16)),
+            soft: both(ui(hue, min(sat, 0.6) * 0.55, 0.93), ui(hue, min(sat, 0.6) * 0.6, 0.34)),
+            tint: Color(ui(hue, min(max(sat * 0.75, 0.26), 0.48), 0.7)),
+            deep: Color(ui(hue, min(max(sat * 0.8, 0.3), 0.55), 0.4)),
+            accent: both(ui(hue, min(max(sat, 0.45), 0.66), 0.56), ui(hue, min(max(sat, 0.4), 0.6), 0.7)),
+            contrast: Color(ui(hue + 0.42, 0.42, 0.96)),
+            ink: both(ui(hue, min(max(sat, 0.3), 0.5), 0.26), ui(hue, 0.16, 0.92)),
+            signature: signature
         )
     }
 
@@ -524,7 +536,7 @@ struct ArtworkView: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Color.black.opacity(0.05), lineWidth: 0.5)
+                .strokeBorder(Palette.stroke, lineWidth: 0.5)
         )
         .task(id: artwork.cacheID) {
             guard artwork.hasRemoteOrLocalImage else {

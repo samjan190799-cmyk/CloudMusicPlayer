@@ -3,37 +3,88 @@ import UIKit
 
 // MARK: - Дизайн-система «Пастель»
 //
+// Светлая и тёмная темы на одних токенах: каждый цвет `Palette` сам меняется вместе с темой.
 // Светлый воздушный фон с мягкими пятнами (мята, лаванда, пудра), матовое стекло вместо плашек,
 // крупные скругления и округлые заголовки. Цвет каждой страницы альбома, плейлиста и плеера
 // берётся из её обложки (`ArtworkPalette`), поэтому у каждого трека — свой экран.
 
+/// Цвет, который сам меняется вместе с темой (светлая / тёмная)
+func adaptiveColor(light: UIColor, dark: UIColor) -> Color {
+    Color(UIColor { traits in traits.userInterfaceStyle == .dark ? dark : light })
+}
+
+private func rgb(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1) -> UIColor {
+    UIColor(red: red, green: green, blue: blue, alpha: alpha)
+}
+
 enum Palette {
     /// Основа фона (под пастельными пятнами)
-    static let background = Color(red: 0.957, green: 0.960, blue: 0.976)
+    static let background = adaptiveColor(light: rgb(0.957, 0.960, 0.976), dark: rgb(0.051, 0.055, 0.075))
     /// Непрозрачная поверхность (листы, баннеры)
-    static let backgroundRaised = Color.white
+    static let backgroundRaised = adaptiveColor(light: .white, dark: rgb(0.10, 0.105, 0.13))
     /// Стекло карточек поверх фона
-    static let surface = Color.white.opacity(0.62)
+    static let surface = adaptiveColor(light: UIColor(white: 1, alpha: 0.62), dark: UIColor(white: 1, alpha: 0.07))
     /// Плотная поверхность: поля, второстепенные кнопки, чипы
-    static let surfaceStrong = Color.white.opacity(0.9)
+    static let surfaceStrong = adaptiveColor(light: UIColor(white: 1, alpha: 0.9), dark: rgb(0.17, 0.175, 0.21))
+    /// Подложка выделенного: текущий трек в списке, невыбранный чип
+    static let highlight = adaptiveColor(light: UIColor(white: 1, alpha: 0.72), dark: UIColor(white: 1, alpha: 0.09))
     /// Тонкие разделители
-    static let stroke = Color.black.opacity(0.07)
+    static let stroke = adaptiveColor(light: UIColor(white: 0, alpha: 0.07), dark: UIColor(white: 1, alpha: 0.09))
     /// Светлая кромка стекла
-    static let glassEdge = Color.white.opacity(0.85)
+    static let glassEdge = adaptiveColor(light: UIColor(white: 1, alpha: 0.85), dark: UIColor(white: 1, alpha: 0.12))
+    /// Вуаль стекла поверх размытия
+    static let glassFill = adaptiveColor(light: UIColor(white: 1, alpha: 0.42), dark: UIColor(white: 1, alpha: 0.04))
     /// Мягкая тень под стеклом
-    static let shadow = Color(red: 0.22, green: 0.24, blue: 0.38).opacity(0.12)
+    static let shadow = adaptiveColor(light: rgb(0.22, 0.24, 0.38, 0.12), dark: UIColor(white: 0, alpha: 0.45))
 
-    static let textPrimary = Color(red: 0.09, green: 0.095, blue: 0.12)
-    static let textSecondary = Color(red: 0.36, green: 0.37, blue: 0.44)
-    static let textTertiary = Color(red: 0.58, green: 0.60, blue: 0.67)
+    static let textPrimary = adaptiveColor(light: rgb(0.09, 0.095, 0.12), dark: rgb(0.96, 0.965, 0.98))
+    static let textSecondary = adaptiveColor(light: rgb(0.36, 0.37, 0.44), dark: rgb(0.70, 0.71, 0.78))
+    static let textTertiary = adaptiveColor(light: rgb(0.58, 0.60, 0.67), dark: rgb(0.48, 0.50, 0.58))
 
-    static let danger = Color(red: 0.86, green: 0.25, blue: 0.29)
-    static let success = Color(red: 0.11, green: 0.62, blue: 0.43)
+    static let danger = adaptiveColor(light: rgb(0.86, 0.25, 0.29), dark: rgb(1.0, 0.42, 0.45))
+    static let success = adaptiveColor(light: rgb(0.11, 0.62, 0.43), dark: rgb(0.30, 0.82, 0.60))
 
-    // Пятна фона по умолчанию
-    static let mint = Color(red: 0.74, green: 0.93, blue: 0.89)
-    static let lavender = Color(red: 0.84, green: 0.80, blue: 0.98)
-    static let blush = Color(red: 0.98, green: 0.86, blue: 0.91)
+    // Пятна фона по умолчанию: пастель днём, глубокие тона ночью
+    static let mint = adaptiveColor(light: rgb(0.74, 0.93, 0.89), dark: rgb(0.06, 0.26, 0.25))
+    static let lavender = adaptiveColor(light: rgb(0.84, 0.80, 0.98), dark: rgb(0.19, 0.15, 0.40))
+    static let blush = adaptiveColor(light: rgb(0.98, 0.86, 0.91), dark: rgb(0.32, 0.11, 0.24))
+}
+
+// MARK: - Тема оформления
+
+enum AppearanceMode: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    static let storageKey = "appearanceMode"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "Как в системе"
+        case .light: return "Светлая"
+        case .dark: return "Тёмная"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.stars.fill"
+        }
+    }
+
+    /// nil — следовать настройке iPhone
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
 }
 
 // MARK: - Акцентные темы
@@ -61,15 +112,15 @@ enum AccentTheme: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Достаточно глубокие оттенки: на них читается белый текст, а на светлом фоне они не кричат
+    /// Достаточно глубокие оттенки: на них читается белый текст; в тёмной теме — чуть светлее
     var color: Color {
         switch self {
-        case .coral: return Color(red: 0.90, green: 0.42, blue: 0.36)
-        case .violet: return Color(red: 0.49, green: 0.40, blue: 0.90)
-        case .mint: return Color(red: 0.13, green: 0.62, blue: 0.52)
-        case .sky: return Color(red: 0.20, green: 0.52, blue: 0.92)
-        case .amber: return Color(red: 0.86, green: 0.56, blue: 0.12)
-        case .rose: return Color(red: 0.88, green: 0.32, blue: 0.52)
+        case .coral: return adaptiveColor(light: rgb(0.90, 0.42, 0.36), dark: rgb(0.94, 0.48, 0.41))
+        case .violet: return adaptiveColor(light: rgb(0.49, 0.40, 0.90), dark: rgb(0.58, 0.50, 0.96))
+        case .mint: return adaptiveColor(light: rgb(0.13, 0.62, 0.52), dark: rgb(0.20, 0.70, 0.58))
+        case .sky: return adaptiveColor(light: rgb(0.20, 0.52, 0.92), dark: rgb(0.30, 0.60, 0.97))
+        case .amber: return adaptiveColor(light: rgb(0.86, 0.56, 0.12), dark: rgb(0.92, 0.64, 0.24))
+        case .rose: return adaptiveColor(light: rgb(0.88, 0.32, 0.52), dark: rgb(0.92, 0.42, 0.60))
         }
     }
 }
@@ -88,16 +139,18 @@ extension EnvironmentValues {
     }
 }
 
-/// Тема приложения: акцент, tint и светлая схема. Вешается на корень и на каждый лист.
+/// Тема приложения: акцент, tint и светлая/тёмная схема. Вешается на корень и на каждый лист.
 struct ThemedModifier: ViewModifier {
     @AppStorage(AccentTheme.storageKey) private var accentRaw = AccentTheme.coral.rawValue
+    @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
 
     func body(content: Content) -> some View {
         let accent = (AccentTheme(rawValue: accentRaw) ?? .coral).color
+        let mode = AppearanceMode(rawValue: appearanceRaw) ?? .system
         return content
             .environment(\.accent, accent)
             .tint(accent)
-            .preferredColorScheme(.light)
+            .preferredColorScheme(mode.colorScheme)
     }
 }
 
@@ -212,7 +265,7 @@ private struct GlassModifier: ViewModifier {
             .background(
                 shape
                     .fill(.ultraThinMaterial)
-                    .overlay(shape.fill(Color.white.opacity(0.42)))
+                    .overlay(shape.fill(Palette.glassFill))
                     .overlay(shape.fill((tint ?? Color.clear).opacity(0.22)))
                     .shadow(color: shadow ? Palette.shadow : .clear, radius: 18, x: 0, y: 8)
             )
@@ -251,7 +304,6 @@ extension View {
         navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-            .toolbarColorScheme(.light, for: .navigationBar)
     }
 }
 
