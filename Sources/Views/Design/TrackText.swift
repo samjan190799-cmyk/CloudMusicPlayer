@@ -23,20 +23,26 @@ enum TrackText {
         options: [.caseInsensitive]
     )
 
+    /// Кэш подписей. Его читают и пишут из разных потоков (фоновый поиск пар на YouTube,
+    /// загрузка обложек, интерфейс) — без блокировки словарь ломается и приложение падает
     private static var cache: [String: Display] = [:]
+    private static let cacheLock = NSLock()
 
     static let unknownArtist = "Неизвестный исполнитель"
 
     static func display(title: String, artist: String?) -> Display {
         let cacheKey = title + "\u{1}" + (artist ?? "")
-        if let cached = cache[cacheKey] {
+        if let cached = cacheLock.withLock({ cache[cacheKey] }) {
             return cached
         }
+        // Сам разбор — чистая функция, считаем вне блокировки
         let result = compute(title: title, artist: artist)
-        if cache.count > 3000 {
-            cache.removeAll()
+        cacheLock.withLock {
+            if cache.count > 3000 {
+                cache.removeAll()
+            }
+            cache[cacheKey] = result
         }
-        cache[cacheKey] = result
         return result
     }
 
