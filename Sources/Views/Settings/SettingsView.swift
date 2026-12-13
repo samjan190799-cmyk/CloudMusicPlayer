@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage(AccentTheme.storageKey) private var accentRaw = AccentTheme.coral.rawValue
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
     @AppStorage("dynamicPlayerColor") private var dynamicPlayerColor = true
+    @AppStorage(MotionArtwork.settingKey) private var motionArtwork = true
     @AppStorage("autoDownloadFavorites") private var autoDownloadFavorites = true
     @AppStorage("selectedAIProvider") private var selectedAIProvider = "gemini"
     @AppStorage("geminiApiKey") private var geminiApiKey = ""
@@ -163,6 +164,15 @@ struct SettingsView: View {
                 SettingsLabel(
                     title: "Цвет плеера из обложки",
                     subtitle: "Плеер окрашивается в цвета текущего трека"
+                )
+            }
+
+            SettingsDivider()
+
+            Toggle(isOn: $motionArtwork) {
+                SettingsLabel(
+                    title: "Живые обложки",
+                    subtitle: "Обложка плавно движется в плеере и на экране блокировки (iOS 26). Где есть — видео-обложки из Apple Music"
                 )
             }
         }

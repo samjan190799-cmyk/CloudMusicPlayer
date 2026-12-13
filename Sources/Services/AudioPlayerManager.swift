@@ -1197,8 +1197,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
         nowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate] = 1.0
         
         // Обложка для Lock Screen: локальная или YouTube
+        var localCover: UIImage? = nil
         if let coverURL = track.localCoverURL, let image = UIImage(contentsOfFile: coverURL.path) {
             // Используем локальную обложку (скачанные треки)
+            localCover = image
             nowPlayingInfo[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         } else if let image = drawPlaceholderImage(title: track.title) {
             // Временная заглушка, пока грузится обложка с YouTube
@@ -1206,6 +1208,12 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nowPlayingInfo
+        
+        // Живые обложки: видео Apple Music для плеера и анимация на экране блокировки (iOS 26)
+        MotionArtworkCenter.shared.trackChanged(track)
+        if let localCover = localCover {
+            LockScreenMotion.apply(track: track, cover: localCover)
+        }
         
         // Асинхронно загружаем реальную обложку YouTube-трека для Lock Screen
         if track.localCoverURL == nil && (track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги") {
@@ -1216,6 +1224,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     guard self?.currentTrack?.id == track.id else { return }
                     MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyArtwork] =
                         MPMediaItemArtwork(boundsSize: coverImage.size) { _ in coverImage }
+                    LockScreenMotion.apply(track: track, cover: coverImage)
                 }
             }
         }

@@ -20,6 +20,7 @@ struct AppleMusicSongInfo: Codable, Equatable, Sendable {
 
 /// Данные альбома из каталога Apple Music
 struct AppleMusicAlbumInfo: Equatable, Sendable {
+    let id: String
     let title: String
     let artist: String
     let releaseDate: Date?
@@ -30,6 +31,12 @@ struct AppleMusicAlbumInfo: Equatable, Sendable {
     /// Редакционное описание Apple Music
     let notes: String?
     let url: URL?
+}
+
+/// Видео-обложка альбома Apple Music (HLS-потоки): квадратная и вертикальная 3:4
+struct AppleMusicMotion: Equatable, Sendable {
+    let square: URL?
+    let tall: URL?
 }
 
 /// Каталог Apple Music через MusicKit: официальные обложки, альбомы, годы, жанры и описания.
@@ -53,6 +60,9 @@ actor AppleMusicCatalog {
     private var saveScheduled = false
     /// После ошибки каталога (нет сети, не включена служба MusicKit) делаем паузу, чтобы не тормозить загрузку обложек
     private var pausedUntil: Date? = nil
+    private var motions: [String: AppleMusicMotion] = [:]
+    private var motionMisses: Set<String> = []
+    private var storefront: String? = nil
 
     private enum SongLookup: Sendable {
         case found(AppleMusicSongInfo)
@@ -157,10 +167,80 @@ actor AppleMusicCatalog {
         return nil
     }
 
+    // MARK: Видео-обложка
+
+    /// Анимированная обложка альбома, к которому относится песня (есть не у всех альбомов).
+    /// Поле `editorialVideo` не описано в документации Apple Music API — если Apple его уберёт, просто вернётся nil.
+    func motion(title: String, artist: String) async -> AppleMusicMotion? {
+        guard let song = await song(title: title, artist: artist),
+              let albumTitle = song.album, !albumTitle.isEmpty,
+              let album = await album(title: albumTitle, artist: song.artist) else { return nil }
+        if let cached = motions[album.id] { return cached }
+        guard Self.isActive, !isPaused, !motionMisses.contains(album.id) else { return nil }
+
+        await acquire()
+        defer { release() }
+        let found: AppleMusicMotion?
+        do {
+            let code = try await currentStorefront()
+            found = try await Self.fetchMotion(albumID: album.id, storefront: code)
+        } catch {
+            if Task.isCancelled { return nil }
+            found = nil
+        }
+        if let found = found {
+            motions[album.id] = found
+        } else {
+            motionMisses.insert(album.id)
+        }
+        return found
+    }
+
+    private func currentStorefront() async throws -> String {
+        if let storefront = storefront { return storefront }
+        let code = try await MusicDataRequest.currentCountryCode
+        storefront = code
+        return code
+    }
+
+    private static func fetchMotion(albumID: String, storefront: String) async throws -> AppleMusicMotion? {
+        guard isActive else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.music.apple.com"
+        components.path = "/v1/catalog/\(storefront)/albums/\(albumID)"
+        components.queryItems = [URLQueryItem(name: "extend", value: "editorialVideo")]
+        guard let url = components.url else { return nil }
+
+        let response = try await MusicDataRequest(urlRequest: URLRequest(url: url)).response()
+        guard let json = try JSONSerialization.jsonObject(with: response.data) as? [String: Any],
+              let items = json["data"] as? [[String: Any]],
+              let attributes = items.first?["attributes"] as? [String: Any],
+              let videos = attributes["editorialVideo"] as? [String: Any] else { return nil }
+
+        func video(_ preferred: [String], containing word: String) -> URL? {
+            let others = videos.keys.filter { $0.lowercased().contains(word) && !preferred.contains($0) }.sorted()
+            for key in preferred + others {
+                if let entry = videos[key] as? [String: Any],
+                   let link = entry["video"] as? String,
+                   let url = URL(string: link) {
+                    return url
+                }
+            }
+            return nil
+        }
+
+        let square = video(["motionSquareVideo1x1", "motionDetailSquare"], containing: "square")
+        let tall = video(["motionTallVideo3x4", "motionDetailTall"], containing: "tall")
+        guard square != nil || tall != nil else { return nil }
+        return AppleMusicMotion(square: square, tall: tall)
+    }
+
     /// Сбросить «не найдено» и паузу — после выдачи доступа или включения настройки
     func resetMisses() {
         misses.removeAll()
         albumMisses.removeAll()
+        motionMisses.removeAll()
         pausedUntil = nil
     }
 
@@ -220,6 +300,7 @@ actor AppleMusicCatalog {
         }
         let notes = album.editorialNotes?.standard ?? album.editorialNotes?.short
         return AppleMusicAlbumInfo(
+            id: album.id.rawValue,
             title: album.title,
             artist: album.artistName,
             releaseDate: album.releaseDate,

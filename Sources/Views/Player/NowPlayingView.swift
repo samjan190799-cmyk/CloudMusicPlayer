@@ -10,7 +10,10 @@ struct NowPlayingView: View {
     @ObservedObject private var artwork = NowPlayingArtwork.shared
     @ObservedObject private var playlists = PlaylistManager.shared
     @AppStorage("dynamicPlayerColor") private var dynamicColor = true
+    @AppStorage(MotionArtwork.settingKey) private var motionEnabled = true
+    @ObservedObject private var motion = MotionArtworkCenter.shared
     @Environment(\.accent) private var accent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var dragOffset: CGFloat = 0
     @State private var artworkOffset: CGFloat = 0
@@ -97,24 +100,38 @@ struct NowPlayingView: View {
     /// Обложка: скруглённый квадрат с мягкой тенью; свайп влево/вправо переключает трек
     private func coverView(for track: PlayerTrack, side: CGFloat) -> some View {
         let isActive = player.playbackState == .playing || player.playbackState == .loading
+        let isPlaying = player.playbackState == .playing
+        let animate = motionEnabled && !reduceMotion
 
-        return NowPlayingArtworkView(track: track, cornerRadius: 26)
-            .frame(width: side, height: side)
-            .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.25), lineWidth: 0.8)
-            )
-            .shadow(color: palette.deep.opacity(0.45), radius: isActive ? 30 : 16, x: 0, y: isActive ? 18 : 8)
-            .scaleEffect(isActive ? 1.0 : 0.88)
-            .animation(.spring(response: 0.55, dampingFraction: 0.7), value: isActive)
-            .offset(x: artworkOffset)
-            .rotationEffect(.degrees(Double(artworkOffset) / 40))
-            .gesture(artworkGesture)
-            .onTapGesture(count: 2) {
-                playlists.toggleFavorite(track: track.toPlaylistTrack())
-                HapticManager.shared.triggerNotification(type: .success)
+        return ZStack {
+            NowPlayingArtworkView(track: track, cornerRadius: 0)
+                .frame(width: side, height: side)
+                .modifier(KenBurnsEffect(isActive: animate && isPlaying, side: side))
+
+            // Видео-обложка Apple Music, если она есть у альбома
+            if animate, motion.trackID == track.id, let video = motion.squareVideo {
+                MotionVideoCover(url: video, isPlaying: isPlaying)
+                    .frame(width: side, height: side)
             }
-            .accessibilityLabel("Обложка. Смахните, чтобы переключить трек")
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.25), lineWidth: 0.8)
+        )
+        .shadow(color: palette.deep.opacity(0.45), radius: isActive ? 30 : 16, x: 0, y: isActive ? 18 : 8)
+        .scaleEffect(isActive ? 1.0 : 0.88)
+        .animation(.spring(response: 0.55, dampingFraction: 0.7), value: isActive)
+        .offset(x: artworkOffset)
+        .rotationEffect(.degrees(Double(artworkOffset) / 40))
+        .contentShape(Rectangle())
+        .gesture(artworkGesture)
+        .onTapGesture(count: 2) {
+            playlists.toggleFavorite(track: track.toPlaylistTrack())
+            HapticManager.shared.triggerNotification(type: .success)
+        }
+        .accessibilityLabel("Обложка. Смахните, чтобы переключить трек")
     }
 
     // MARK: - Контент
