@@ -853,6 +853,15 @@ func verifyProxy(name: String, remote: URL) async {
                 print("   [\(name)] плеер загрузил \(Int(loaded)) с звука через прокси")
             }
 
+            // Как идут часы плеера на файле YouTube: за 6 с реального времени
+            let clockStart = player.currentTime().seconds
+            let wallStart = Date()
+            _ = await waitUntil(timeout: 6) { false }
+            let clockDelta = player.currentTime().seconds - clockStart
+            let wallDelta = Date().timeIntervalSince(wallStart)
+            print(String(format: "   [\(name)] часы плеера: +%.1f с за %.1f с реального времени (rate=%.1f, длительность файла %.0f с)",
+                         clockDelta, wallDelta, player.rate, seconds))
+
             // Перемотка на 60 % — плеер запросит другой диапазон файла
             let target = CMTime(seconds: seconds * 0.6, preferredTimescale: 600)
             let seekFinished = await item.seek(to: target)
