@@ -316,7 +316,7 @@ enum ArtworkLoader {
 
         var result: UIImage? = nil
         if let url = key.localCoverURL {
-            result = downsampledImage(at: url, maxPixel: maxPixel)
+            result = downsampledImage(at: url, maxPixel: maxPixel).map { trimmingLetterbox($0) }
         } else if let ytID = key.youTubeID {
             result = await youTubeImage(videoID: ytID)
         } else if let url = key.remoteURL {
@@ -327,6 +327,92 @@ enum ArtworkLoader {
             ThumbnailCache.shared.set(storageKey, image: image)
         }
         return result
+    }
+
+    /// Убирает чёрные полосы по краям (превью YouTube: 16:9 внутри 4:3, квадратная обложка внутри 16:9).
+    /// Режет только почти чёрные, однородные и симметричные поля — обычную тёмную обложку не трогает.
+    static func trimmingLetterbox(_ image: UIImage) -> UIImage {
+        guard let cgImage = image.cgImage else { return image }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 32, height > 32 else { return image }
+
+        let sampleWidth = 96
+        let sampleHeight = max(24, Int((Double(height) * Double(sampleWidth) / Double(width)).rounded()))
+        var pixels = [UInt8](repeating: 0, count: sampleWidth * sampleHeight * 4)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: sampleWidth,
+                height: sampleHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: sampleWidth * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .low
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleWidth, height: sampleHeight))
+            return true
+        }
+        guard drawn else { return image }
+
+        func isDark(_ x: Int, _ y: Int) -> Bool {
+            let index = (y * sampleWidth + x) * 4
+            return max(pixels[index], max(pixels[index + 1], pixels[index + 2])) < 24
+        }
+        func rowIsBar(_ y: Int, from x0: Int, to x1: Int) -> Bool {
+            var dark = 0
+            for x in x0..<x1 where isDark(x, y) { dark += 1 }
+            return Double(dark) >= Double(x1 - x0) * 0.97
+        }
+        func columnIsBar(_ x: Int, from y0: Int, to y1: Int) -> Bool {
+            var dark = 0
+            for y in y0..<y1 where isDark(x, y) { dark += 1 }
+            return Double(dark) >= Double(y1 - y0) * 0.97
+        }
+
+        var top = 0
+        while top < sampleHeight / 2 && rowIsBar(top, from: 0, to: sampleWidth) { top += 1 }
+        var bottom = 0
+        while bottom < sampleHeight / 2 && rowIsBar(sampleHeight - 1 - bottom, from: 0, to: sampleWidth) { bottom += 1 }
+        // Полосы letterbox симметричны; несимметричная тёмная область — часть рисунка
+        if abs(top - bottom) > 2 || min(top, bottom) < 2 {
+            top = 0
+            bottom = 0
+        }
+
+        let rowStart = top
+        let rowEnd = sampleHeight - bottom
+        guard rowEnd - rowStart > sampleHeight / 3 else { return image }
+
+        var left = 0
+        while left < sampleWidth / 2 && columnIsBar(left, from: rowStart, to: rowEnd) { left += 1 }
+        var right = 0
+        while right < sampleWidth / 2 && columnIsBar(sampleWidth - 1 - right, from: rowStart, to: rowEnd) { right += 1 }
+        if abs(left - right) > 2 || min(left, right) < 2 {
+            left = 0
+            right = 0
+        }
+
+        guard top + bottom + left + right > 0 else { return image }
+        guard sampleWidth - left - right > sampleWidth / 3 else { return image }
+
+        // Отступ в один шаг внутрь, чтобы не осталось тёмной каймы
+        let scaleX = Double(width) / Double(sampleWidth)
+        let scaleY = Double(height) / Double(sampleHeight)
+        let insetLeft = left > 0 ? left + 1 : 0
+        let insetRight = right > 0 ? right + 1 : 0
+        let insetTop = top > 0 ? top + 1 : 0
+        let insetBottom = bottom > 0 ? bottom + 1 : 0
+        let cropRect = CGRect(
+            x: Double(insetLeft) * scaleX,
+            y: Double(insetTop) * scaleY,
+            width: Double(sampleWidth - insetLeft - insetRight) * scaleX,
+            height: Double(sampleHeight - insetTop - insetBottom) * scaleY
+        ).integral
+        guard cropRect.width > 16, cropRect.height > 16,
+              let cropped = cgImage.cropping(to: cropRect) else { return image }
+        return UIImage(cgImage: cropped, scale: image.scale, orientation: image.imageOrientation)
     }
 
     /// Быстрое уменьшение локальной картинки через ImageIO без декодирования полного размера
@@ -382,8 +468,9 @@ enum ArtworkLoader {
             if quality == "maxresdefault" && image.size.width <= 120 {
                 continue
             }
-            ThumbnailCache.shared.set(videoID, image: image)
-            return image
+            let trimmed = trimmingLetterbox(image)
+            ThumbnailCache.shared.set(videoID, image: trimmed)
+            return trimmed
         }
         return nil
     }

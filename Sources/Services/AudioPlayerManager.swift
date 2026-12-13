@@ -81,6 +81,17 @@ class AudioPlayerManager: NSObject, ObservableObject {
     
     private var player: AVPlayer?
     private var timeObserverToken: Any?
+
+    /// Следующий трек, подготовленный заранее: ссылка получена, поток открыт или короткий файл уже скачан.
+    /// Тогда после окончания текущей песни следующая стартует без паузы на поиск и открытие потока.
+    private var preparedNext: (trackID: String, item: AVPlayerItem)?
+    private var preparingNextID: String?
+
+    /// «Сторож» конца трека: если позиция у самого конца перестала двигаться, переключаем на следующий.
+    /// Нужен, когда поток обрывается у конца и плеер ждёт данных, так и не сообщив об окончании.
+    private var endWatchdog: Timer?
+    private var lastObservedTime: Double = -1
+    private var lastProgressDate = Date()
     private var playerItemContext = 0
     private var cancellables = Set<AnyCancellable>()
     private var backgroundTaskIdentifier: UIBackgroundTaskIdentifier = .invalid
@@ -472,6 +483,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
         
         // Сброс старого плеера
         player?.pause()
+        endWatchdog?.invalidate()
+        endWatchdog = nil
         removeTimeObserver()
         NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
         NotificationCenter.default.removeObserver(self, name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
@@ -535,6 +548,13 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         // 6. Стриминг с YouTube и Аудиокниг (быстрое получение ссылки через YouTubeService + кеш)
         else if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
+            if let prepared = preparedNext, prepared.trackID == track.id {
+                preparedNext = nil
+                print("AudioPlayer: ⚡ Трек подготовлен заранее, запускаем сразу: \(track.id)")
+                setupPlayer(with: prepared.item, track: track)
+                triggerCaching(for: track)
+                return
+            }
             print("AudioPlayer: запрос аудио URL для YouTube/Аудиокниги трека: \(track.id) — \(track.title)")
             
             // Название и длительность нужны, чтобы при недоступном ролике найти другую загрузку песни
@@ -677,11 +697,13 @@ class AudioPlayerManager: NSObject, ObservableObject {
         item.publisher(for: \.status)
             .sink { [weak self] status in
                 if status == .readyToPlay {
+                    // Длительность берём из самого потока: метаданные поиска бывают короче настоящего файла
+                    // (например, у другой загрузки той же песни), и тогда на экране «-0:00», а трек ещё играет
                     let itemDuration = CMTimeGetSeconds(item.duration)
-                    if let trackDuration = track.duration, trackDuration > 0 {
-                        self?.duration = trackDuration
-                    } else if !itemDuration.isNaN {
+                    if itemDuration.isFinite && itemDuration > 1 {
                         self?.duration = itemDuration
+                    } else if let trackDuration = track.duration, trackDuration > 0 {
+                        self?.duration = trackDuration
                     }
                     self?.updateNowPlayingInfo(for: track)
                     self?.playbackState = .playing
@@ -763,10 +785,111 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 if Int(seconds) % 2 == 0 {
                     self.savePlayheadPosition(for: track, position: seconds)
                 }
+                // За 25 секунд до конца готовим следующий трек
+                self.prepareNextIfNeeded(current: track)
             }
         }
-        
+
+        startEndWatchdog()
         updateNowPlayingInfo(for: track)
+    }
+
+    // MARK: - Подготовка следующего трека и «сторож» конца
+
+    /// Заранее получает ссылку на следующий трек, открывает поток (или скачивает короткий файл),
+    /// чтобы после окончания текущей песни следующая началась сразу
+    private func prepareNextIfNeeded(current: PlayerTrack) {
+        guard duration > 0, repeatMode != .one else { return }
+        let remaining = duration - currentTime
+        guard remaining > 0, remaining <= 25 else { return }
+
+        let list = getPlaylist()
+        let nextIndex = currentTrackIndex + 1
+        guard nextIndex >= 0, nextIndex < list.count else { return }
+        let next = list[nextIndex]
+        guard next.id != current.id,
+              preparingNextID != next.id,
+              preparedNext?.trackID != next.id else { return }
+        // Скачанное и закэшированное и так стартует мгновенно
+        guard offlineFileURL(for: next) == nil,
+              CacheManager.shared.getCachedURL(for: next.id) == nil,
+              next.sourceName.contains("YouTube") || next.sourceName == "Аудиокниги" else { return }
+
+        preparingNextID = next.id
+        print("AudioPlayer: ⏩ Готовим следующий трек заранее: \(next.id) — \(next.title)")
+        YouTubeService.shared.getAudioURL(for: next.id) { [weak self] audioUrl in
+            guard let audioUrl = audioUrl else {
+                DispatchQueue.main.async {
+                    if self?.preparingNextID == next.id { self?.preparingNextID = nil }
+                }
+                return
+            }
+            Task { [weak self] in
+                let item = await AudioPlayerManager.makeYouTubeItem(remoteURL: audioUrl, track: next)
+                await MainActor.run {
+                    guard let self = self else { return }
+                    if self.preparingNextID == next.id { self.preparingNextID = nil }
+                    if let item = item {
+                        self.preparedNext = (next.id, item)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Элемент плеера для ссылки YouTube тем же способом, что и при обычном запуске:
+    /// большой файл — через локальный прокси, ссылка резервного клиента — скачанный файл, иначе напрямую
+    private static func makeYouTubeItem(remoteURL: URL, track: PlayerTrack) async -> AVPlayerItem? {
+        if YouTubeService.shared.shouldUseStreamProxy(for: remoteURL, duration: track.duration) {
+            guard let localURL = await StreamProxy.shared.localURL(for: remoteURL) else { return nil }
+            let asset = AVURLAsset(url: localURL)
+            _ = try? await asset.load(.isPlayable)
+            let item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = 30.0
+            item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+            return item
+        }
+        if YouTubeService.shared.requiresDownloadBeforePlayback(remoteURL) {
+            guard let fileURL = await downloadToTemporaryFile(remoteURL, trackId: track.id) else { return nil }
+            return AVPlayerItem(url: fileURL)
+        }
+        let asset = AVURLAsset(url: remoteURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+        // Открываем поток заранее: заголовки файла уже прочитаны к моменту переключения
+        _ = try? await asset.load(.isPlayable)
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 30.0
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        return item
+    }
+
+    private func startEndWatchdog() {
+        endWatchdog?.invalidate()
+        lastObservedTime = -1
+        lastProgressDate = Date()
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.checkStuckAtEnd()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        endWatchdog = timer
+    }
+
+    private func checkStuckAtEnd() {
+        guard playbackState == .playing, let player = player, let item = player.currentItem else { return }
+        let now = CMTimeGetSeconds(player.currentTime())
+        guard now.isFinite else { return }
+        if abs(now - lastObservedTime) > 0.05 {
+            lastObservedTime = now
+            lastProgressDate = Date()
+            return
+        }
+        // Позиция стоит: если это у самого конца дольше 2 секунд — трек закончился
+        let itemDuration = CMTimeGetSeconds(item.duration)
+        let total = itemDuration.isFinite && itemDuration > 1 ? itemDuration : duration
+        guard total > 0, now >= total - 2.5,
+              Date().timeIntervalSince(lastProgressDate) >= 2.0 else { return }
+        print("AudioPlayerManager: ⏭ Позиция у конца не двигается — переключаем на следующий трек")
+        lastProgressDate = Date()
+        playerItemDidReachEnd()
     }
 
     /// Запоминать место остановки нужно только для длинных записей (аудиокниги, подкасты, миксы).
@@ -1015,9 +1138,20 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 self.seek(to: 0)
                 self.player?.play()
                 self.playbackState = .playing
-            } else {
-                self.nextTrack()
+                return
             }
+            let list = self.getPlaylist()
+            if self.repeatMode != .all && self.currentTrackIndex + 1 >= list.count {
+                // Очередь закончилась: ставим на паузу в начале трека
+                self.player?.pause()
+                self.seek(to: 0)
+                self.currentTime = 0
+                self.playbackState = .paused
+                self.updateNowPlayingPlaybackState()
+                self.updateSharedPlayerState()
+                return
+            }
+            self.nextTrack()
         }
     }
     

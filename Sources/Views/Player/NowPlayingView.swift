@@ -38,10 +38,10 @@ struct NowPlayingView: View {
                     let coverHeight = max(min(proxy.size.height - 380, proxy.size.width * 1.05), 220)
 
                     ZStack(alignment: .top) {
-                        heroCover(for: track, width: proxy.size.width, height: coverHeight + topInset + 70)
+                        heroBackdrop(for: track, width: proxy.size.width, height: coverHeight + topInset + 90)
                             .offset(y: -topInset)
 
-                        content(track: track, coverHeight: coverHeight)
+                        content(track: track, coverHeight: coverHeight, width: proxy.size.width)
                     }
                 }
             }
@@ -71,49 +71,65 @@ struct NowPlayingView: View {
         .animation(.easeInOut(duration: 0.6), value: palette)
     }
 
-    /// Обложка на весь верх: снизу растворяется в цвете фона
-    private func heroCover(for track: PlayerTrack, width: CGFloat, height: CGFloat) -> some View {
-        let isActive = player.playbackState == .playing || player.playbackState == .loading
-
-        return NowPlayingArtworkView(track: track, cornerRadius: 0)
+    /// Размытая обложка на весь верх — растворяется в цвете фона (сама обложка лежит поверх ровным квадратом)
+    private func heroBackdrop(for track: PlayerTrack, width: CGFloat, height: CGFloat) -> some View {
+        NowPlayingArtworkView(track: track, cornerRadius: 0)
             .frame(width: width, height: height)
+            .blur(radius: 46)
+            .scaleEffect(1.2)
+            .opacity(0.9)
+            .frame(width: width, height: height)
+            .clipped()
             .mask(
                 LinearGradient(
                     stops: [
                         .init(color: .black, location: 0),
-                        .init(color: .black, location: 0.6),
+                        .init(color: .black, location: 0.55),
                         .init(color: .black.opacity(0), location: 1)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
             )
-            .scaleEffect(isActive ? 1.0 : 0.94, anchor: .top)
-            .animation(.spring(response: 0.6, dampingFraction: 0.75), value: isActive)
-            .offset(x: artworkOffset)
-            .opacity(1.0 - Double(min(abs(artworkOffset) / CGFloat(400), CGFloat(0.4))))
             .allowsHitTesting(false)
+    }
+
+    /// Обложка: скруглённый квадрат с мягкой тенью; свайп влево/вправо переключает трек
+    private func coverView(for track: PlayerTrack, side: CGFloat) -> some View {
+        let isActive = player.playbackState == .playing || player.playbackState == .loading
+
+        return NowPlayingArtworkView(track: track, cornerRadius: 26)
+            .frame(width: side, height: side)
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.25), lineWidth: 0.8)
+            )
+            .shadow(color: palette.deep.opacity(0.45), radius: isActive ? 30 : 16, x: 0, y: isActive ? 18 : 8)
+            .scaleEffect(isActive ? 1.0 : 0.88)
+            .animation(.spring(response: 0.55, dampingFraction: 0.7), value: isActive)
+            .offset(x: artworkOffset)
+            .rotationEffect(.degrees(Double(artworkOffset) / 40))
+            .gesture(artworkGesture)
+            .onTapGesture(count: 2) {
+                playlists.toggleFavorite(track: track.toPlaylistTrack())
+                HapticManager.shared.triggerNotification(type: .success)
+            }
+            .accessibilityLabel("Обложка. Смахните, чтобы переключить трек")
     }
 
     // MARK: - Контент
 
-    private func content(track: PlayerTrack, coverHeight: CGFloat) -> some View {
+    private func content(track: PlayerTrack, coverHeight: CGFloat, width: CGFloat) -> some View {
         let display = track.display
+        let areaHeight = max(coverHeight - 50, 150)
+        let side = max(min(width - 64, areaHeight - 24), 130)
 
         return VStack(spacing: 0) {
             header(for: track)
                 .padding(.top, 6)
 
-            // Область обложки: жесты переключения и «в избранное»
-            Color.clear
-                .frame(height: max(coverHeight - 50, 120))
-                .contentShape(Rectangle())
-                .gesture(artworkGesture)
-                .onTapGesture(count: 2) {
-                    playlists.toggleFavorite(track: track.toPlaylistTrack())
-                    HapticManager.shared.triggerNotification(type: .success)
-                }
-                .accessibilityLabel("Обложка. Смахните, чтобы переключить трек")
+            coverView(for: track, side: side)
+                .frame(height: areaHeight)
 
             VStack(spacing: 18) {
                 titleRow(track: track, display: display)
