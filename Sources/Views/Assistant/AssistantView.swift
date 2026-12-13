@@ -1,9 +1,12 @@
 import SwiftUI
+import UIKit
 
 /// Вкладка «Ассистент»: чат, который отвечает на вопросы о музыке и собирает любые плейлисты
 struct AssistantView: View {
     @ObservedObject private var assistant = MusicAssistant.shared
     @Environment(\.accent) private var accent
+    @ObservedObject private var status = PlaybackStatus.shared
+    @StateObject private var keyboard = KeyboardObserver()
     @State private var draft = ""
     @FocusState private var inputFocused: Bool
 
@@ -18,7 +21,29 @@ struct AssistantView: View {
     ]
 
     var body: some View {
-        NavigationStack {
+        // Поле ввода — под лентой, вне NavigationStack: внутри него в iOS 26 нижняя вставка
+        // оказывалась под плавающим таб-баром, и поля не было видно
+        VStack(spacing: 0) {
+            NavigationStack {
+                messagesList
+                    .background(AppBackground())
+                    .hiddenNavigationBar()
+            }
+
+            inputBar
+                .padding(.bottom, keyboardLift)
+        }
+        .animation(.easeOut(duration: 0.25), value: keyboard.height)
+    }
+
+    /// Приложение держит таб-бар и мини-плеер на месте под клавиатурой, поэтому поле поднимаем сами
+    private var keyboardLift: CGFloat {
+        guard keyboard.height > 0 else { return 0 }
+        let reserved = ContentView.floatingPanelsHeight(hasTrack: status.hasTrack) + KeyboardObserver.bottomSafeArea
+        return max(0, keyboard.height - reserved)
+    }
+
+    private var messagesList: some View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
@@ -53,13 +78,12 @@ struct AssistantView: View {
                 .onAppear {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
+                .onChange(of: keyboard.height) { height in
+                    if height > 0 {
+                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
+                }
             }
-            .safeAreaInset(edge: .bottom) {
-                inputBar
-            }
-            .background(AppBackground())
-            .hiddenNavigationBar()
-        }
     }
 
     // MARK: Шапка
@@ -187,6 +211,46 @@ struct AssistantView: View {
         let text = draft
         draft = ""
         assistant.send(text)
+    }
+}
+
+// MARK: - Клавиатура
+
+/// Высота клавиатуры на экране (0 — скрыта)
+final class KeyboardObserver: ObservableObject {
+    @Published private(set) var height: CGFloat = 0
+    private var tokens: [NSObjectProtocol] = []
+
+    init() {
+        let center = NotificationCenter.default
+        tokens.append(center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
+            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let screenHeight = KeyboardObserver.screenHeight
+            self?.height = frame.minY >= screenHeight ? 0 : max(0, screenHeight - frame.minY)
+        })
+        tokens.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.height = 0
+        })
+    }
+
+    deinit {
+        tokens.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
+    private static var keyWindow: UIWindow? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }
+    }
+
+    static var screenHeight: CGFloat {
+        keyWindow?.bounds.height ?? 0
+    }
+
+    /// Нижняя безопасная зона (полоска «домой»)
+    static var bottomSafeArea: CGFloat {
+        keyWindow?.safeAreaInsets.bottom ?? 0
     }
 }
 

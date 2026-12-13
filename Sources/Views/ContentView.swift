@@ -12,8 +12,13 @@ struct ContentView: View {
 
     /// Высота плавающих панелей: контент получает такой отступ снизу и докручивается до конца
     private var bottomInset: CGFloat {
+        Self.floatingPanelsHeight(hasTrack: status.hasTrack)
+    }
+
+    /// Таб-бар и (если что-то играет) мини-плеер — сколько места они занимают внизу
+    static func floatingPanelsHeight(hasTrack: Bool) -> CGFloat {
         var height: CGFloat = AppTabBar.height + 14
-        if status.hasTrack {
+        if hasTrack {
             height += MiniPlayerView.height + 10
         }
         return height
