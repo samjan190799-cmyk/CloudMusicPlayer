@@ -68,6 +68,18 @@ jobs:
           chmod 600 ~/.appstoreconnect/private_keys/AuthKey_${APPSTORE_KEY_ID}.p8
           echo "API Key развёрнут: AuthKey_${APPSTORE_KEY_ID}.p8"
 
+      - name: Revoke Old CI Certificates
+        # Каждый запуск создаёт новые сертификаты подписи, а Apple ограничивает их число.
+        # Отзываем созданные прошлыми запусками CI («Created via API»); при сбое сборка продолжается.
+        continue-on-error: true
+        env:
+          APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+          APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+        run: |
+          python3 -m venv /tmp/ascenv
+          /tmp/ascenv/bin/pip install --quiet pyjwt cryptography
+          /tmp/ascenv/bin/python Tools/CI/revoke_ci_certificates.py
+
       - name: Archive App
         env:
           APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
