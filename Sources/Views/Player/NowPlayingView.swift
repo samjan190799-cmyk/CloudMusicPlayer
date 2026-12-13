@@ -12,6 +12,7 @@ struct NowPlayingView: View {
     @AppStorage("dynamicPlayerColor") private var dynamicColor = true
     @AppStorage(MotionArtwork.settingKey) private var motionEnabled = true
     @ObservedObject private var motion = MotionArtworkCenter.shared
+    @ObservedObject private var appleInfo = NowPlayingAppleInfo.shared
     @Environment(\.accent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -137,7 +138,8 @@ struct NowPlayingView: View {
     // MARK: - Контент
 
     private func content(track: PlayerTrack, coverHeight: CGFloat, width: CGFloat) -> some View {
-        let display = track.display
+        // Подписи из Apple Music (если трек нашёлся в каталоге), звук — из источника
+        let display = appleInfo.display(for: track)
         let areaHeight = max(coverHeight - 50, 150)
         let side = max(min(width - 64, areaHeight - 24), 130)
 

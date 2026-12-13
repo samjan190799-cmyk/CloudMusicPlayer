@@ -32,6 +32,9 @@ struct ExploreView: View {
     @ObservedObject private var status = PlaybackStatus.shared
 
     @StateObject private var musicSearch = MusicSearchModel()
+    /// Каталог Apple Music: песни, альбомы, исполнители и плейлисты (звук — из YouTube)
+    @StateObject private var appleSearch = AppleSearchModel()
+    @ObservedObject private var appleAccess = AppleMusicAccess.shared
 
     @State private var query = ""
     @State private var scope: MusicSearchScope = .all
@@ -67,6 +70,9 @@ struct ExploreView: View {
                         if trimmedQuery.count >= 2 {
                             service.search(query: trimmedQuery)
                             musicSearch.search(query: trimmedQuery, force: true)
+                            if appleAccess.isAuthorized {
+                                appleSearch.search(trimmedQuery, force: true)
+                            }
                         }
                     }
                     .padding(.horizontal, Metrics.screenPadding)
@@ -95,6 +101,9 @@ struct ExploreView: View {
                 guard !Task.isCancelled else { return }
                 service.search(query: current)
                 musicSearch.search(query: current)
+                if appleAccess.isAuthorized {
+                    appleSearch.search(current)
+                }
             }
         }
     }
@@ -389,21 +398,35 @@ struct ExploreView: View {
                 }
             }
 
-            switch scope {
-            case .all:
-                topResultSection
-                musicCarousel(.artists)
-                musicCarousel(.channels)
-                songResults
-                musicCarousel(.albums)
-                musicCarousel(.playlists)
-                youTubeResults
-            case .songs:
-                songResults
-            case .videos:
-                youTubeResults
-            case .albums, .artists, .channels, .playlists:
-                musicList(scope)
+            if appleAccess.isAuthorized && scope != .channels && scope != .videos {
+                // Всё, что видно, — из Apple Music; YouTube только для звука
+                AppleSearchResultsView(model: appleSearch, scope: scope) { target in
+                    scope = target
+                }
+                .onAppear {
+                    appleSearch.search(trimmedQuery)
+                }
+                // Каналы (лейблы, авторы) есть только на YouTube
+                if scope == .all {
+                    musicCarousel(.channels)
+                }
+            } else {
+                switch scope {
+                case .all:
+                    topResultSection
+                    musicCarousel(.artists)
+                    musicCarousel(.channels)
+                    songResults
+                    musicCarousel(.albums)
+                    musicCarousel(.playlists)
+                    youTubeResults
+                case .songs:
+                    songResults
+                case .videos:
+                    youTubeResults
+                case .albums, .artists, .channels, .playlists:
+                    musicList(scope)
+                }
             }
         }
     }

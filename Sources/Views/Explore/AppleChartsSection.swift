@@ -5,6 +5,7 @@ import MusicKit
 /// Без доступа к Apple Music показываем карточку доступа и запасной чарт YouTube.
 struct AppleChartsSection<Fallback: View>: View {
     @ObservedObject private var charts = AppleMusicChartsModel.shared
+    @ObservedObject private var playback = AppleSongPlayback.shared
     @ObservedObject private var access = AppleMusicAccess.shared
     @ObservedObject private var status = PlaybackStatus.shared
     @Environment(\.accent) private var accent
@@ -88,7 +89,7 @@ struct AppleChartsSection<Fallback: View>: View {
                                 rank: index + 1,
                                 isCurrent: isCurrent(song),
                                 isPlaying: isPlaying(song),
-                                isResolving: charts.resolving.contains(song.id)
+                                isResolving: playback.resolving.contains(song.id)
                             )
                         }
                         .buttonStyle(PressableButtonStyle())
@@ -113,85 +114,23 @@ struct AppleChartsSection<Fallback: View>: View {
         }
     }
 
-    private func row(_ song: AppleChartSong, number: Int, onPlay: @escaping () -> Void) -> some View {
-        let subtitle = song.durationSeconds > 0
-            ? "\(song.artist) · \(Formatters.time(Double(song.durationSeconds)))"
-            : song.artist
-
-        return Button(action: onPlay) {
-            TrackRow(
-                artwork: song.artworkKey,
-                title: song.title,
-                subtitle: subtitle,
-                isCurrent: isCurrent(song),
-                isPlaying: isPlaying(song),
-                number: number
-            ) {
-                HStack(spacing: 0) {
-                    if let track = charts.resolved[song.id] {
-                        LiveDownloadButton(trackID: track.id) {
-                            HapticManager.shared.triggerImpact(style: .light)
-                            DownloadManager.shared.downloadYouTubeTrack(track)
-                        }
-                        Menu {
-                            menuItems(for: song)
-                        } label: {
-                            MoreMenuLabel()
-                        }
-                    } else if charts.resolving.contains(song.id) {
-                        ProgressView()
-                            .frame(width: 34, height: 44)
-                    } else {
-                        DownloadStatusButton(
-                            status: .notDownloaded,
-                            onDownload: {
-                                HapticManager.shared.triggerImpact(style: .light)
-                                charts.download(song)
-                            },
-                            onCancel: {}
-                        )
-                    }
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            menuItems(for: song)
-        }
+    private func row(_ song: AppleSong, number: Int, onPlay: @escaping () -> Void) -> some View {
+        AppleSongRow(song: song, number: number, onPlay: onPlay)
     }
 
     @ViewBuilder
-    private func menuItems(for song: AppleChartSong) -> some View {
-        if let track = charts.resolved[song.id] {
-            let downloads = DownloadManager.shared
-            let canDownload = !downloads.isDownloaded(trackId: track.id) && downloads.activeDownloads[track.id] == nil
-            let download: (() -> Void)? = canDownload ? {
-                downloads.downloadYouTubeTrack(track)
-                AppRouter.shared.showToast("Загрузка началась", icon: "arrow.down.circle.fill")
-            } : nil
-            TrackMenuItems(track: charts.playerTrack(for: track), onDownload: download)
-        } else {
-            Button {
-                charts.play(at: charts.songs.firstIndex(of: song) ?? 0)
-            } label: {
-                Label("Слушать", systemImage: "play.fill")
-            }
-            Button {
-                charts.download(song)
-            } label: {
-                Label("Скачать", systemImage: "arrow.down.circle")
-            }
-        }
+    private func menuItems(for song: AppleSong) -> some View {
+        AppleSongMenu(song: song)
     }
 
-    private func isCurrent(_ song: AppleChartSong) -> Bool {
-        guard let track = charts.resolved[song.id] else { return false }
-        return status.isCurrent(track.id)
+    private func isCurrent(_ song: AppleSong) -> Bool {
+        guard let id = playback.youTubeID(for: song) else { return false }
+        return status.isCurrent(id)
     }
 
-    private func isPlaying(_ song: AppleChartSong) -> Bool {
-        guard let track = charts.resolved[song.id] else { return false }
-        return status.isPlayingTrack(track.id)
+    private func isPlaying(_ song: AppleSong) -> Bool {
+        guard let id = playback.youTubeID(for: song) else { return false }
+        return status.isPlayingTrack(id)
     }
 
     // MARK: Доступ к Apple Music

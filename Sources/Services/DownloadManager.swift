@@ -595,6 +595,29 @@ extension DownloadManager: URLSessionDownloadDelegate {
             
             // Вспомогательная функция для продолжения сохранения
             func proceedSaving(finalTitle: String, finalArtist: String?, finalDuration: Double?, finalCoverPath: String?) {
+                // YouTube — только звук: название, исполнитель и обложка из Apple Music, если песня нашлась
+                if source == .youtube && AppleMusicCatalog.isActive {
+                    Task {
+                        let display = TrackText.display(title: finalTitle, artist: finalArtist)
+                        let apple = await AppleMusicCatalog.shared.song(title: display.title, artist: display.artist)
+                        let title = apple?.title ?? finalTitle
+                        let artist = apple?.artist ?? finalArtist
+                        if let appleCover = apple?.artworkURL(size: 1000)?.absoluteString {
+                            self.downloadCover(from: appleCover, filename: trackId) { coverPath in
+                                saveTrack(title, artist, finalDuration, coverPath ?? finalCoverPath)
+                            }
+                        } else if let coverPath = finalCoverPath {
+                            saveTrack(title, artist, finalDuration, coverPath)
+                        } else if let thumbUrl = thumbnailUrl {
+                            self.downloadCover(from: thumbUrl, filename: trackId) { coverPath in
+                                saveTrack(title, artist, finalDuration, coverPath)
+                            }
+                        } else {
+                            saveTrack(title, artist, finalDuration, nil)
+                        }
+                    }
+                    return
+                }
                 if let coverPath = finalCoverPath {
                     // Используем извлеченный кадр
                     saveTrack(finalTitle, finalArtist, finalDuration, coverPath)

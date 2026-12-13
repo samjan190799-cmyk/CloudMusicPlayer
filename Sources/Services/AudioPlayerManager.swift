@@ -1248,6 +1248,14 @@ class AudioPlayerManager: NSObject, ObservableObject {
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: track.sourceName
         ]
+        // Подписи из Apple Music, если трек уже нашёлся в каталоге
+        if let apple = NowPlayingAppleInfo.shared.cached(for: track.id) {
+            nowPlayingInfo[MPMediaItemPropertyTitle] = apple.title
+            nowPlayingInfo[MPMediaItemPropertyArtist] = apple.artist
+            if let album = apple.album, !album.isEmpty {
+                nowPlayingInfo[MPMediaItemPropertyAlbumTitle] = album
+            }
+        }
         
         if duration > 0 {
             nowPlayingInfo[MPMediaItemPropertyPlaybackDuration] = duration
@@ -1271,6 +1279,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         
         // Живые обложки: видео Apple Music для плеера и анимация на экране блокировки (iOS 26)
         MotionArtworkCenter.shared.trackChanged(track)
+        NowPlayingAppleInfo.shared.trackChanged(track)
         if let localCover = localCover {
             LockScreenMotion.apply(track: track, cover: localCover)
         }

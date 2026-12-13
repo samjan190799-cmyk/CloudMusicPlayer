@@ -9,6 +9,8 @@ final class AppleMusicAccess: ObservableObject {
 
     @Published private(set) var status: MusicAuthorization.Status = MusicAuthorization.currentStatus
 
+    var isAuthorized: Bool { status == .authorized }
+
     private init() {
         NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification,

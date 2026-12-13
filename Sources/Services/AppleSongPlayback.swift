@@ -1,0 +1,467 @@
+import Foundation
+import MediaPlayer
+import MusicKit
+
+/// Песня из каталога Apple Music. Всё, что видно на экране, — из Apple Music;
+/// звук берётся из YouTube: пару находим поиском по YouTube Music (`AppleSongPlayback`).
+struct AppleSong: Identifiable, Codable, Hashable {
+    let id: String
+    let title: String
+    let artist: String
+    let album: String?
+    let durationSeconds: Int
+    /// Ссылка на обложку с «{w}» и «{h}» вместо размеров
+    let artworkTemplate: String?
+    var trackNumber: Int? = nil
+
+    func artworkURL(size: Int) -> URL? {
+        guard let template = artworkTemplate else { return nil }
+        let link = template
+            .replacingOccurrences(of: "{w}", with: "\(size)")
+            .replacingOccurrences(of: "{h}", with: "\(size)")
+            .replacingOccurrences(of: "{f}", with: "jpg")
+        return URL(string: link)
+    }
+
+    var artworkKey: ArtworkKey {
+        ArtworkKey(id: "am:" + id, title: title, localCoverURL: nil, youTubeID: nil, remoteURL: artworkURL(size: 600))
+    }
+}
+
+/// Старое имя — песни чарта
+typealias AppleChartSong = AppleSong
+
+extension AppleSong {
+    init(_ song: Song) {
+        self.init(
+            id: song.id.rawValue,
+            title: song.title,
+            artist: song.artistName,
+            album: song.albumTitle,
+            durationSeconds: Int(song.duration ?? 0),
+            artworkTemplate: AppleSong.template(song.artwork),
+            trackNumber: song.trackNumber
+        )
+    }
+
+    /// Шаблон ссылки на обложку MusicKit: «…/1000x1000bb.jpg» → «…/{w}x{h}bb.jpg»
+    static func template(_ artwork: Artwork?) -> String? {
+        guard let link = artwork?.url(width: 1000, height: 1000)?.absoluteString else { return nil }
+        return link.replacingOccurrences(of: "1000x1000", with: "{w}x{h}")
+    }
+}
+
+/// Воспроизведение песен Apple Music через YouTube: поиск пары, очередь, скачивание.
+/// Пары запоминаются на устройстве (`Documents/AppleChartLinks.json`).
+final class AppleSongPlayback: ObservableObject {
+    static let shared = AppleSongPlayback()
+
+    /// Найденные на YouTube пары: id песни Apple Music → трек YouTube (с названием и обложкой Apple Music)
+    @Published private(set) var resolved: [String: YouTubeTrack] = [:]
+    /// Песни, которые сейчас ищем по нажатию
+    @Published private(set) var resolving: Set<String> = []
+
+    /// Список, из которого сейчас играем (альбом, чарт, выдача)
+    private var playingList: [AppleSong] = []
+    /// Очередь, которую мы отдали плееру (чтобы дополнять её, пока она не изменилась)
+    private var lastQueueIDs: [String] = []
+    private var playingTask: Task<Void, Never>? = nil
+    private var browseTask: Task<Void, Never>? = nil
+    private var saveScheduled = false
+
+    private static var linksURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("AppleChartLinks.json")
+    }
+
+    private init() {
+        if let data = try? Data(contentsOf: Self.linksURL),
+           let links = try? JSONDecoder().decode([String: YouTubeTrack].self, from: data) {
+            resolved = links
+        }
+    }
+
+    // MARK: Воспроизведение
+
+    /// Играть список с песни `index`; если пара на YouTube ещё не найдена — сначала ищем её
+    func play(_ songs: [AppleSong], at index: Int) {
+        guard songs.indices.contains(index) else { return }
+        let song = songs[index]
+        playingList = songs
+        if resolved[song.id] != nil {
+            startPlayback(from: song)
+            return
+        }
+        guard !resolving.contains(song.id) else { return }
+        resolving.insert(song.id)
+        Task { [weak self] in
+            let outcome = await self?.resolveDetailed(song)
+            await MainActor.run {
+                guard let self = self else { return }
+                self.resolving.remove(song.id)
+                if outcome?.track != nil {
+                    self.startPlayback(from: song)
+                } else {
+                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false), icon: "exclamationmark.triangle.fill")
+                }
+            }
+        }
+    }
+
+    /// Перемешать список
+    func shuffle(_ songs: [AppleSong]) {
+        guard !songs.isEmpty else { return }
+        AudioPlayerManager.shared.isShuffleEnabled = true
+        let resolvedIndices = songs.indices.filter { resolved[songs[$0].id] != nil }
+        play(songs, at: resolvedIndices.randomElement() ?? Int.random(in: songs.indices))
+    }
+
+    /// Скачать песню (ищем пару на YouTube, если нужно)
+    func download(_ song: AppleSong) {
+        if let track = resolved[song.id] {
+            DownloadManager.shared.downloadYouTubeTrack(track)
+            AppRouter.shared.showToast("Загрузка началась", icon: "arrow.down.circle.fill")
+            return
+        }
+        guard !resolving.contains(song.id) else { return }
+        resolving.insert(song.id)
+        Task { [weak self] in
+            let outcome = await self?.resolveDetailed(song)
+            await MainActor.run {
+                self?.resolving.remove(song.id)
+                if let track = outcome?.track {
+                    DownloadManager.shared.downloadYouTubeTrack(track)
+                    AppRouter.shared.showToast("Загрузка началась", icon: "arrow.down.circle.fill")
+                } else {
+                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false), icon: "exclamationmark.triangle.fill")
+                }
+            }
+        }
+    }
+
+    /// Найти пару и выполнить действие с треком плеера (в избранное, в плейлист, «играть следующим»)
+    func withPlayerTrack(_ song: AppleSong, perform action: @escaping (PlayerTrack) -> Void) {
+        if let track = resolved[song.id] {
+            action(playerTrack(for: track))
+            return
+        }
+        guard !resolving.contains(song.id) else { return }
+        resolving.insert(song.id)
+        Task { [weak self] in
+            let outcome = await self?.resolveDetailed(song)
+            await MainActor.run {
+                guard let self = self else { return }
+                self.resolving.remove(song.id)
+                if let track = outcome?.track {
+                    action(self.playerTrack(for: track))
+                } else {
+                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false), icon: "exclamationmark.triangle.fill")
+                }
+            }
+        }
+    }
+
+    func playerTrack(for track: YouTubeTrack) -> PlayerTrack {
+        PlayerTrack(
+            id: track.id,
+            title: track.title,
+            artist: track.uploader,
+            sourceName: "YouTube Music",
+            localURL: nil,
+            remoteURL: nil,
+            googleFileId: nil,
+            localCoverURL: nil,
+            duration: track.duration > 0 ? Double(track.duration) : nil
+        )
+    }
+
+    /// id трека YouTube, которым играет песня (если пара уже найдена)
+    func youTubeID(for song: AppleSong) -> String? {
+        resolved[song.id]?.id
+    }
+
+    private static func failureMessage(reachable: Bool) -> String {
+        reachable ? "Не нашли эту песню на YouTube" : "YouTube не ответил — проверьте интернет и нажмите ещё раз"
+    }
+
+    /// Очередь — весь список по порядку (только песни, для которых уже есть пара на YouTube)
+    private var queue: [PlayerTrack] {
+        var seen = Set<String>()
+        return playingList.compactMap { song in
+            guard let track = resolved[song.id], seen.insert(track.id).inserted else { return nil }
+            return playerTrack(for: track)
+        }
+    }
+
+    private func startPlayback(from song: AppleSong) {
+        guard let track = resolved[song.id] else { return }
+        let start = playerTrack(for: track)
+        HapticManager.shared.triggerImpact(style: .medium)
+        TrackActions.playOrToggle(start, in: queue)
+        lastQueueIDs = AudioPlayerManager.shared.activeQueue.map { $0.id }
+        resolvePlayingListInBackground()
+    }
+
+    /// Когда фоном нашлись новые пары, дополняем «Далее», если в плеере всё ещё наш список без ручных правок
+    private func refreshUpNext() {
+        let player = AudioPlayerManager.shared
+        guard !lastQueueIDs.isEmpty, !player.isShuffleEnabled,
+              let current = player.currentTrack,
+              player.activeQueue.map({ $0.id }) == lastQueueIDs else { return }
+        let ordered = queue
+        guard ordered.count > lastQueueIDs.count,
+              let index = ordered.firstIndex(where: { $0.id == current.id }) else { return }
+        player.replaceUpNext(with: Array(ordered[(index + 1)...]))
+        lastQueueIDs = player.activeQueue.map { $0.id }
+    }
+
+    // MARK: Фоновый поиск пар
+
+    /// Заранее найти пары для списка на экране (чарт, альбом) — тогда песни стартуют мгновенно
+    func prefetch(_ songs: [AppleSong], limit: Int = 100) {
+        browseTask?.cancel()
+        let pending = Array(songs.filter { resolved[$0.id] == nil }.prefix(limit))
+        guard !pending.isEmpty else { return }
+        browseTask = resolveTask(for: pending, afterBatch: nil)
+    }
+
+    private func resolvePlayingListInBackground() {
+        playingTask?.cancel()
+        let pending = playingList.filter { resolved[$0.id] == nil }
+        guard !pending.isEmpty else { return }
+        playingTask = resolveTask(for: pending) { [weak self] in self?.refreshUpNext() }
+    }
+
+    /// По 3 запроса одновременно, сверху вниз
+    private func resolveTask(for pending: [AppleSong], afterBatch: (() -> Void)?) -> Task<Void, Never> {
+        let model = self
+        return Task {
+            var index = 0
+            while index < pending.count {
+                if Task.isCancelled { return }
+                let batch = Array(pending[index..<min(index + 3, pending.count)])
+                await withTaskGroup(of: Void.self) { group in
+                    for song in batch {
+                        group.addTask { _ = await model.resolve(song) }
+                    }
+                }
+                index += batch.count
+                if let afterBatch = afterBatch {
+                    await MainActor.run { afterBatch() }
+                }
+            }
+        }
+    }
+
+    // MARK: Поиск пары на YouTube
+
+    @discardableResult
+    func resolve(_ song: AppleSong) async -> YouTubeTrack? {
+        await resolveDetailed(song).track
+    }
+
+    /// Ищет пару на YouTube. `reachable == false` — YouTube не ответил ни на один запрос (сеть), а не «не нашли»
+    private func resolveDetailed(_ song: AppleSong) async -> (track: YouTubeTrack?, reachable: Bool) {
+        let known: YouTubeTrack? = await MainActor.run { self.resolved[song.id] }
+        if let known = known { return (known, true) }
+
+        let primaryArtist = Self.primaryArtist(song.artist)
+        let clean = Self.cleanTitle(song.title)
+        var queries: [String] = []
+        for query in ["\(primaryArtist) \(clean)", "\(song.artist) \(song.title)", "\(clean) \(song.artist)"]
+        where !queries.contains(query) {
+            queries.append(query)
+        }
+
+        var reachable = false
+        var loose: [YouTubeTrack] = []
+        var best: YouTubeTrack? = nil
+
+        // 1. Песни YouTube Music: сначала «исполнитель + название без feat.», потом полные варианты
+        for query in queries {
+            var result = await YouTubeService.shared.searchMusicSongs(query: query)
+            if result == nil {
+                // Сбой сети или лимит — одна повторная попытка
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                result = await YouTubeService.shared.searchMusicSongs(query: query)
+            }
+            guard let tracks = result?.tracks else { continue }
+            reachable = true
+            let top = Array(tracks.prefix(6))
+            if let strict = Self.strictMatch(top, for: song) {
+                best = strict
+                break
+            }
+            if loose.isEmpty { loose = top }
+        }
+
+        // 2. Видео YouTube Music (клипы, если песни в каталоге нет)
+        if best == nil, let videos = await YouTubeMusicAPI.search(query: queries[0], scope: .videos) {
+            reachable = true
+            let top = videos.items.prefix(6).map { $0.youTubeTrack }
+            if let strict = Self.strictMatch(top, for: song) {
+                best = strict
+            } else if loose.isEmpty {
+                loose = top
+            }
+        }
+
+        // 3. Ничего точного — лучшее из найденного (название совпадает, иначе первый результат)
+        if best == nil {
+            best = Self.bestMatch(loose, for: song)
+        }
+        guard let found = best else { return (nil, reachable) }
+
+        // Название, исполнитель и обложка — из Apple Music, звук — из YouTube
+        let track = YouTubeTrack(
+            id: found.id,
+            title: song.title,
+            uploader: song.artist,
+            duration: found.duration > 0 ? found.duration : song.durationSeconds,
+            thumbnailUrl: song.artworkURL(size: 1000)?.absoluteString ?? found.thumbnailUrl
+        )
+        YouTubeService.shared.rememberTrack(track)
+        await MainActor.run {
+            self.resolved[song.id] = track
+            self.scheduleSave()
+        }
+        return (track, true)
+    }
+
+    static func primaryArtist(_ artist: String) -> String {
+        let first = artist.components(separatedBy: CharacterSet(charactersIn: ",&")).first ?? artist
+        let trimmed = first.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? artist : trimmed
+    }
+
+    /// Совпадают и название, и исполнитель
+    private static func strictMatch(_ candidates: [YouTubeTrack], for song: AppleSong) -> YouTubeTrack? {
+        let wantedTitle = AppleMusicCatalog.normalized(cleanTitle(song.title))
+        let wantedArtist = AppleMusicCatalog.normalized(primaryArtist(song.artist))
+        guard !wantedTitle.isEmpty else { return nil }
+        return candidates.first { track in
+            let title = AppleMusicCatalog.normalized(cleanTitle(track.display.title))
+            let artist = AppleMusicCatalog.normalized(track.display.artist + " " + track.uploader + " " + track.title)
+            let titleOK = !title.isEmpty && (title == wantedTitle || title.hasPrefix(wantedTitle) || wantedTitle.hasPrefix(title)
+                || AppleMusicCatalog.normalized(track.title).contains(wantedTitle))
+            return titleOK && (wantedArtist.isEmpty || artist.contains(wantedArtist))
+        }
+    }
+
+    /// Совпадает название (с точностью до «feat.» и ремастеров) и исполнитель; иначе — первый результат
+    private static func bestMatch(_ candidates: [YouTubeTrack], for song: AppleSong) -> YouTubeTrack? {
+        let wantedTitle = AppleMusicCatalog.normalized(cleanTitle(song.title))
+        let wantedArtist = AppleMusicCatalog.normalized(primaryArtist(song.artist))
+
+        func titleMatches(_ track: YouTubeTrack) -> Bool {
+            let title = AppleMusicCatalog.normalized(cleanTitle(track.display.title))
+            guard !title.isEmpty, !wantedTitle.isEmpty else { return false }
+            return title == wantedTitle || title.hasPrefix(wantedTitle) || wantedTitle.hasPrefix(title)
+        }
+        func artistMatches(_ track: YouTubeTrack) -> Bool {
+            let artist = AppleMusicCatalog.normalized(track.display.artist + " " + track.uploader)
+            return wantedArtist.isEmpty || artist.contains(wantedArtist)
+        }
+        func durationClose(_ track: YouTubeTrack) -> Bool {
+            song.durationSeconds == 0 || track.duration == 0 || abs(track.duration - song.durationSeconds) <= 20
+        }
+
+        return candidates.first { titleMatches($0) && artistMatches($0) && durationClose($0) }
+            ?? candidates.first { titleMatches($0) && artistMatches($0) }
+            ?? candidates.first { titleMatches($0) }
+            ?? candidates.first
+    }
+
+    /// Без «(feat. …)», «[Remastered]» и т.п.
+    static func cleanTitle(_ title: String) -> String {
+        var result = title
+        for opener in ["(", "["] {
+            if let range = result.range(of: opener), range.lowerBound > result.startIndex {
+                result = String(result[..<range.lowerBound])
+            }
+        }
+        if let range = result.range(of: " feat.", options: .caseInsensitive) ?? result.range(of: " ft.", options: .caseInsensitive) {
+            result = String(result[..<range.lowerBound])
+        }
+        return result.trimmingCharacters(in: .whitespaces)
+    }
+
+    private func scheduleSave() {
+        guard !saveScheduled else { return }
+        saveScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self = self else { return }
+            self.saveScheduled = false
+            var links = self.resolved
+            if links.count > 3000 {
+                // Оставляем пары для текущего списка
+                let keep = Set(self.playingList.map { $0.id })
+                links = links.filter { keep.contains($0.key) }
+                self.resolved = links
+            }
+            if let data = try? JSONEncoder().encode(links) {
+                try? data.write(to: Self.linksURL, options: .atomic)
+            }
+        }
+    }
+}
+
+// MARK: - Данные Apple Music для текущего трека
+
+/// Название, исполнитель и альбом из Apple Music для трека с YouTube, который сейчас играет.
+/// Плеер, мини-плеер и экран блокировки показывают их вместо подписей YouTube.
+final class NowPlayingAppleInfo: ObservableObject {
+    static let shared = NowPlayingAppleInfo()
+
+    @Published private(set) var trackID: String? = nil
+    @Published private(set) var info: AppleMusicSongInfo? = nil
+
+    private let lock = NSLock()
+    private var cache: [String: AppleMusicSongInfo] = [:]
+
+    private init() {}
+
+    /// Уже найденные данные для трека (можно вызывать с любого потока)
+    func cached(for trackID: String) -> AppleMusicSongInfo? {
+        lock.withLock { cache[trackID] }
+    }
+
+    /// Подписи для экрана: из Apple Music, если нашлись, иначе очищенные подписи трека
+    func display(for track: PlayerTrack) -> TrackText.Display {
+        if let info = cached(for: track.id) {
+            return TrackText.Display(title: info.title, artist: info.artist)
+        }
+        return track.display
+    }
+
+    /// Вызывается при смене трека
+    func trackChanged(_ track: PlayerTrack) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.trackChanged(track) }
+            return
+        }
+        guard track.id != trackID else { return }
+        trackID = track.id
+        info = cached(for: track.id)
+        guard info == nil, AppleMusicCatalog.isActive,
+              track.sourceName.contains("YouTube") else { return }
+
+        let display = track.display
+        let id = track.id
+        Task {
+            guard let found = await AppleMusicCatalog.shared.song(title: display.title, artist: display.artist) else { return }
+            self.lock.withLock { self.cache[id] = found }
+            DispatchQueue.main.async {
+                guard self.trackID == id else { return }
+                self.info = found
+                // Экран блокировки
+                let center = MPNowPlayingInfoCenter.default()
+                center.nowPlayingInfo?[MPMediaItemPropertyTitle] = found.title
+                center.nowPlayingInfo?[MPMediaItemPropertyArtist] = found.artist
+                if let album = found.album, !album.isEmpty {
+                    center.nowPlayingInfo?[MPMediaItemPropertyAlbumTitle] = album
+                }
+            }
+        }
+    }
+}

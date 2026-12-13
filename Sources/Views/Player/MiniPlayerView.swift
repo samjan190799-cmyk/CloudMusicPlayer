@@ -3,6 +3,7 @@ import SwiftUI
 /// Плавающий мини-плеер из стекла над таб-баром.
 /// Тап или свайп вверх — открыть плеер, свайп влево/вправо — следующий/предыдущий трек.
 struct MiniPlayerView: View {
+    @ObservedObject private var appleInfo = NowPlayingAppleInfo.shared
     static let height: CGFloat = 66
 
     @ObservedObject private var player = AudioPlayerManager.shared
@@ -29,7 +30,7 @@ struct MiniPlayerView: View {
     }
 
     private func content(for track: PlayerTrack) -> some View {
-        let display = track.display
+        let display = appleInfo.display(for: track)
 
         return HStack(spacing: 12) {
             NowPlayingArtworkView(track: track, cornerRadius: 14)

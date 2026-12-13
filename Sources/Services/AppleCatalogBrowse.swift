@@ -1,0 +1,258 @@
+import Foundation
+import MusicKit
+
+// MARK: - Элементы каталога Apple Music
+
+struct AppleAlbumItem: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let artist: String
+    let artworkTemplate: String?
+    let year: Int?
+    let isSingle: Bool
+
+    func artworkURL(size: Int) -> URL? {
+        AppleSong(id: id, title: title, artist: artist, album: nil, durationSeconds: 0, artworkTemplate: artworkTemplate)
+            .artworkURL(size: size)
+    }
+
+    var artworkKey: ArtworkKey {
+        ArtworkKey(id: "am-album:" + id, title: title, localCoverURL: nil, youTubeID: nil, remoteURL: artworkURL(size: 600))
+    }
+
+    /// «Альбом · 2018» / «Сингл · 2024»
+    var subtitle: String {
+        var parts = [isSingle ? "Сингл" : "Альбом"]
+        if let year = year { parts.append(String(year)) }
+        return parts.joined(separator: " · ")
+    }
+
+    init(id: String, title: String, artist: String, artworkTemplate: String?, year: Int?, isSingle: Bool) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.artworkTemplate = artworkTemplate
+        self.year = year
+        self.isSingle = isSingle
+    }
+
+    init(_ album: Album) {
+        self.init(
+            id: album.id.rawValue,
+            title: album.title,
+            artist: album.artistName,
+            artworkTemplate: AppleSong.template(album.artwork),
+            year: album.releaseDate.map { Calendar.current.component(.year, from: $0) },
+            isSingle: album.isSingle ?? false
+        )
+    }
+}
+
+struct AppleArtistItem: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let artworkTemplate: String?
+
+    func artworkURL(size: Int) -> URL? {
+        AppleSong(id: id, title: name, artist: name, album: nil, durationSeconds: 0, artworkTemplate: artworkTemplate)
+            .artworkURL(size: size)
+    }
+
+    var artworkKey: ArtworkKey {
+        ArtworkKey(id: "am-artist:" + id, title: name, localCoverURL: nil, youTubeID: nil, remoteURL: artworkURL(size: 500))
+    }
+
+    init(id: String, name: String, artworkTemplate: String?) {
+        self.id = id
+        self.name = name
+        self.artworkTemplate = artworkTemplate
+    }
+
+    init(_ artist: Artist) {
+        self.init(id: artist.id.rawValue, name: artist.name, artworkTemplate: AppleSong.template(artist.artwork))
+    }
+}
+
+struct ApplePlaylistItem: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let curator: String
+    let artworkTemplate: String?
+
+    func artworkURL(size: Int) -> URL? {
+        AppleSong(id: id, title: name, artist: curator, album: nil, durationSeconds: 0, artworkTemplate: artworkTemplate)
+            .artworkURL(size: size)
+    }
+
+    var artworkKey: ArtworkKey {
+        ArtworkKey(id: "am-playlist:" + id, title: name, localCoverURL: nil, youTubeID: nil, remoteURL: artworkURL(size: 600))
+    }
+
+    init(id: String, name: String, curator: String, artworkTemplate: String?) {
+        self.id = id
+        self.name = name
+        self.curator = curator
+        self.artworkTemplate = artworkTemplate
+    }
+
+    init(_ playlist: MusicKit.Playlist) {
+        self.init(
+            id: playlist.id.rawValue,
+            name: playlist.name,
+            curator: playlist.curatorName ?? "Apple Music",
+            artworkTemplate: AppleSong.template(playlist.artwork)
+        )
+    }
+}
+
+// MARK: - Страницы
+
+struct AppleAlbumDetail {
+    let item: AppleAlbumItem
+    let songs: [AppleSong]
+    let artistID: String?
+    let genre: String?
+    let releaseDate: Date?
+    let recordLabel: String?
+    let copyright: String?
+    let notes: String?
+}
+
+struct AppleArtistDetail {
+    let item: AppleArtistItem
+    let topSongs: [AppleSong]
+    let albums: [AppleAlbumItem]
+    let singles: [AppleAlbumItem]
+}
+
+struct ApplePlaylistDetail {
+    let item: ApplePlaylistItem
+    let songs: [AppleSong]
+    let notes: String?
+}
+
+struct AppleSearchResults {
+    var songs: [AppleSong] = []
+    var albums: [AppleAlbumItem] = []
+    var artists: [AppleArtistItem] = []
+    var playlists: [ApplePlaylistItem] = []
+
+    var isEmpty: Bool {
+        songs.isEmpty && albums.isEmpty && artists.isEmpty && playlists.isEmpty
+    }
+}
+
+// MARK: - Запросы
+
+/// Каталог Apple Music: поиск и страницы. Звук песен — из YouTube (`AppleSongPlayback`).
+enum AppleCatalog {
+    static var isAvailable: Bool {
+        MusicAuthorization.currentStatus == .authorized
+    }
+
+    static func search(_ term: String, limit: Int = 25) async throws -> AppleSearchResults {
+        var request = MusicCatalogSearchRequest(
+            term: term,
+            types: [Song.self, Album.self, Artist.self, MusicKit.Playlist.self]
+        )
+        request.limit = limit
+        let response = try await request.response()
+        return AppleSearchResults(
+            songs: response.songs.map(AppleSong.init),
+            albums: response.albums.map(AppleAlbumItem.init),
+            artists: response.artists.map(AppleArtistItem.init),
+            playlists: response.playlists.map(ApplePlaylistItem.init)
+        )
+    }
+
+    static func album(id: String) async throws -> AppleAlbumDetail? {
+        let request = MusicCatalogResourceRequest<Album>(matching: \.id, equalTo: MusicItemID(id))
+        guard let base = try await request.response().items.first else { return nil }
+        let album = try await base.with([.tracks, .artists])
+        var songs: [AppleSong] = []
+        if let tracks = album.tracks {
+            songs = try await allSongs(from: tracks, limit: 300)
+        }
+        let notes = album.editorialNotes?.standard ?? album.editorialNotes?.short
+        return AppleAlbumDetail(
+            item: AppleAlbumItem(album),
+            songs: songs,
+            artistID: album.artists?.first?.id.rawValue,
+            genre: album.genreNames.first { $0 != "Music" && $0 != "Музыка" } ?? album.genreNames.first,
+            releaseDate: album.releaseDate,
+            recordLabel: album.recordLabelName,
+            copyright: album.copyright,
+            notes: notes.map(cleanNotes)
+        )
+    }
+
+    static func artist(id: String) async throws -> AppleArtistDetail? {
+        let request = MusicCatalogResourceRequest<Artist>(matching: \.id, equalTo: MusicItemID(id))
+        guard let base = try await request.response().items.first else { return nil }
+        let artist = try await base.with([.topSongs, .albums])
+
+        var albums: [Album] = []
+        if var batch = artist.albums {
+            albums.append(contentsOf: batch)
+            // Вся дискография: подгружаем следующие страницы
+            var pages = 0
+            while batch.hasNextBatch, pages < 6, let next = try await batch.nextBatch() {
+                albums.append(contentsOf: next)
+                batch = next
+                pages += 1
+            }
+        }
+        let items = albums
+            .map(AppleAlbumItem.init)
+            .sorted { ($0.year ?? 0) > ($1.year ?? 0) }
+        return AppleArtistDetail(
+            item: AppleArtistItem(artist),
+            topSongs: artist.topSongs.map { $0.map(AppleSong.init) } ?? [],
+            albums: items.filter { !$0.isSingle },
+            singles: items.filter { $0.isSingle }
+        )
+    }
+
+    static func playlist(id: String) async throws -> ApplePlaylistDetail? {
+        let request = MusicCatalogResourceRequest<MusicKit.Playlist>(matching: \.id, equalTo: MusicItemID(id))
+        guard let base = try await request.response().items.first else { return nil }
+        let playlist = try await base.with([.tracks])
+        var songs: [AppleSong] = []
+        if let tracks = playlist.tracks {
+            songs = try await allSongs(from: tracks, limit: 300)
+        }
+        return ApplePlaylistDetail(
+            item: ApplePlaylistItem(playlist),
+            songs: songs,
+            notes: playlist.standardDescription.map(cleanNotes)
+        )
+    }
+
+    /// Песни из треков (клипы пропускаем) со всеми страницами до `limit`
+    private static func allSongs(from tracks: MusicItemCollection<Track>, limit: Int) async throws -> [AppleSong] {
+        var songs: [AppleSong] = []
+        var batch = tracks
+        func append(_ collection: MusicItemCollection<Track>) {
+            for track in collection {
+                if case .song(let song) = track {
+                    songs.append(AppleSong(song))
+                }
+            }
+        }
+        append(batch)
+        while songs.count < limit, batch.hasNextBatch, let next = try await batch.nextBatch() {
+            append(next)
+            batch = next
+        }
+        return songs
+    }
+
+    /// Описание Apple Music иногда приходит с HTML-разметкой
+    static func cleanNotes(_ text: String) -> String {
+        var result = text.replacingOccurrences(of: "<br />", with: "\n").replacingOccurrences(of: "<br>", with: "\n")
+        while let open = result.range(of: "<"), let close = result.range(of: ">", range: open.upperBound..<result.endIndex) {
+            result.removeSubrange(open.lowerBound..<close.upperBound)
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
