@@ -634,6 +634,20 @@ for (artist, title) in [("Miyagi", "Бездна (feat. Эндшпиль)"), ("M
     check(!(short?.tracks.isEmpty ?? true) || !(full?.tracks.isEmpty ?? true), "Пара на YouTube для «\(artist) — \(title)»", "кратко: \(shortTop); полностью: \(fullTop)")
 }
 
+section("Чарт Apple Music → YouTube: малоизвестный исполнитель")
+// «Не виновен» — Icegergert & A-THIS 52 (№1 в чарте Армении): где эта песня есть на YouTube
+do {
+    let query = "Icegergert Не виновен"
+    let songs = await service.searchMusicSongs(query: query)
+    let videos = await YouTubeMusicAPI.search(query: query, scope: .videos)
+    let web = await YouTubeChannelAPI.searchVideos(query: query)
+    print("   песни YouTube Music: " + (songs.map { $0.tracks.prefix(3).map { "\($0.title) — \($0.uploader)" }.joined(separator: " | ") } ?? "ошибка"))
+    print("   видео YouTube Music: " + (videos.map { $0.items.prefix(3).map { "\($0.title) — \($0.artist)" }.joined(separator: " | ") } ?? "ошибка"))
+    print("   обычный YouTube: " + (web.map { $0.prefix(3).map { "\($0.title) — \($0.uploader) (\($0.duration) с)" }.joined(separator: " | ") } ?? "ошибка"))
+    check(web != nil, "Обычный поиск YouTube (видео) отвечает", "nil")
+    check(!(web?.isEmpty ?? true), "Обычный поиск YouTube находит видео", "пусто — возможно, изменилась разметка")
+}
+
 section("Тексты песен: LRCLIB")
 // Тот же запрос, что делает LyricsService в приложении
 for (artist, title) in [("Eminem", "Lose Yourself"), ("Imagine Dragons", "Believer")] {

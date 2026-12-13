@@ -12,6 +12,7 @@ enum YouTubeChannelAPI {
     /// Вкладка «Релизы» (альбомы и синглы) — есть у каналов исполнителей и автоматических каналов-«тем»
     static let releasesTabParams = "EghyZWxlYXNlc_IGBQoDsgEA"
     private static let channelsFilterParams = "EgIQAg=="
+    private static let videosFilterParams = "EgIQAQ=="
 
     struct Info {
         var id: String
@@ -65,6 +66,14 @@ enum YouTubeChannelAPI {
             return false
         }
         return YouTubeMusicAPI.SearchResult(items: items, nextToken: tokens.first)
+    }
+
+    // MARK: Поиск видео
+
+    /// Обычный поиск YouTube (только видео) — запасной путь для песен, которых нет в YouTube Music
+    static func searchVideos(query: String) async -> [YouTubeTrack]? {
+        guard let root = await post(path: "search", payload: ["query": query, "params": videosFilterParams]) else { return nil }
+        return collect(root: root, fallbackUploader: "").videos
     }
 
     // MARK: Страница канала

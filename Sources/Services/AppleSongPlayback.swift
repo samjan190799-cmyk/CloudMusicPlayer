@@ -102,7 +102,7 @@ final class AppleSongPlayback: ObservableObject {
                 if outcome?.track != nil {
                     self.startPlayback(from: song)
                 } else {
-                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false), icon: "exclamationmark.triangle.fill")
+                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false, title: song.title), icon: "exclamationmark.triangle.fill")
                 }
             }
         }
@@ -133,7 +133,7 @@ final class AppleSongPlayback: ObservableObject {
                     DownloadManager.shared.downloadYouTubeTrack(track)
                     AppRouter.shared.showToast("Загрузка началась", icon: "arrow.down.circle.fill")
                 } else {
-                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false), icon: "exclamationmark.triangle.fill")
+                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false, title: song.title), icon: "exclamationmark.triangle.fill")
                 }
             }
         }
@@ -155,7 +155,7 @@ final class AppleSongPlayback: ObservableObject {
                 if let track = outcome?.track {
                     action(self.playerTrack(for: track))
                 } else {
-                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false), icon: "exclamationmark.triangle.fill")
+                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false, title: song.title), icon: "exclamationmark.triangle.fill")
                 }
             }
         }
@@ -180,8 +180,8 @@ final class AppleSongPlayback: ObservableObject {
         resolved[song.id]?.id
     }
 
-    private static func failureMessage(reachable: Bool) -> String {
-        reachable ? "Не нашли эту песню на YouTube" : "YouTube не ответил — проверьте интернет и нажмите ещё раз"
+    private static func failureMessage(reachable: Bool, title: String) -> String {
+        reachable ? "«\(title)» нет на YouTube" : "YouTube не ответил — проверьте интернет и нажмите ещё раз"
     }
 
     /// Очередь — весь список по порядку (только песни, для которых уже есть пара на YouTube)
@@ -306,7 +306,15 @@ final class AppleSongPlayback: ObservableObject {
             }
         }
 
-        // 3. Ничего точного — лучшее из найденного (название совпадает, иначе первый результат)
+        // 3. Обычный YouTube: у малоизвестных исполнителей песня бывает только там.
+        //    Отсюда берём только с совпадающим названием — первый попавшийся ролик может оказаться чужим
+        if best == nil, let videos = await YouTubeChannelAPI.searchVideos(query: queries[0]) {
+            reachable = true
+            let top = Array(videos.prefix(8))
+            best = Self.strictMatch(top, for: song) ?? Self.bestMatch(top, for: song, requireTitle: true)
+        }
+
+        // 4. Ничего точного — лучшее из YouTube Music (название совпадает, иначе первый результат)
         if best == nil {
             best = Self.bestMatch(loose, for: song)
         }
@@ -349,7 +357,7 @@ final class AppleSongPlayback: ObservableObject {
     }
 
     /// Совпадает название (с точностью до «feat.» и ремастеров) и исполнитель; иначе — первый результат
-    private static func bestMatch(_ candidates: [YouTubeTrack], for song: AppleSong) -> YouTubeTrack? {
+    private static func bestMatch(_ candidates: [YouTubeTrack], for song: AppleSong, requireTitle: Bool = false) -> YouTubeTrack? {
         let wantedTitle = AppleMusicCatalog.normalized(cleanTitle(song.title))
         let wantedArtist = AppleMusicCatalog.normalized(primaryArtist(song.artist))
 
@@ -366,10 +374,10 @@ final class AppleSongPlayback: ObservableObject {
             song.durationSeconds == 0 || track.duration == 0 || abs(track.duration - song.durationSeconds) <= 20
         }
 
-        return candidates.first { titleMatches($0) && artistMatches($0) && durationClose($0) }
+        let titled = candidates.first { titleMatches($0) && artistMatches($0) && durationClose($0) }
             ?? candidates.first { titleMatches($0) && artistMatches($0) }
             ?? candidates.first { titleMatches($0) }
-            ?? candidates.first
+        return requireTitle ? titled : (titled ?? candidates.first)
     }
 
     /// Без «(feat. …)», «[Remastered]» и т.п.
