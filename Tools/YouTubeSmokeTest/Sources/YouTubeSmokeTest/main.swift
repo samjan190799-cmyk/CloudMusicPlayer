@@ -102,6 +102,22 @@ func rangeProbe(_ url: URL, offset: Int64, length: Int64) async -> (status: Int,
     return (http.statusCode, RangedDownloader.parseTotalLength(http.value(forHTTPHeaderField: "Content-Range")), result.0.count)
 }
 
+/// Конец последнего сэмпла звуковой дорожки — сколько звука в файле на самом деле
+func decodedSeconds(of asset: AVURLAsset) async -> Double? {
+    guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
+          let reader = try? AVAssetReader(asset: asset) else { return nil }
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    guard reader.canAdd(output) else { return nil }
+    reader.add(output)
+    guard reader.startReading() else { return nil }
+    var last = CMTime.zero
+    while let buffer = output.copyNextSampleBuffer() {
+        let end = CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(buffer), CMSampleBufferGetDuration(buffer))
+        if CMTimeCompare(end, last) > 0 { last = end }
+    }
+    return CMTimeGetSeconds(last)
+}
+
 /// Как приложение поступает со ссылками резервного клиента: скачивает файл кусками (Range)
 /// и открывает локально — целиком googlevideo такие ссылки не отдаёт (403)
 func downloadAndOpenLocally(_ url: URL, name: String) async -> (ok: Bool, detail: String) {
@@ -121,7 +137,10 @@ func downloadAndOpenLocally(_ url: URL, name: String) async -> (ok: Bool, detail
         let asset = AVURLAsset(url: local)
         let (isPlayable, duration) = try await asset.load(.isPlayable, .duration)
         let seconds = CMTimeGetSeconds(duration)
-        return (isPlayable && seconds > 0, ".\(ext), \(size / 1024) КБ за \(elapsed) с, длительность \(Int(seconds)) с, playable=\(isPlayable)")
+        // Настоящая длина звука — по последнему сэмплу; `dur` — длительность из ссылки googlevideo
+        let samples = await decodedSeconds(of: asset).map { String(Int($0)) } ?? "?"
+        let dur = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "dur" }?.value ?? "нет"
+        return (isPlayable && seconds > 0, ".\(ext), \(size / 1024) КБ за \(elapsed) с, длительность \(Int(seconds)) с, сэмплы до \(samples) с, dur=\(dur), playable=\(isPlayable)")
     } catch {
         return (false, error.localizedDescription)
     }
