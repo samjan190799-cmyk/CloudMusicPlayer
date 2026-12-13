@@ -27,7 +27,7 @@ struct AssistantView: View {
             NavigationStack {
                 messagesList
                     .background(AppBackground())
-                    .hiddenNavigationBar()
+                    .hiddenNavigationBar(floatingPanels: false)
             }
 
             inputBar

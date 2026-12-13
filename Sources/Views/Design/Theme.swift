@@ -294,9 +294,11 @@ extension View {
         modifier(ArtworkAccentModifier(palette: palette))
     }
 
-    /// Скрывает системную навигационную панель на корневых экранах вкладок
-    func hiddenNavigationBar() -> some View {
+    /// Скрывает системную навигационную панель на корневых экранах вкладок.
+    /// `floatingPanels` — отступ снизу под таб-бар и мини-плеер (см. `FloatingPanelsInset`)
+    func hiddenNavigationBar(floatingPanels: Bool = true) -> some View {
         toolbar(.hidden, for: .navigationBar)
+            .modifier(FloatingPanelsInset(enabled: floatingPanels))
     }
 
     /// Навигационная панель вложенных экранов: прозрачная, при прокрутке — матовая
@@ -304,6 +306,27 @@ extension View {
         navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .modifier(FloatingPanelsInset(enabled: true))
+    }
+}
+
+/// Отступ снизу под плавающие таб-бар и мини-плеер — внутри NavigationStack.
+/// Вставку снаружи (в ContentView) NavigationStack на новых iOS внутрь не передаёт:
+/// последние строки уходили под плеер и не докручивались.
+struct FloatingPanelsInset: ViewModifier {
+    let enabled: Bool
+    @ObservedObject private var status = PlaybackStatus.shared
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.safeAreaInset(edge: .bottom, spacing: 0) {
+                Color.clear
+                    .frame(height: ContentView.floatingPanelsHeight(hasTrack: status.hasTrack))
+                    .allowsHitTesting(false)
+            }
+        } else {
+            content
+        }
     }
 }
 
