@@ -609,7 +609,11 @@ struct MusicCollectionView: View {
 
     @StateObject private var model: MusicPageModel
     @ObservedObject private var saved = SavedAlbumsManager.shared
+    @Environment(\.accent) private var accent
     @State private var palette: ArtworkPalette? = nil
+    /// Официальный альбом с тем же названием — для плейлистов каналов, которые выглядят как альбом
+    @State private var officialAlbum: MusicItem? = nil
+    @State private var albumLookupID = ""
 
     init(seed: MusicItem) {
         self.seed = seed
@@ -666,6 +670,10 @@ struct MusicCollectionView: View {
                     actions
                 }
 
+                if let album = officialAlbum {
+                    officialAlbumBanner(album)
+                }
+
                 content
             }
             .padding(.bottom, 24)
@@ -677,6 +685,91 @@ struct MusicCollectionView: View {
         .task {
             await model.load()
         }
+        .task(id: model.page?.browseId ?? "") {
+            await findOfficialAlbum()
+        }
+    }
+
+    // MARK: Официальный альбом
+
+    /// Карточка-подсказка: это плейлист канала, а полный альбом — вот он
+    private func officialAlbumBanner(_ album: MusicItem) -> some View {
+        NavigationLink {
+            MusicCollectionView(seed: album)
+        } label: {
+            HStack(spacing: 12) {
+                ArtworkView(artwork: album.artworkKey, cornerRadius: 12, maxPixel: 170)
+                    .frame(width: 54, height: 54)
+                    .shadow(color: Palette.shadow, radius: 6, x: 0, y: 3)
+                VStack(alignment: .leading, spacing: 3) {
+                    Eyebrow(text: "Официальный альбом", color: accent)
+                    Text(album.title)
+                        .font(.appRowTitle)
+                        .foregroundColor(Palette.textPrimary)
+                        .lineLimit(1)
+                    Text("Это плейлист канала — в альбоме все песни")
+                        .font(.appCaption)
+                        .foregroundColor(Palette.textSecondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(Palette.textTertiary)
+            }
+            .padding(12)
+            .glass(cornerRadius: 20)
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.98))
+        .padding(.horizontal, Metrics.screenPadding)
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    /// Для плейлиста ищет официальный альбом того же исполнителя с тем же названием
+    private func findOfficialAlbum() async {
+        guard let page = model.page, page.kind == .playlist, albumLookupID != page.browseId else { return }
+        let wanted = Self.normalized(page.title)
+        guard wanted.count >= 3 else { return }
+        albumLookupID = page.browseId
+
+        let artist = Self.mainArtist(of: page.tracks) ?? page.artist
+        let query = artist.isEmpty ? page.title : "\(page.title) \(artist)"
+        guard let result = await YouTubeMusicAPI.search(query: query, scope: .albums) else { return }
+
+        let wantedArtist = Self.normalized(artist)
+        let match = result.items.first { item in
+            let candidate = Self.normalized(item.title)
+            guard candidate.count >= 3,
+                  candidate == wanted || candidate.hasPrefix(wanted) || wanted.hasPrefix(candidate) else { return false }
+            guard !wantedArtist.isEmpty else { return true }
+            let itemArtist = Self.normalized(item.artist)
+            let itemLine = Self.normalized(item.artist + " " + item.subtitle)
+            return itemLine.contains(wantedArtist) || (!itemArtist.isEmpty && wantedArtist.contains(itemArtist))
+        }
+        withAnimation(.easeOut(duration: 0.3)) {
+            officialAlbum = match
+        }
+    }
+
+    /// Самый частый исполнитель треков (у плейлиста канала «автор» — это канал, а не исполнитель)
+    private static func mainArtist(of tracks: [YouTubeTrack]) -> String? {
+        var counts: [String: Int] = [:]
+        for track in tracks {
+            let name = track.display.artist
+            if !name.isEmpty {
+                counts[name, default: 0] += 1
+            }
+        }
+        return counts.max { $0.value < $1.value }?.key
+    }
+
+    /// Строка без регистра, пробелов и знаков — для сравнения названий
+    private static func normalized(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in text.lowercased().unicodeScalars where CharacterSet.alphanumerics.contains(scalar) {
+            scalars.append(scalar)
+        }
+        return String(scalars)
     }
 
     // MARK: Шапка

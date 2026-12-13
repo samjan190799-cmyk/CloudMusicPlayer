@@ -338,6 +338,24 @@ for artistQuery in ["Eminem", "Miyagi", "Imagine Dragons", "Макс Корж"] 
     }
 }
 
+section("Каталог YouTube Music: полный альбом вместо плейлиста канала")
+if let albums = await YouTubeMusicAPI.search(query: "Kamikaze Eminem", scope: .albums) {
+    let album = albums.items.first { $0.title.localizedCaseInsensitiveContains("kamikaze") }
+    check(album != nil, "Альбом «Kamikaze» находится в поиске альбомов",
+          albums.items.prefix(3).map { "\($0.title) — \($0.artist)" }.joined(separator: " | "))
+    if let album = album {
+        print("   альбом: \(album.title) — \(album.artist) [\(album.id)]")
+        if let page = await YouTubeMusicAPI.browse(id: album.id) {
+            check(page.tracks.count >= 13, "Альбом «Kamikaze»: все песни", "треков: \(page.tracks.count)")
+            print("   «\(page.title)» — \(page.artist): \(page.tracks.count) треков; обложка: \(page.coverURL?.absoluteString.prefix(60) ?? "нет")")
+        } else {
+            check(false, "Альбом «Kamikaze» открывается", "сетевая ошибка")
+        }
+    }
+} else {
+    check(false, "Поиск альбома «Kamikaze» отвечает", "сетевая ошибка")
+}
+
 section("Каталог YouTube Music: страницы")
 
 if let album = firstAlbum {
