@@ -311,6 +311,33 @@ for scope in [MusicSearchScope.albums, .artists, .playlists] {
     }
 }
 
+section("Каталог YouTube Music: официальные страницы исполнителей")
+var dumpedTopResult = false
+for artistQuery in ["Eminem", "Miyagi", "Imagine Dragons", "Макс Корж"] {
+    let all = await YouTubeMusicAPI.search(query: artistQuery, scope: .all)
+    let artists = await YouTubeMusicAPI.search(query: artistQuery, scope: .artists)
+    let top = all?.topResult
+    let topText = top.map { "\($0.kind.rawValue): \($0.title) [\($0.id)]" } ?? "нет"
+    let artistsText = artists.map { $0.items.prefix(3).map(\.title).joined(separator: " | ") } ?? "ошибка"
+    print("   «\(artistQuery)»: лучший результат — \(topText); исполнители — \(artistsText)")
+
+    func matches(_ item: MusicItem) -> Bool {
+        item.kind == .artist && (item.title.localizedCaseInsensitiveContains(artistQuery)
+            || artistQuery.localizedCaseInsensitiveContains(item.title))
+    }
+    let foundInTop = top.map(matches) ?? false
+    let foundInList = artists?.items.prefix(3).contains(where: matches) ?? false
+    check(foundInTop || foundInList, "«\(artistQuery)»: найдена официальная страница исполнителя",
+          "лучший результат: \(topText); исполнители: \(artistsText)")
+    if top == nil {
+        warn("«\(artistQuery)»: в общей выдаче нет карточки «Лучший результат»")
+        if !dumpedTopResult {
+            dumpedTopResult = true
+            await dumpOutline(path: "search", payload: ["query": artistQuery])
+        }
+    }
+}
+
 section("Каталог YouTube Music: страницы")
 
 if let album = firstAlbum {

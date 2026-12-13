@@ -17,6 +17,8 @@ final class MusicSearchModel: ObservableObject {
     @Published private(set) var artists = Bucket()
     @Published private(set) var channels = Bucket()
     @Published private(set) var playlists = Bucket()
+    /// «Лучший результат» — обычно официальная страница исполнителя
+    @Published private(set) var topResult: MusicItem?
 
     private var query = ""
     private var generation = 0
@@ -39,9 +41,29 @@ final class MusicSearchModel: ObservableObject {
         query = trimmed
         generation += 1
         let current = generation
+        topResult = nil
         for scope in [MusicSearchScope.artists, .channels, .albums, .playlists] {
             update(scope) { $0 = Bucket(isLoading: true) }
             Task { await load(scope, query: trimmed, token: nil, generation: current) }
+        }
+        Task { await loadTopResult(query: trimmed, generation: current) }
+    }
+
+    /// Общая выдача — ради карточки «Лучший результат»
+    private func loadTopResult(query: String, generation gen: Int) async {
+        let result = await YouTubeMusicAPI.search(query: query, scope: .all)
+        guard gen == generation, let top = result?.topResult else { return }
+        topResult = top
+        if top.kind == .artist {
+            mergeArtist(top)
+        }
+    }
+
+    /// Исполнитель из «Лучшего результата» всегда первый в списке исполнителей
+    private func mergeArtist(_ artist: MusicItem) {
+        update(.artists) { bucket in
+            bucket.items.removeAll { $0.id == artist.id }
+            bucket.items.insert(artist, at: 0)
         }
     }
 
@@ -72,6 +94,10 @@ final class MusicSearchModel: ObservableObject {
             let existing = Set(bucket.items.map(\.id))
             bucket.items.append(contentsOf: result.items.filter { !existing.contains($0.id) })
             bucket.token = result.items.isEmpty ? nil : result.nextToken
+        }
+        // Ответ списка исполнителей мог прийти позже «Лучшего результата»
+        if scope == .artists, token == nil, let top = topResult, top.kind == .artist {
+            mergeArtist(top)
         }
     }
 
@@ -371,6 +397,61 @@ struct MusicItemCard: View {
             .frame(width: width)
         }
         .frame(width: width)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Крупная карточка «Лучший результат»: фото исполнителя (или обложка), тип, название и кнопка
+struct TopResultCard: View {
+    let item: MusicItem
+
+    @Environment(\.accent) private var accent
+    @State private var palette: ArtworkPalette? = nil
+
+    var body: some View {
+        let key = item.artworkKey
+        let isRound = item.kind.isRound
+        let side: CGFloat = isRound ? 96 : 92
+
+        HStack(spacing: 16) {
+            ArtworkView(
+                artwork: key,
+                cornerRadius: isRound ? side / 2 : 18,
+                maxPixel: 300,
+                symbol: isRound ? "music.mic" : nil
+            ) { image in
+                let loaded = ArtworkColor.palette(from: image, cacheKey: key.cacheID)
+                if loaded != palette {
+                    withAnimation(.easeOut(duration: 0.35)) { palette = loaded }
+                }
+            }
+            .frame(width: side, height: side)
+            .shadow(color: Palette.shadow, radius: 10, x: 0, y: 5)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Eyebrow(text: item.kind.title, color: palette?.ink ?? Palette.textSecondary)
+                Text(item.title)
+                    .font(.system(size: 21, weight: .heavy, design: .rounded))
+                    .foregroundColor(Palette.textPrimary)
+                    .lineLimit(2)
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(Palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Image(systemName: item.kind == .song || item.kind == .video ? "play.fill" : "chevron.right")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundColor(.white)
+                .frame(width: 42, height: 42)
+                .background(Circle().fill(palette?.accent ?? accent))
+        }
+        .padding(14)
+        .glass(cornerRadius: 26, tint: palette?.soft)
         .contentShape(Rectangle())
     }
 }

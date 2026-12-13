@@ -381,6 +381,7 @@ struct ExploreView: View {
 
             switch scope {
             case .all:
+                topResultSection
                 musicCarousel(.artists)
                 musicCarousel(.channels)
                 songResults
@@ -409,6 +410,20 @@ struct ExploreView: View {
                 }
             }
             .padding(.horizontal, Metrics.screenPadding)
+        }
+    }
+
+    /// «Лучший результат» YouTube Music — обычно официальная страница исполнителя
+    @ViewBuilder
+    private var topResultSection: some View {
+        if let top = musicSearch.topResult {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionHeader(title: "Лучший результат", subtitle: "YouTube Music")
+                MusicItemLink(item: top, plain: true) {
+                    TopResultCard(item: top)
+                }
+                .padding(.horizontal, Metrics.screenPadding)
+            }
         }
     }
 

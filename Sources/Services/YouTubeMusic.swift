@@ -110,6 +110,8 @@ enum YouTubeMusicAPI {
     struct SearchResult {
         var items: [MusicItem]
         var nextToken: String?
+        /// «Лучший результат» общей выдачи — обычно официальная страница исполнителя
+        var topResult: MusicItem? = nil
     }
 
     // MARK: Поиск
@@ -125,7 +127,12 @@ enum YouTubeMusicAPI {
         result.items = result.items.filter { $0.kind == wanted }
         if result.items.isEmpty && continuation == nil && scope.params != nil {
             if let fallback = await searchRequest(query: query, params: nil, continuation: nil) {
-                result = SearchResult(items: fallback.items.filter { $0.kind == wanted }, nextToken: nil)
+                var items = fallback.items.filter { $0.kind == wanted }
+                // Исполнитель в общей выдаче часто есть только в карточке «Лучший результат»
+                if let top = fallback.topResult, top.kind == wanted, !items.contains(where: { $0.id == top.id }) {
+                    items.insert(top, at: 0)
+                }
+                result = SearchResult(items: items, nextToken: nil, topResult: fallback.topResult)
             }
         }
         return result
@@ -145,11 +152,13 @@ enum YouTubeMusicAPI {
     static func parseSearch(root: [String: Any]) -> SearchResult {
         var rows: [[String: Any]] = []
         var tokens: [String] = []
+        var cards: [[String: Any]] = []
         for key in ["contents", "continuationContents", "onResponseReceivedCommands", "onResponseReceivedActions"] {
             if let node = root[key] {
-                collectRows(node, rows: &rows, tokens: &tokens)
+                collectRows(node, rows: &rows, tokens: &tokens, cards: &cards)
             }
         }
+        let topResult = cards.lazy.compactMap { parseTopCard($0) }.first
 
         var seen = Set<String>()
         var items: [MusicItem] = []
@@ -160,7 +169,67 @@ enum YouTubeMusicAPI {
                 items.append(item)
             }
         }
-        return SearchResult(items: items, nextToken: tokens.first)
+        return SearchResult(items: items, nextToken: tokens.first, topResult: topResult)
+    }
+
+    /// Карточка «Лучший результат» (`musicCardShelfRenderer`): исполнитель, альбом, песня или видео
+    private static func parseTopCard(_ card: [String: Any]) -> MusicItem? {
+        guard let titleNode = card["title"] as? [String: Any],
+              let firstRun = (titleNode["runs"] as? [[String: Any]])?.first else { return nil }
+        let title = (firstRun["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+
+        let subtitleRuns = runs(of: card["subtitle"])
+        var parts = splitParts(subtitleRuns.map(\.text).joined())
+        let linkedArtists = subtitleRuns
+            .filter { ($0.browseId ?? "").hasPrefix("UC") }
+            .map(\.text)
+        let thumbnail = thumbnailURL(in: card["thumbnail"], size: 544)
+        let endpoint = (firstRun["navigationEndpoint"] as? [String: Any]) ?? (card["onTap"] as? [String: Any])
+
+        if let endpoint = endpoint,
+           let browse = endpoint["browseEndpoint"] as? [String: Any],
+           let browseId = browse["browseId"] as? String,
+           let kind = kindForBrowse(id: browseId, pageType: pageType(of: endpoint)) {
+            if let first = parts.first, dropLabels.contains(first.lowercased()) {
+                parts.removeFirst()
+            }
+            let artist = kind == .artist ? title : (linkedArtists.first ?? parts.dropFirst().first ?? "")
+            return MusicItem(
+                kind: kind,
+                id: browseId,
+                title: title,
+                subtitle: parts.joined(separator: " • "),
+                artist: artist,
+                thumbnailURL: thumbnail,
+                duration: 0
+            )
+        }
+
+        if let watch = endpoint?["watchEndpoint"] as? [String: Any],
+           let videoId = watch["videoId"] as? String, !videoId.isEmpty {
+            var duration = 0
+            if let last = parts.last, looksLikeDuration(last) {
+                duration = parseDuration(last)
+                parts.removeLast()
+            }
+            var kind: MusicItemKind = .song
+            if let first = parts.first {
+                let lowered = first.lowercased()
+                if videoLabels.contains(lowered) { kind = .video }
+                if dropLabels.contains(lowered) { parts.removeFirst() }
+            }
+            return MusicItem(
+                kind: kind,
+                id: videoId,
+                title: title,
+                subtitle: parts.joined(separator: " • "),
+                artist: linkedArtists.first ?? parts.first ?? "YouTube Music",
+                thumbnailURL: thumbnail ?? URL(string: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"),
+                duration: duration
+            )
+        }
+        return nil
     }
 
     // MARK: Страницы
@@ -439,11 +508,20 @@ enum YouTubeMusicAPI {
 
     // MARK: Разбор — выдача поиска
 
-    private static func collectRows(_ node: Any, rows: inout [[String: Any]], tokens: inout [String]) {
+    private static func collectRows(
+        _ node: Any,
+        rows: inout [[String: Any]],
+        tokens: inout [String],
+        cards: inout [[String: Any]]
+    ) {
         if let dict = node as? [String: Any] {
             if let row = dict["musicResponsiveListItemRenderer"] as? [String: Any] {
                 rows.append(row)
                 return
+            }
+            // Карточку запоминаем, но внутрь тоже заходим: в ней бывают строки песен
+            if let card = dict["musicCardShelfRenderer"] as? [String: Any] {
+                cards.append(card)
             }
             if let next = dict["nextContinuationData"] as? [String: Any],
                let token = next["continuation"] as? String {
@@ -455,12 +533,12 @@ enum YouTubeMusicAPI {
             }
             for key in dict.keys.sorted() {
                 if let value = dict[key], value is [String: Any] || value is [Any] {
-                    collectRows(value, rows: &rows, tokens: &tokens)
+                    collectRows(value, rows: &rows, tokens: &tokens, cards: &cards)
                 }
             }
         } else if let array = node as? [Any] {
             for value in array {
-                collectRows(value, rows: &rows, tokens: &tokens)
+                collectRows(value, rows: &rows, tokens: &tokens, cards: &cards)
             }
         }
     }
@@ -793,6 +871,20 @@ enum YouTubeMusicAPI {
             }
         }
         return nil
+    }
+}
+
+extension MusicItemKind {
+    /// Подпись типа: «Исполнитель», «Альбом»…
+    var title: String {
+        switch self {
+        case .song: return "Песня"
+        case .video: return "Видео"
+        case .album: return "Альбом"
+        case .artist: return "Исполнитель"
+        case .playlist: return "Плейлист"
+        case .channel: return "Канал"
+        }
     }
 }
 
