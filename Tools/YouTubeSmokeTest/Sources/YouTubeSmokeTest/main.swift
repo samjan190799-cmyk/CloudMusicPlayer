@@ -620,6 +620,20 @@ if let artistSearch = await YouTubeMusicAPI.search(query: "Eminem", scope: .all)
     check(false, "Исполнитель «Eminem» находится для проверки канала", "сетевая ошибка или нет карточки исполнителя")
 }
 
+section("Чарт Apple Music → YouTube: свежие песни с «feat.»")
+// Так приложение ищет пару для песни из чарта: «исполнитель + название без feat.», затем полностью
+for (artist, title) in [("Miyagi", "Бездна (feat. Эндшпиль)"), ("Miyagi", "Костры (feat. Castle)"),
+                        ("Miyagi", "Память"), ("Miyagi", "LaRusso"), ("SCIRENA & MACAN", "Падаю")] {
+    let clean = title.components(separatedBy: " (").first ?? title
+    let primary = artist.components(separatedBy: CharacterSet(charactersIn: ",&")).first?.trimmingCharacters(in: .whitespaces) ?? artist
+    let short = await service.searchMusicSongs(query: "\(primary) \(clean)")
+    let full = await service.searchMusicSongs(query: "\(artist) \(title)")
+    let shortTop = short?.tracks.first.map { "\($0.title) — \($0.uploader)" } ?? (short == nil ? "ошибка" : "пусто")
+    let fullTop = full?.tracks.first.map { "\($0.title) — \($0.uploader)" } ?? (full == nil ? "ошибка" : "пусто")
+    print("   «\(primary) \(clean)»: \(shortTop); полностью: \(fullTop)")
+    check(!(short?.tracks.isEmpty ?? true) || !(full?.tracks.isEmpty ?? true), "Пара на YouTube для «\(artist) — \(title)»", "кратко: \(shortTop); полностью: \(fullTop)")
+}
+
 section("Чарты")
 let chartsLoaded = await waitUntil(timeout: 30) { !service.trendingTracks.isEmpty }
 check(chartsLoaded, "Чарты «\(service.selectedRegion.title)» загружены", "пусто")

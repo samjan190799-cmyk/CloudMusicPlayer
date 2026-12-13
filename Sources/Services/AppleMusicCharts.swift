@@ -218,14 +218,14 @@ final class AppleMusicChartsModel: ObservableObject {
         guard !resolving.contains(song.id) else { return }
         resolving.insert(song.id)
         Task { [weak self] in
-            let track = await self?.resolve(song)
+            let outcome = await self?.resolveDetailed(song)
             await MainActor.run {
                 guard let self = self else { return }
                 self.resolving.remove(song.id)
-                if track != nil {
+                if outcome?.track != nil {
                     self.startPlayback(from: song)
                 } else {
-                    AppRouter.shared.showToast("Не нашли эту песню на YouTube", icon: "exclamationmark.triangle.fill")
+                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false), icon: "exclamationmark.triangle.fill")
                 }
             }
         }
@@ -240,17 +240,21 @@ final class AppleMusicChartsModel: ObservableObject {
         guard !resolving.contains(song.id) else { return }
         resolving.insert(song.id)
         Task { [weak self] in
-            let track = await self?.resolve(song)
+            let outcome = await self?.resolveDetailed(song)
             await MainActor.run {
                 self?.resolving.remove(song.id)
-                if let track = track {
+                if let track = outcome?.track {
                     DownloadManager.shared.downloadYouTubeTrack(track)
                     AppRouter.shared.showToast("Загрузка началась", icon: "arrow.down.circle.fill")
                 } else {
-                    AppRouter.shared.showToast("Не нашли эту песню на YouTube", icon: "exclamationmark.triangle.fill")
+                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false), icon: "exclamationmark.triangle.fill")
                 }
             }
         }
+    }
+
+    private static func failureMessage(reachable: Bool) -> String {
+        reachable ? "Не нашли эту песню на YouTube" : "YouTube не ответил — проверьте интернет и нажмите ещё раз"
     }
 
     func playerTrack(for track: YouTubeTrack) -> PlayerTrack {
@@ -325,27 +329,95 @@ final class AppleMusicChartsModel: ObservableObject {
 
     @discardableResult
     func resolve(_ song: AppleChartSong) async -> YouTubeTrack? {
-        let known: YouTubeTrack? = await MainActor.run { self.resolved[song.id] }
-        if let known = known { return known }
+        await resolveDetailed(song).track
+    }
 
-        let query = "\(song.artist) \(song.title)"
-        guard let result = await YouTubeService.shared.searchMusicSongs(query: query),
-              let best = Self.bestMatch(Array(result.tracks.prefix(6)), for: song) else { return nil }
+    /// Ищет пару на YouTube. `reachable == false` — YouTube не ответил ни на один запрос (сеть), а не «не нашли»
+    private func resolveDetailed(_ song: AppleChartSong) async -> (track: YouTubeTrack?, reachable: Bool) {
+        let known: YouTubeTrack? = await MainActor.run { self.resolved[song.id] }
+        if let known = known { return (known, true) }
+
+        let primaryArtist = Self.primaryArtist(song.artist)
+        let clean = Self.cleanTitle(song.title)
+        var queries: [String] = []
+        for query in ["\(primaryArtist) \(clean)", "\(song.artist) \(song.title)", "\(clean) \(song.artist)"]
+        where !queries.contains(query) {
+            queries.append(query)
+        }
+
+        var reachable = false
+        var loose: [YouTubeTrack] = []
+        var best: YouTubeTrack? = nil
+
+        // 1. Песни YouTube Music: сначала «исполнитель + название без feat.», потом полные варианты
+        for query in queries {
+            var result = await YouTubeService.shared.searchMusicSongs(query: query)
+            if result == nil {
+                // Сбой сети или лимит — одна повторная попытка
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                result = await YouTubeService.shared.searchMusicSongs(query: query)
+            }
+            guard let tracks = result?.tracks else { continue }
+            reachable = true
+            let top = Array(tracks.prefix(6))
+            if let strict = Self.strictMatch(top, for: song) {
+                best = strict
+                break
+            }
+            if loose.isEmpty { loose = top }
+        }
+
+        // 2. Видео YouTube Music (клипы, если песни в каталоге нет)
+        if best == nil, let videos = await YouTubeMusicAPI.search(query: queries[0], scope: .videos) {
+            reachable = true
+            let top = videos.items.prefix(6).map { $0.youTubeTrack }
+            if let strict = Self.strictMatch(top, for: song) {
+                best = strict
+            } else if loose.isEmpty {
+                loose = top
+            }
+        }
+
+        // 3. Ничего точного — лучшее из найденного (название совпадает, иначе первый результат)
+        if best == nil {
+            best = Self.bestMatch(loose, for: song)
+        }
+        guard let found = best else { return (nil, reachable) }
 
         // Название, исполнитель и обложка — из Apple Music, звук — из YouTube
         let track = YouTubeTrack(
-            id: best.id,
+            id: found.id,
             title: song.title,
             uploader: song.artist,
-            duration: best.duration > 0 ? best.duration : song.durationSeconds,
-            thumbnailUrl: song.artworkURL(size: 1000)?.absoluteString ?? best.thumbnailUrl
+            duration: found.duration > 0 ? found.duration : song.durationSeconds,
+            thumbnailUrl: song.artworkURL(size: 1000)?.absoluteString ?? found.thumbnailUrl
         )
         YouTubeService.shared.rememberTrack(track)
         await MainActor.run {
             self.resolved[song.id] = track
             self.scheduleSave()
         }
-        return track
+        return (track, true)
+    }
+
+    private static func primaryArtist(_ artist: String) -> String {
+        let first = artist.components(separatedBy: CharacterSet(charactersIn: ",&")).first ?? artist
+        let trimmed = first.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? artist : trimmed
+    }
+
+    /// Совпадают и название, и исполнитель
+    private static func strictMatch(_ candidates: [YouTubeTrack], for song: AppleChartSong) -> YouTubeTrack? {
+        let wantedTitle = AppleMusicCatalog.normalized(cleanTitle(song.title))
+        let wantedArtist = AppleMusicCatalog.normalized(primaryArtist(song.artist))
+        guard !wantedTitle.isEmpty else { return nil }
+        return candidates.first { track in
+            let title = AppleMusicCatalog.normalized(cleanTitle(track.display.title))
+            let artist = AppleMusicCatalog.normalized(track.display.artist + " " + track.uploader + " " + track.title)
+            let titleOK = !title.isEmpty && (title == wantedTitle || title.hasPrefix(wantedTitle) || wantedTitle.hasPrefix(title)
+                || AppleMusicCatalog.normalized(track.title).contains(wantedTitle))
+            return titleOK && (wantedArtist.isEmpty || artist.contains(wantedArtist))
+        }
     }
 
     /// Совпадает название (с точностью до «feat.» и ремастеров) и исполнитель; иначе — первый результат
