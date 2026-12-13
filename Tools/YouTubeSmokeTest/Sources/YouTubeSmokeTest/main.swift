@@ -555,6 +555,32 @@ if let channel = labelChannel {
 
 // MARK: - 4. Чарты (грузятся при создании сервиса)
 
+section("Канал исполнителя («тема»): альбомы и синглы")
+// «Все видео канала» на странице исполнителя открывает канал с тем же id — у Eminem это «Eminem – тема»
+if let artistSearch = await YouTubeMusicAPI.search(query: "Eminem", scope: .all),
+   let artist = artistSearch.topResult.flatMap({ $0.kind == .artist ? $0 : nil })
+    ?? artistSearch.items.first(where: { $0.kind == .artist }) {
+    let channelInfo = await YouTubeChannelAPI.channelVideos(id: artist.id, uploader: artist.title)
+    let channelTitle = channelInfo?.info?.title ?? "?"
+    print("   канал \(artist.id): «\(channelTitle)», тема: \(YouTubeChannelAPI.topicArtistName(channelTitle) ?? "нет"), видео: \(channelInfo?.videos.count ?? -1)")
+
+    let playlists = await YouTubeChannelAPI.channelPlaylists(id: artist.id)
+    let releases = await YouTubeChannelAPI.channelReleases(id: artist.id)
+    let musicPage = await YouTubeMusicAPI.browse(id: artist.id)
+    let musicReleases = musicPage?.sections.flatMap { $0.items.filter { $0.kind == .album || $0.kind == .playlist } } ?? []
+    print("   плейлисты: \(playlists?.items.count ?? -1); релизы: \(releases?.items.count ?? -1) — " + (releases?.items.prefix(4).map(\.title).joined(separator: " | ") ?? ""))
+    print("   YouTube Music, разделы: " + (musicPage?.sections.map { "\($0.title) (\($0.items.count))" }.joined(separator: " | ") ?? "ошибка"))
+    check(!(releases?.items.isEmpty ?? true) || !musicReleases.isEmpty,
+          "Канал «\(channelTitle)»: есть альбомы и синглы",
+          "релизы: \(releases?.items.count ?? -1), из YouTube Music: \(musicReleases.count)")
+    if releases?.items.isEmpty ?? true {
+        warn("Вкладка «Релизы» пуста — смотрим структуру ответа")
+        await dumpWebOutline(path: "browse", payload: ["browseId": artist.id, "params": YouTubeChannelAPI.releasesTabParams])
+    }
+} else {
+    check(false, "Исполнитель «Eminem» находится для проверки канала", "сетевая ошибка или нет карточки исполнителя")
+}
+
 section("Чарты")
 let chartsLoaded = await waitUntil(timeout: 30) { !service.trendingTracks.isEmpty }
 check(chartsLoaded, "Чарты «\(service.selectedRegion.title)» загружены", "пусто")

@@ -15,8 +15,11 @@ final class ChannelPageModel: ObservableObject {
     @Published private(set) var canLoadMore = false
 
     @Published private(set) var playlists: [MusicItem] = []
+    /// Альбомы и синглы (вкладка «Релизы» или страница исполнителя в YouTube Music)
+    @Published private(set) var playlistSections: [MusicSection] = []
     @Published private(set) var isPlaylistsLoading = false
     @Published private(set) var playlistsLoaded = false
+    @Published private(set) var playlistsFailed = false
 
     private var videosToken: String?
 
@@ -68,14 +71,33 @@ final class ChannelPageModel: ObservableObject {
         }
     }
 
-    func loadPlaylists() async {
-        if playlistsLoaded || isPlaylistsLoading { return }
+    func loadPlaylists(force: Bool = false) async {
+        if isPlaylistsLoading { return }
+        if playlistsLoaded && !force { return }
         isPlaylistsLoading = true
+        playlistsFailed = false
+
         let page = await YouTubeChannelAPI.channelPlaylists(id: channelId)
+        let items = page?.items ?? []
+        var sections: [MusicSection] = []
+
+        // Каналы исполнителей и автоматические «темы» (Eminem – тема) держат альбомы во вкладке «Релизы»
+        if items.isEmpty, let releases = await YouTubeChannelAPI.channelReleases(id: channelId), !releases.items.isEmpty {
+            sections.append(MusicSection(id: "releases", title: "Альбомы и синглы", items: releases.items))
+        }
+        // Запасной вариант — страница этого же исполнителя в YouTube Music
+        if items.isEmpty && sections.isEmpty, let musicPage = await YouTubeMusicAPI.browse(id: channelId) {
+            sections = musicPage.sections.compactMap { section in
+                let releases = section.items.filter { $0.kind == .album || $0.kind == .playlist }
+                return releases.isEmpty ? nil : MusicSection(id: section.id, title: section.title, items: releases)
+            }
+        }
+
         isPlaylistsLoading = false
-        guard let page = page else { return }
-        playlists = page.items
         playlistsLoaded = true
+        playlists = items
+        playlistSections = sections
+        playlistsFailed = page == nil && sections.isEmpty
     }
 }
 
@@ -94,7 +116,7 @@ struct YouTubeChannelView: View {
         var title: String {
             switch self {
             case .videos: return "Видео"
-            case .playlists: return "Плейлисты"
+            case .playlists: return "Альбомы и плейлисты"
             }
         }
     }
@@ -112,9 +134,19 @@ struct YouTubeChannelView: View {
         _model = StateObject(wrappedValue: ChannelPageModel(channelId: seed.id, title: seed.title))
     }
 
-    private var name: String {
+    private var rawName: String {
         if let title = model.info?.title, !title.isEmpty { return title }
         return seed.title
+    }
+
+    /// «Eminem – тема» → «Eminem»
+    private var name: String {
+        YouTubeChannelAPI.topicArtistName(rawName) ?? rawName
+    }
+
+    /// Автоматический канал YouTube с музыкой исполнителя
+    private var isTopic: Bool {
+        YouTubeChannelAPI.topicArtistName(rawName) != nil
     }
 
     private var coverKey: ArtworkKey {
@@ -149,6 +181,10 @@ struct YouTubeChannelView: View {
         .appNavigationBar(title: "")
         .task {
             await model.load()
+            // У каналов-«тем» обычно нет своих видео — сразу показываем альбомы
+            if model.videos.isEmpty && isTopic && !model.failed {
+                tab = .playlists
+            }
         }
         .task(id: tab) {
             if tab == .playlists {
@@ -173,7 +209,7 @@ struct YouTubeChannelView: View {
             .shadow(color: (pagePalette?.accent ?? Palette.shadow).opacity(0.35), radius: 28, x: 0, y: 16)
 
             VStack(spacing: 6) {
-                Eyebrow(text: "Канал", color: (pagePalette?.ink ?? Palette.textSecondary).opacity(0.8))
+                Eyebrow(text: isTopic ? "Музыка исполнителя на YouTube" : "Канал", color: (pagePalette?.ink ?? Palette.textSecondary).opacity(0.8))
                 Text(name)
                     .font(.system(size: 26, weight: .bold))
                     .foregroundColor(Palette.textPrimary)
@@ -290,7 +326,7 @@ struct YouTubeChannelView: View {
 
     @ViewBuilder
     private var playlistsContent: some View {
-        if model.playlists.isEmpty {
+        if model.playlists.isEmpty && model.playlistSections.isEmpty {
             if model.isPlaylistsLoading || !model.playlistsLoaded {
                 HStack {
                     Spacer()
@@ -298,23 +334,51 @@ struct YouTubeChannelView: View {
                         .padding(.vertical, 40)
                     Spacer()
                 }
+            } else if model.playlistsFailed {
+                EmptyStateView(
+                    icon: "wifi.exclamationmark",
+                    title: "Не получилось загрузить",
+                    message: "Проверьте интернет и попробуйте ещё раз.",
+                    actionTitle: "Повторить"
+                ) {
+                    Task { await model.loadPlaylists(force: true) }
+                }
             } else {
                 EmptyStateView(
                     icon: "music.note.list",
-                    title: "Плейлистов нет",
-                    message: "У этого канала нет публичных плейлистов."
+                    title: "Альбомов и плейлистов нет",
+                    message: "YouTube не отдаёт для этого канала ни альбомов, ни публичных плейлистов."
                 )
             }
         } else {
-            let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
-                ForEach(model.playlists) { item in
-                    MusicItemLink(item: item) {
-                        MusicItemCard(item: item, width: 156)
+            VStack(alignment: .leading, spacing: 24) {
+                ForEach(model.playlistSections) { section in
+                    VStack(alignment: .leading, spacing: 12) {
+                        SectionHeader(title: section.title)
+                        itemsGrid(section.items)
+                    }
+                }
+                if !model.playlists.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !model.playlistSections.isEmpty {
+                            SectionHeader(title: "Плейлисты")
+                        }
+                        itemsGrid(model.playlists)
                     }
                 }
             }
-            .padding(.horizontal, Metrics.screenPadding)
         }
+    }
+
+    private func itemsGrid(_ items: [MusicItem]) -> some View {
+        let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+            ForEach(items) { item in
+                MusicItemLink(item: item) {
+                    MusicItemCard(item: item, width: 156)
+                }
+            }
+        }
+        .padding(.horizontal, Metrics.screenPadding)
     }
 }

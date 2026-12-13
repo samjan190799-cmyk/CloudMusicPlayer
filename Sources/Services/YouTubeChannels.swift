@@ -9,6 +9,8 @@ enum YouTubeChannelAPI {
 
     private static let videosTabParams = "EgZ2aWRlb3PyBgQKAjoA"
     private static let playlistsTabParams = "EglwbGF5bGlzdHPyBgQKAkIA"
+    /// Вкладка «Релизы» (альбомы и синглы) — есть у каналов исполнителей и автоматических каналов-«тем»
+    static let releasesTabParams = "EghyZWxlYXNlc_IGBQoDsgEA"
     private static let channelsFilterParams = "EgIQAg=="
 
     struct Info {
@@ -86,13 +88,32 @@ enum YouTubeChannelAPI {
         return VideoPage(info: info, videos: collected.videos, nextToken: collected.token)
     }
 
+    /// Название исполнителя для автоматического канала-«темы» («Eminem - Topic», «Eminem – тема»), иначе nil
+    static func topicArtistName(_ title: String) -> String? {
+        let suffixes = [" - Topic", " – Topic", " — Topic", " - тема", " – тема", " — тема"]
+        for suffix in suffixes where title.hasSuffix(suffix) {
+            let name = String(title.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+            return name.isEmpty ? nil : name
+        }
+        return nil
+    }
+
     /// Вкладка «Плейлисты»
     static func channelPlaylists(id: String, continuation: String? = nil) async -> PlaylistsPage? {
+        await playlistTab(id: id, params: playlistsTabParams, continuation: continuation)
+    }
+
+    /// Вкладка «Релизы»: альбомы и синглы исполнителя (плейлисты-альбомы OLAK…)
+    static func channelReleases(id: String, continuation: String? = nil) async -> PlaylistsPage? {
+        await playlistTab(id: id, params: releasesTabParams, continuation: continuation)
+    }
+
+    private static func playlistTab(id: String, params: String, continuation: String?) async -> PlaylistsPage? {
         var payload: [String: Any]
         if let token = continuation {
             payload = ["continuation": token]
         } else {
-            payload = ["browseId": id, "params": playlistsTabParams]
+            payload = ["browseId": id, "params": params]
         }
         guard let root = await post(path: "browse", payload: payload) else { return nil }
 
