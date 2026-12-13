@@ -1,0 +1,433 @@
+import Foundation
+import MusicKit
+
+/// Песня из чарта Apple Music. Играет она из YouTube: пару находим поиском по YouTube Music.
+struct AppleChartSong: Identifiable, Codable, Equatable {
+    let id: String
+    let title: String
+    let artist: String
+    let album: String?
+    let durationSeconds: Int
+    /// Ссылка на обложку с «{w}» и «{h}» вместо размеров
+    let artworkTemplate: String?
+
+    func artworkURL(size: Int) -> URL? {
+        guard let template = artworkTemplate else { return nil }
+        let link = template
+            .replacingOccurrences(of: "{w}", with: "\(size)")
+            .replacingOccurrences(of: "{h}", with: "\(size)")
+            .replacingOccurrences(of: "{f}", with: "jpg")
+        return URL(string: link)
+    }
+
+    var artworkKey: ArtworkKey {
+        ArtworkKey(id: "am:" + id, title: title, localCoverURL: nil, youTubeID: nil, remoteURL: artworkURL(size: 600))
+    }
+}
+
+/// Регионы чартов Apple Music
+enum AppleChartRegion: String, CaseIterable, Identifiable {
+    case russia = "ru"
+    case global = "global"
+    case usa = "us"
+    case kazakhstan = "kz"
+    case belarus = "by"
+    case uk = "gb"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .russia: return "🇷🇺 Россия"
+        case .global: return "🌍 Мир"
+        case .usa: return "🇺🇸 США"
+        case .kazakhstan: return "🇰🇿 Казахстан"
+        case .belarus: return "🇧🇾 Беларусь"
+        case .uk: return "🇬🇧 Великобритания"
+        }
+    }
+
+    /// Витрина Apple Music, из которой берём чарт
+    var storefront: String {
+        self == .global ? "us" : rawValue
+    }
+}
+
+/// Чарты Apple Music: список песен из каталога, воспроизведение — через YouTube
+final class AppleMusicChartsModel: ObservableObject {
+    static let shared = AppleMusicChartsModel()
+
+    @Published private(set) var region: AppleChartRegion
+    @Published private(set) var songs: [AppleChartSong] = []
+    @Published private(set) var chartTitle: String = ""
+    @Published private(set) var isLoading = false
+    @Published private(set) var errorMessage: String? = nil
+    /// Найденные на YouTube пары: id песни Apple Music → трек YouTube
+    @Published private(set) var resolved: [String: YouTubeTrack] = [:]
+    /// Песни, которые сейчас ищем по нажатию
+    @Published private(set) var resolving: Set<String> = []
+
+    private var cache: [AppleChartRegion: (songs: [AppleChartSong], title: String, date: Date)] = [:]
+    private var loadTask: Task<Void, Never>? = nil
+    private var resolveTask: Task<Void, Never>? = nil
+    private var saveScheduled = false
+    /// Очередь, которую мы отдали плееру (чтобы дополнять её, пока она не изменилась)
+    private var lastQueueIDs: [String] = []
+
+    private static let regionKey = "appleChartRegion"
+    /// Глобальный «Топ-100: Мир» — запасной id, если список дневных чартов не пришёл
+    private static let globalPlaylistID = "pl.d25f5d1181894928af76c85c967f8f31"
+
+    private static var linksURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("AppleChartLinks.json")
+    }
+
+    private init() {
+        let saved = UserDefaults.standard.string(forKey: Self.regionKey).flatMap(AppleChartRegion.init(rawValue:))
+        region = saved ?? .russia
+        if let data = try? Data(contentsOf: Self.linksURL),
+           let links = try? JSONDecoder().decode([String: YouTubeTrack].self, from: data) {
+            resolved = links
+        }
+    }
+
+    static var isAuthorized: Bool {
+        MusicAuthorization.currentStatus == .authorized
+    }
+
+    // MARK: Загрузка чарта
+
+    func select(_ newRegion: AppleChartRegion) {
+        guard newRegion != region || songs.isEmpty else { return }
+        region = newRegion
+        UserDefaults.standard.set(newRegion.rawValue, forKey: Self.regionKey)
+        load()
+    }
+
+    func loadIfNeeded() {
+        guard Self.isAuthorized else { return }
+        if songs.isEmpty && !isLoading {
+            load()
+        } else if let cached = cache[region], Date().timeIntervalSince(cached.date) > 3600 {
+            load(force: true)
+        }
+    }
+
+    func load(force: Bool = false) {
+        guard Self.isAuthorized else { return }
+        let target = region
+        if !force, let cached = cache[target], Date().timeIntervalSince(cached.date) < 3600 {
+            songs = cached.songs
+            chartTitle = cached.title
+            errorMessage = nil
+            resolveInBackground()
+            return
+        }
+
+        loadTask?.cancel()
+        isLoading = true
+        errorMessage = nil
+        if cache[target] == nil { songs = [] }
+
+        loadTask = Task { [weak self] in
+            let result = await Self.fetchChart(for: target)
+            await MainActor.run {
+                guard let self = self, !Task.isCancelled, self.region == target else { return }
+                self.isLoading = false
+                if let result = result, !result.songs.isEmpty {
+                    self.cache[target] = (result.songs, result.title, Date())
+                    self.songs = result.songs
+                    self.chartTitle = result.title
+                    self.resolveInBackground()
+                } else if self.songs.isEmpty {
+                    self.errorMessage = "Apple Music не ответил. Проверьте интернет и попробуйте ещё раз."
+                }
+            }
+        }
+    }
+
+    // MARK: Воспроизведение через YouTube
+
+    /// Играть чарт с песни `index`; если пара на YouTube ещё не найдена — сначала ищем её
+    func play(at index: Int) {
+        guard songs.indices.contains(index) else { return }
+        let song = songs[index]
+        if resolved[song.id] != nil {
+            startPlayback(from: song)
+            return
+        }
+        guard !resolving.contains(song.id) else { return }
+        resolving.insert(song.id)
+        Task { [weak self] in
+            let track = await self?.resolve(song)
+            await MainActor.run {
+                guard let self = self else { return }
+                self.resolving.remove(song.id)
+                if track != nil {
+                    self.startPlayback(from: song)
+                } else {
+                    AppRouter.shared.showToast("Не нашли эту песню на YouTube", icon: "exclamationmark.triangle.fill")
+                }
+            }
+        }
+    }
+
+    /// Скачать песню (ищем пару на YouTube, если нужно)
+    func download(_ song: AppleChartSong) {
+        if let track = resolved[song.id] {
+            DownloadManager.shared.downloadYouTubeTrack(track)
+            return
+        }
+        guard !resolving.contains(song.id) else { return }
+        resolving.insert(song.id)
+        Task { [weak self] in
+            let track = await self?.resolve(song)
+            await MainActor.run {
+                self?.resolving.remove(song.id)
+                if let track = track {
+                    DownloadManager.shared.downloadYouTubeTrack(track)
+                    AppRouter.shared.showToast("Загрузка началась", icon: "arrow.down.circle.fill")
+                } else {
+                    AppRouter.shared.showToast("Не нашли эту песню на YouTube", icon: "exclamationmark.triangle.fill")
+                }
+            }
+        }
+    }
+
+    func playerTrack(for track: YouTubeTrack) -> PlayerTrack {
+        PlayerTrack(
+            id: track.id,
+            title: track.title,
+            artist: track.uploader,
+            sourceName: "YouTube Music",
+            localURL: nil,
+            remoteURL: nil,
+            googleFileId: nil,
+            localCoverURL: nil,
+            duration: track.duration > 0 ? Double(track.duration) : nil
+        )
+    }
+
+    /// Очередь — весь чарт по порядку (только песни, для которых уже есть пара на YouTube)
+    private var queue: [PlayerTrack] {
+        var seen = Set<String>()
+        return songs.compactMap { song in
+            guard let track = resolved[song.id], seen.insert(track.id).inserted else { return nil }
+            return playerTrack(for: track)
+        }
+    }
+
+    private func startPlayback(from song: AppleChartSong) {
+        guard let track = resolved[song.id] else { return }
+        let start = playerTrack(for: track)
+        let tracks = queue
+        HapticManager.shared.triggerImpact(style: .medium)
+        TrackActions.playOrToggle(start, in: tracks)
+        lastQueueIDs = AudioPlayerManager.shared.activeQueue.map { $0.id }
+    }
+
+    /// Когда фоном нашлись новые пары, дополняем «Далее», если сейчас играет этот чарт
+    private func refreshUpNextIfPlayingChart() {
+        let player = AudioPlayerManager.shared
+        // Только если в плеере всё ещё наша очередь без ручных правок и без перемешивания
+        guard !lastQueueIDs.isEmpty, !player.isShuffleEnabled,
+              let current = player.currentTrack,
+              player.activeQueue.map({ $0.id }) == lastQueueIDs else { return }
+        let ordered = queue
+        guard ordered.count > lastQueueIDs.count,
+              let index = ordered.firstIndex(where: { $0.id == current.id }) else { return }
+        player.replaceUpNext(with: Array(ordered[(index + 1)...]))
+        lastQueueIDs = player.activeQueue.map { $0.id }
+    }
+
+    // MARK: Поиск пары на YouTube
+
+    private func resolveInBackground() {
+        resolveTask?.cancel()
+        let pending = songs.filter { resolved[$0.id] == nil }
+        guard !pending.isEmpty else { return }
+        let model = self
+        resolveTask = Task {
+            // По 3 запроса одновременно, сверху вниз
+            var index = 0
+            while index < pending.count {
+                if Task.isCancelled { return }
+                let batch = Array(pending[index..<min(index + 3, pending.count)])
+                await withTaskGroup(of: Void.self) { group in
+                    for song in batch {
+                        group.addTask { _ = await model.resolve(song) }
+                    }
+                }
+                index += batch.count
+                await MainActor.run { model.refreshUpNextIfPlayingChart() }
+            }
+        }
+    }
+
+    @discardableResult
+    func resolve(_ song: AppleChartSong) async -> YouTubeTrack? {
+        let known: YouTubeTrack? = await MainActor.run { self.resolved[song.id] }
+        if let known = known { return known }
+
+        let query = "\(song.artist) \(song.title)"
+        guard let result = await YouTubeService.shared.searchMusicSongs(query: query),
+              let best = Self.bestMatch(Array(result.tracks.prefix(6)), for: song) else { return nil }
+
+        // Название, исполнитель и обложка — из Apple Music, звук — из YouTube
+        let track = YouTubeTrack(
+            id: best.id,
+            title: song.title,
+            uploader: song.artist,
+            duration: best.duration > 0 ? best.duration : song.durationSeconds,
+            thumbnailUrl: song.artworkURL(size: 1000)?.absoluteString ?? best.thumbnailUrl
+        )
+        YouTubeService.shared.rememberTrack(track)
+        await MainActor.run {
+            self.resolved[song.id] = track
+            self.scheduleSave()
+        }
+        return track
+    }
+
+    /// Совпадает название (с точностью до «feat.» и ремастеров) и исполнитель; иначе — первый результат
+    private static func bestMatch(_ candidates: [YouTubeTrack], for song: AppleChartSong) -> YouTubeTrack? {
+        let wantedTitle = AppleMusicCatalog.normalized(cleanTitle(song.title))
+        let wantedArtist = AppleMusicCatalog.normalized(song.artist.components(separatedBy: CharacterSet(charactersIn: ",&")).first ?? song.artist)
+
+        func titleMatches(_ track: YouTubeTrack) -> Bool {
+            let title = AppleMusicCatalog.normalized(cleanTitle(track.display.title))
+            guard !title.isEmpty, !wantedTitle.isEmpty else { return false }
+            return title == wantedTitle || title.hasPrefix(wantedTitle) || wantedTitle.hasPrefix(title)
+        }
+        func artistMatches(_ track: YouTubeTrack) -> Bool {
+            let artist = AppleMusicCatalog.normalized(track.display.artist + " " + track.uploader)
+            return wantedArtist.isEmpty || artist.contains(wantedArtist)
+        }
+        func durationClose(_ track: YouTubeTrack) -> Bool {
+            song.durationSeconds == 0 || track.duration == 0 || abs(track.duration - song.durationSeconds) <= 20
+        }
+
+        return candidates.first { titleMatches($0) && artistMatches($0) && durationClose($0) }
+            ?? candidates.first { titleMatches($0) && artistMatches($0) }
+            ?? candidates.first { titleMatches($0) }
+            ?? candidates.first
+    }
+
+    /// Без «(feat. …)», «[Remastered]» и т.п.
+    private static func cleanTitle(_ title: String) -> String {
+        var result = title
+        for opener in ["(", "["] {
+            if let range = result.range(of: opener), range.lowerBound > result.startIndex {
+                result = String(result[..<range.lowerBound])
+            }
+        }
+        if let range = result.range(of: " feat.", options: .caseInsensitive) ?? result.range(of: " ft.", options: .caseInsensitive) {
+            result = String(result[..<range.lowerBound])
+        }
+        return result.trimmingCharacters(in: .whitespaces)
+    }
+
+    private func scheduleSave() {
+        guard !saveScheduled else { return }
+        saveScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self = self else { return }
+            self.saveScheduled = false
+            var links = self.resolved
+            if links.count > 800 {
+                // Оставляем пары для текущих чартов
+                let keep = Set(self.cache.values.flatMap { $0.songs.map { $0.id } })
+                links = links.filter { keep.contains($0.key) }
+                self.resolved = links
+            }
+            if let data = try? JSONEncoder().encode(links) {
+                try? data.write(to: Self.linksURL, options: .atomic)
+            }
+        }
+    }
+
+    // MARK: Запросы к Apple Music API
+
+    private static func fetchChart(for region: AppleChartRegion) async -> (songs: [AppleChartSong], title: String)? {
+        do {
+            if region == .global {
+                let playlistID = (try? await globalPlaylistIDFromCharts()) ?? globalPlaylistID
+                let songs = try await playlistSongs(id: playlistID, storefront: region.storefront)
+                return (songs, "Топ-100: Мир")
+            }
+
+            var songs: [AppleChartSong] = []
+            var title = "Топ песен"
+            var path: String? = "/v1/catalog/\(region.storefront)/charts?types=songs&limit=50"
+            // Две страницы по 50 — топ-100
+            for _ in 0..<2 {
+                guard let current = path, let json = try await get(current),
+                      let results = json["results"] as? [String: Any],
+                      let charts = results["songs"] as? [[String: Any]],
+                      let chart = charts.first else { break }
+                if let name = chart["name"] as? String, !name.isEmpty { title = name }
+                songs += parseSongs(chart["data"] as? [[String: Any]] ?? [])
+                path = chart["next"] as? String
+            }
+            return (songs, title)
+        } catch {
+            return nil
+        }
+    }
+
+    /// id плейлиста «Топ-100: Мир» из списка дневных чартов
+    private static func globalPlaylistIDFromCharts() async throws -> String? {
+        guard let json = try await get("/v1/catalog/us/charts?types=playlists&with=dailyGlobalTopCharts&limit=50"),
+              let results = json["results"] as? [String: Any] else { return nil }
+        let groups = (results["dailyGlobalTopCharts"] as? [[String: Any]] ?? []) + (results["playlists"] as? [[String: Any]] ?? [])
+        for group in groups {
+            for item in group["data"] as? [[String: Any]] ?? [] {
+                let attributes = item["attributes"] as? [String: Any]
+                let name = (attributes?["name"] as? String ?? "").lowercased()
+                if name.contains("global") || name.contains("мир"), let id = item["id"] as? String {
+                    return id
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func playlistSongs(id: String, storefront: String) async throws -> [AppleChartSong] {
+        var songs: [AppleChartSong] = []
+        var path: String? = "/v1/catalog/\(storefront)/playlists/\(id)/tracks?limit=100"
+        for _ in 0..<2 {
+            guard let current = path, let json = try await get(current) else { break }
+            songs += parseSongs(json["data"] as? [[String: Any]] ?? [])
+            path = json["next"] as? String
+            if songs.count >= 100 { break }
+        }
+        return Array(songs.prefix(100))
+    }
+
+    private static func get(_ path: String) async throws -> [String: Any]? {
+        guard let url = URL(string: "https://api.music.apple.com" + path) else { return nil }
+        let response = try await MusicDataRequest(urlRequest: URLRequest(url: url)).response()
+        return try JSONSerialization.jsonObject(with: response.data) as? [String: Any]
+    }
+
+    private static func parseSongs(_ items: [[String: Any]]) -> [AppleChartSong] {
+        items.compactMap { item in
+            guard (item["type"] as? String) == "songs",
+                  let id = item["id"] as? String,
+                  let attributes = item["attributes"] as? [String: Any],
+                  let title = attributes["name"] as? String,
+                  let artist = attributes["artistName"] as? String else { return nil }
+            let artwork = attributes["artwork"] as? [String: Any]
+            let millis = attributes["durationInMillis"] as? Int ?? 0
+            return AppleChartSong(
+                id: id,
+                title: title,
+                artist: artist,
+                album: attributes["albumName"] as? String,
+                durationSeconds: millis / 1000,
+                artworkTemplate: artwork?["url"] as? String
+            )
+        }
+    }
+}

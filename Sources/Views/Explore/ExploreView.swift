@@ -117,7 +117,9 @@ struct ExploreView: View {
 
             switch category {
             case .charts:
-                chartsSection
+                AppleChartsSection {
+                    chartsSection
+                }
             case .newReleases:
                 NewReleasesView()
             case .genres:
@@ -136,7 +138,8 @@ struct ExploreView: View {
     private func loadCategoryIfNeeded(_ item: BrowseCategory) {
         switch item {
         case .charts:
-            if service.trendingTracks.isEmpty && !service.isTrendingLoading {
+            // Запасной чарт YouTube нужен, только пока нет доступа к Apple Music
+            if !AppleMusicChartsModel.isAuthorized && service.trendingTracks.isEmpty && !service.isTrendingLoading {
                 service.fetchTrendingMusic()
             }
         case .newReleases:
