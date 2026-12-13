@@ -683,6 +683,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
     
     private func setupPlayer(with item: AVPlayerItem, track: PlayerTrack) {
         cancellables.removeAll()
+        // Громкость звучащего — для «живой» полосы в плеере
+        AudioLevelMeter.shared.attach(to: item)
         
         // Для онлайн-потоков буфер задан при создании (YouTube — 30 с); остальным — быстрый старт
         if item.preferredForwardBufferDuration == 0 {

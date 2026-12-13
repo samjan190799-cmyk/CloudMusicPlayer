@@ -138,3 +138,64 @@ final class LoopingPlayerView: UIView {
         }
     }
 }
+
+// MARK: - Живая полоса прогресса
+
+/// Полоса-«волна» в плеере: заливается плавно по ходу песни, а столбики у текущего места
+/// подпрыгивают в такт звуку (громкость — `AudioLevelMeter`; без неё — мягкое «дыхание»)
+struct LiveWaveform: View {
+    let bars: [CGFloat]
+    let duration: Double
+    /// Позиция пальца при перемотке (тогда полоса стоит и показывает её)
+    let scrubValue: Double?
+    let isPlaying: Bool
+    let animate: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying && scrubValue == nil)) { context in
+            Canvas { canvas, size in
+                draw(in: &canvas, size: size, time: context.date.timeIntervalSinceReferenceDate)
+            }
+        }
+    }
+
+    private func draw(in canvas: inout GraphicsContext, size: CGSize, time: Double) {
+        guard !bars.isEmpty, size.width > 0 else { return }
+        let player = AudioPlayerManager.shared
+        let position = scrubValue ?? player.preciseTime
+        let fraction = duration > 0 ? CGFloat(min(max(position / duration, 0), 1)) : 0
+        let count = bars.count
+        let spacing: CGFloat = 2.5
+        let barWidth = max(1.5, (size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
+        let playhead = fraction * CGFloat(count)
+
+        // Громкость: настоящая или мягкая имитация, если прослушки нет
+        var level: CGFloat = 0
+        if animate && isPlaying && scrubValue == nil {
+            level = AudioLevelMeter.shared.level ?? CGFloat(0.45 + 0.25 * sin(time * 5.3) + 0.15 * sin(time * 8.1))
+        }
+
+        var path = Path()
+        for index in 0..<count {
+            let base = bars[index] * (scrubValue != nil ? 1.0 : 0.88)
+            // Чем ближе к текущему месту, тем сильнее столбик реагирует на звук
+            let distance = abs(CGFloat(index) + 0.5 - playhead)
+            let reach = max(0, 1 - distance / 7)
+            let wobble = CGFloat(0.55 + 0.45 * sin(time * 9 + Double(index) * 1.7))
+            let boost = level * reach * wobble * 0.55
+            let height = max(4, size.height * min(1, base + boost))
+            let x = CGFloat(index) * (barWidth + spacing)
+            let rect = CGRect(x: x, y: (size.height - height) / 2, width: barWidth, height: height)
+            path.addRoundedRect(in: rect, cornerSize: CGSize(width: barWidth / 2, height: barWidth / 2))
+        }
+
+        // Вся волна — приглушённо, сыгранная часть — белым, с плавной границей внутри столбика
+        canvas.fill(path, with: .color(Color.white.opacity(0.3)))
+        let filledWidth = size.width * fraction
+        if filledWidth > 0 {
+            var played = canvas
+            played.clip(to: Path(CGRect(x: 0, y: 0, width: filledWidth, height: size.height)))
+            played.fill(path, with: .color(.white))
+        }
+    }
+}

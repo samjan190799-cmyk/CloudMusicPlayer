@@ -331,16 +331,13 @@ struct NowPlayingView: View {
 
         return VStack(spacing: 8) {
             GeometryReader { proxy in
-                let fraction = duration > 0 ? CGFloat(min(max(value / duration, 0), 1)) : 0
-                HStack(alignment: .center, spacing: 2.5) {
-                    ForEach(0..<bars.count, id: \.self) { index in
-                        let isPlayed = CGFloat(index) / CGFloat(bars.count) < fraction
-                        Capsule()
-                            .fill(isPlayed ? Color.white : Color.white.opacity(0.3))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: max(4, proxy.size.height * bars[index] * (isScrubbing ? 1.0 : 0.88)))
-                    }
-                }
+                LiveWaveform(
+                    bars: bars,
+                    duration: duration,
+                    scrubValue: isScrubbing ? scrubValue : nil,
+                    isPlaying: player.playbackState == .playing,
+                    animate: !reduceMotion
+                )
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 .contentShape(Rectangle())
                 .gesture(
