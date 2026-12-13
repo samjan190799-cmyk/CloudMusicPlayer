@@ -1208,6 +1208,11 @@ struct MusicArtistView: View {
             }
         }
 
+        if AppleMusicAccess.shared.isAuthorized {
+            FollowByNameButton(name: name)
+                .frame(maxWidth: .infinity)
+        }
+
         channelLink
 
         if !page.sections.isEmpty {

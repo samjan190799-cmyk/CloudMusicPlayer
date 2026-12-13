@@ -1,11 +1,16 @@
 import SwiftUI
 import AVFoundation
+import UserNotifications
 
 @main
 struct CloudMusicPlayerApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     
     init() {
         setupBackgroundAudio()
+        // Подписки на исполнителей: фоновая проверка релизов и нажатия на уведомления
+        ArtistFollows.registerBackgroundTask()
+        UNUserNotificationCenter.current().delegate = NotificationRouter.shared
         _ = YouTubeSessionManager.shared
         // История и цвет обложки следят за текущим треком с самого старта
         _ = ListeningHistory.shared
@@ -19,6 +24,16 @@ struct CloudMusicPlayerApp: App {
                 .onOpenURL { url in
                     TelegramShareManager.shared.handleIncomingAudioURL(url)
                 }
+        }
+        .onChange(of: scenePhase) { phase in
+            switch phase {
+            case .active:
+                ArtistFollows.shared.checkIfNeeded()
+            case .background:
+                ArtistFollows.scheduleBackgroundRefresh()
+            default:
+                break
+            }
         }
     }
     

@@ -71,6 +71,12 @@ struct ContentView: View {
             ShazamView()
                 .themed()
         }
+        .sheet(item: $router.releaseToOpen) { album in
+            NavigationStack {
+                AppleAlbumView(seed: album)
+            }
+            .themed()
+        }
         .onChange(of: router.selectedTab) { tab in
             visitedTabs.insert(tab)
         }

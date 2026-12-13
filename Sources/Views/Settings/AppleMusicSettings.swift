@@ -64,6 +64,18 @@ struct AppleMusicSettingsSection: View {
                 )
             }
 
+            SettingsDivider()
+            NavigationLink {
+                FollowedArtistsView()
+            } label: {
+                SettingsNavigationRow(
+                    title: "Подписки на исполнителей",
+                    subtitle: "Уведомления о новых песнях и альбомах",
+                    icon: "bell.fill"
+                )
+            }
+            .buttonStyle(.plain)
+
             if enabled {
                 SettingsDivider()
                 if access.status == .authorized {

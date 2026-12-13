@@ -37,6 +37,8 @@ struct HomeView: View {
 
                     RadioSection()
 
+                    FollowedReleasesSection()
+
                     quickTiles(library: allTracks)
 
                     if allTracks.isEmpty && history.entries.isEmpty {

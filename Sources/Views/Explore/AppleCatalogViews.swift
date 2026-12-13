@@ -491,6 +491,9 @@ struct AppleArtistView: View {
                 )
                 .frame(maxWidth: .infinity)
 
+                FollowArtistButton(artist: detail?.item ?? seed)
+                    .frame(maxWidth: .infinity)
+
                 if let detail = detail {
                     if !detail.topSongs.isEmpty {
                         PlayShuffleButtons {

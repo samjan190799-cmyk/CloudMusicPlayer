@@ -34,6 +34,11 @@
     <key>UIBackgroundModes</key>
     <array>
         <string>audio</string>
+        <string>fetch</string>
+    </array>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>com.samvel.cloudmusicplayer.V7J345DY58.releases</string>
     </array>
     <key>UIFileSharingEnabled</key>
     <true/>

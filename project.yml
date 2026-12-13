@@ -40,6 +40,9 @@ targets:
         CFBundleIconName: AppIcon
         UIBackgroundModes:
           - audio
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.samvel.cloudmusicplayer.V7J345DY58.releases
         ITSAppUsesNonExemptEncryption: false
         NSAppleMusicUsageDescription: "Разрешите доступ к медиатеке для прослушивания локальных аудиофайлов и треков Apple Music."
         NSMicrophoneUsageDescription: "Микрофон нужен, чтобы Shazam узнал песню, которая играет рядом."

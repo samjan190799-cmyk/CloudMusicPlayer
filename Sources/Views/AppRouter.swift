@@ -49,6 +49,8 @@ final class AppRouter: ObservableObject {
     @Published var addToPlaylistTrack: PlaylistTrack? = nil
     /// Трек, для которого открыта «История трека»
     @Published var storyTrack: PlayerTrack? = nil
+    /// Релиз из уведомления «Новый релиз» — открывается листом
+    @Published var releaseToOpen: AppleAlbumItem? = nil
     @Published var toast: Toast? = nil
 
     private var toastWorkItem: DispatchWorkItem?
