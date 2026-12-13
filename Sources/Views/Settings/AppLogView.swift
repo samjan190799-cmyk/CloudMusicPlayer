@@ -48,6 +48,12 @@ struct AppLogView: View {
                     } label: {
                         Label("Скопировать всё", systemImage: "doc.on.doc")
                     }
+                    Button {
+                        YouTubeService.shared.resetSession()
+                        AppRouter.shared.showToast("Сессия YouTube сброшена", icon: "arrow.clockwise")
+                    } label: {
+                        Label("Сбросить сессию YouTube", systemImage: "arrow.clockwise")
+                    }
                     Button(role: .destructive) {
                         AppLog.shared.clear()
                         lines = []

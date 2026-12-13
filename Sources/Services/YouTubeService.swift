@@ -97,6 +97,18 @@ class YouTubeService: ObservableObject {
     }
 
     /// Понятное пользователю объяснение, почему трек не удалось получить
+    static let visitorDataKey = "com.samvel.cloudmusicplayer.visitorData"
+
+    /// Начать с чистого листа: новый идентификатор посетителя, без запомненных ссылок и причин отказа
+    func resetSession() {
+        UserDefaults.standard.removeObject(forKey: Self.visitorDataKey)
+        cacheLock.withLock {
+            streamCache.removeAll()
+            extractionFailureReasons.removeAll()
+        }
+        print("YouTubeService: сессия YouTube сброшена (visitorData и кэш ссылок)")
+    }
+
     func userFacingFailureMessage(for videoId: String) -> String {
         let reason = lastExtractionFailureReason(for: videoId) ?? ""
         let restricted = ["LOGIN_REQUIRED", "not a bot", "1 МБ", "AGE", "UNPLAYABLE", "ERROR"]
@@ -347,7 +359,8 @@ class YouTubeService: ObservableObject {
         request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(String(client.id), forHTTPHeaderField: "X-YouTube-Client-Name")
         request.setValue(client.version, forHTTPHeaderField: "X-YouTube-Client-Version")
-        if let visitorData = UserDefaults.standard.string(forKey: "com.samvel.cloudmusicplayer.visitorData") {
+        let sentVisitor = UserDefaults.standard.string(forKey: Self.visitorDataKey)
+        if let visitorData = sentVisitor {
             request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
         }
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
@@ -368,6 +381,12 @@ class YouTubeService: ObservableObject {
                 let reason = playability?["reason"] as? String ?? ""
                 print("YouTubeService: InnerTube \(client.name) → \(playabilityStatus) \(reason) для \(videoId)")
                 cacheLock.withLock { extractionFailureReasons[videoId] = "\(playabilityStatus): \(reason)" }
+                // «Подтвердите, что вы не бот» с нашим идентификатором посетителя: YouTube мог пометить
+                // именно его (тогда смена сети не помогает) — дальше обходимся без него
+                if playabilityStatus == "LOGIN_REQUIRED", sentVisitor != nil {
+                    UserDefaults.standard.removeObject(forKey: Self.visitorDataKey)
+                    print("YouTubeService: сбросили visitorData после LOGIN_REQUIRED")
+                }
                 return nil
             }
 
