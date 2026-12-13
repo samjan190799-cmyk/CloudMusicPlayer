@@ -549,7 +549,7 @@ struct AppleArtistView: View {
             detail = loaded
             failed = loaded == nil
             if let songs = loaded?.topSongs {
-                AppleSongPlayback.shared.prefetch(Array(songs.prefix(10)))
+                AppleSongPlayback.shared.prefetch(Array(songs.prefix(5)))
             }
         } catch {
             failed = true
@@ -620,7 +620,7 @@ struct ApplePlaylistView: View {
             detail = loaded
             failed = loaded == nil
             if let songs = loaded?.songs {
-                AppleSongPlayback.shared.prefetch(Array(songs.prefix(30)))
+                AppleSongPlayback.shared.prefetch(Array(songs.prefix(8)))
             }
         } catch {
             failed = true
@@ -653,7 +653,7 @@ final class AppleSearchModel: ObservableObject {
                 guard !Task.isCancelled else { return }
                 self?.results = found
                 self?.isLoading = false
-                AppleSongPlayback.shared.prefetch(Array(found.songs.prefix(5)))
+                AppleSongPlayback.shared.prefetch(Array(found.songs.prefix(3)))
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.isLoading = false

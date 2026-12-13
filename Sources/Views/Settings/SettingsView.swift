@@ -200,6 +200,17 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
             .disabled(history.entries.isEmpty)
+            SettingsDivider()
+            NavigationLink {
+                AppLogView()
+            } label: {
+                SettingsNavigationRow(
+                    title: "Журнал воспроизведения",
+                    subtitle: "Если песни не играют — скопируйте и пришлите",
+                    icon: "list.bullet.rectangle"
+                )
+            }
+            .buttonStyle(.plain)
         }
     }
 

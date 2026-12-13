@@ -102,6 +102,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
     /// «Сторож» конца трека: если позиция у самого конца перестала двигаться, переключаем на следующий.
     /// Нужен, когда поток обрывается у конца и плеер ждёт данных, так и не сообщив об окончании.
     private var endWatchdog: Timer?
+    /// Загрузка трека не должна крутиться вечно: через 35 с — понятная ошибка
+    private var loadingWatchdog: DispatchWorkItem?
     private var lastObservedTime: Double = -1
     private var lastProgressDate = Date()
     private var playerItemContext = 0
@@ -505,6 +507,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         timeScale = 1.0
         timeOffset = 0
         endHandled = false
+        startLoadingWatchdog(for: track)
         
         // Сброс старого плеера
         player?.pause()
@@ -734,6 +737,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                             self?.duration = resolved
                         }
                     }
+                    self?.loadingWatchdog?.cancel()
                     self?.updateNowPlayingInfo(for: track)
                     self?.playbackState = .playing
                     self?.isBuffering = false
@@ -1157,9 +1161,28 @@ class AudioPlayerManager: NSObject, ObservableObject {
         return parts.isEmpty ? nil : parts.joined(separator: "/")
     }
 
+    private func startLoadingWatchdog(for track: PlayerTrack) {
+        loadingWatchdog?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.currentTrack?.id == track.id, self.playbackState == .loading else { return }
+            print("AudioPlayer: ⏱ Трек не загрузился за 35 с: \(track.id) — \(track.title)")
+            self.player?.pause()
+            self.playbackState = .stopped
+            self.isBuffering = false
+            let isYouTube = track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги"
+            let explanation = isYouTube
+                ? YouTubeService.shared.userFacingFailureMessage(for: track.id)
+                : "Источник не ответил"
+            self.showPlaybackError("«\(track.title)» не загрузилась. \(explanation). Если так со всеми песнями — попробуйте другую сеть (Wi‑Fi ↔ мобильный интернет).")
+            self.endBackgroundTask()
+        }
+        loadingWatchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 35, execute: work)
+    }
+
     private func showPlaybackError(_ message: String) {
         playbackErrorMessage = message
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + (message.count > 80 ? 8 : 4)) { [weak self] in
             if self?.playbackErrorMessage == message {
                 self?.playbackErrorMessage = nil
             }

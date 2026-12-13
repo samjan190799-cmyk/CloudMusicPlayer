@@ -199,7 +199,7 @@ final class AppleSongPlayback: ObservableObject {
         HapticManager.shared.triggerImpact(style: .medium)
         TrackActions.playOrToggle(start, in: queue)
         lastQueueIDs = AudioPlayerManager.shared.activeQueue.map { $0.id }
-        resolvePlayingListInBackground()
+        resolvePlayingListInBackground(after: song)
     }
 
     /// Когда фоном нашлись новые пары, дополняем «Далее», если в плеере всё ещё наш список без ручных правок
@@ -218,37 +218,65 @@ final class AppleSongPlayback: ObservableObject {
     // MARK: Фоновый поиск пар
 
     /// Заранее найти пары для списка на экране (чарт, альбом) — тогда песни стартуют мгновенно
-    func prefetch(_ songs: [AppleSong], limit: Int = 100) {
+    func prefetch(_ songs: [AppleSong], limit: Int = 8) {
         browseTask?.cancel()
+        guard !Self.isBackgroundPaused else { return }
         let pending = Array(songs.filter { resolved[$0.id] == nil }.prefix(limit))
         guard !pending.isEmpty else { return }
         browseTask = resolveTask(for: pending, afterBatch: nil)
     }
 
-    private func resolvePlayingListInBackground() {
+    private func resolvePlayingListInBackground(after song: AppleSong) {
         playingTask?.cancel()
-        let pending = playingList.filter { resolved[$0.id] == nil }
+        guard !Self.isBackgroundPaused else { return }
+        let start = (playingList.firstIndex(of: song) ?? -1) + 1
+        guard start < playingList.count else { return }
+        let pending = Array(playingList[start...].filter { resolved[$0.id] == nil }.prefix(8))
         guard !pending.isEmpty else { return }
         playingTask = resolveTask(for: pending) { [weak self] in self?.refreshUpNext() }
     }
 
-    /// По 3 запроса одновременно, сверху вниз
+    /// После сбоев запросов фоновый поиск отдыхает: много запросов подряд YouTube принимает за бота
+    private static var backgroundPausedUntil: Date? = nil
+    private static let pauseLock = NSLock()
+
+    private static var isBackgroundPaused: Bool {
+        pauseLock.withLock { (backgroundPausedUntil ?? .distantPast) > Date() }
+    }
+
+    private static func pauseBackground() {
+        pauseLock.withLock { backgroundPausedUntil = Date().addingTimeInterval(600) }
+        print("AppleSongPlayback: фоновый поиск пар на YouTube приостановлен на 10 минут (сбои запросов)")
+    }
+
+    /// По 2 запроса одновременно, сверху вниз, с паузой между парами.
+    /// В фоне — только поиск песен YouTube Music (клипы и обычный YouTube — по нажатию)
     private func resolveTask(for pending: [AppleSong], afterBatch: (() -> Void)?) -> Task<Void, Never> {
         let model = self
         return Task {
             var index = 0
+            var failures = 0
             while index < pending.count {
-                if Task.isCancelled { return }
-                let batch = Array(pending[index..<min(index + 3, pending.count)])
-                await withTaskGroup(of: Void.self) { group in
+                if Task.isCancelled || Self.isBackgroundPaused { return }
+                let batch = Array(pending[index..<min(index + 2, pending.count)])
+                let reached = await withTaskGroup(of: Bool.self) { group -> Int in
                     for song in batch {
-                        group.addTask { _ = await model.resolve(song) }
+                        group.addTask { await model.resolveDetailed(song, thorough: false).reachable }
                     }
+                    var count = 0
+                    for await ok in group where ok { count += 1 }
+                    return count
+                }
+                failures = reached == 0 ? failures + 1 : 0
+                if failures >= 2 {
+                    Self.pauseBackground()
+                    return
                 }
                 index += batch.count
                 if let afterBatch = afterBatch {
                     await MainActor.run { afterBatch() }
                 }
+                try? await Task.sleep(nanoseconds: 400_000_000)
             }
         }
     }
@@ -261,7 +289,8 @@ final class AppleSongPlayback: ObservableObject {
     }
 
     /// Ищет пару на YouTube. `reachable == false` — YouTube не ответил ни на один запрос (сеть), а не «не нашли»
-    private func resolveDetailed(_ song: AppleSong) async -> (track: YouTubeTrack?, reachable: Bool) {
+    /// `thorough == false` (фон): только поиск песен YouTube Music, без клипов и обычного YouTube
+    private func resolveDetailed(_ song: AppleSong, thorough: Bool = true) async -> (track: YouTubeTrack?, reachable: Bool) {
         let known: YouTubeTrack? = await MainActor.run { self.resolved[song.id] }
         if let known = known { return (known, true) }
 
@@ -272,6 +301,9 @@ final class AppleSongPlayback: ObservableObject {
         where !queries.contains(query) {
             queries.append(query)
         }
+        if !thorough {
+            queries = Array(queries.prefix(1))
+        }
 
         var reachable = false
         var loose: [YouTubeTrack] = []
@@ -280,7 +312,7 @@ final class AppleSongPlayback: ObservableObject {
         // 1. Песни YouTube Music: сначала «исполнитель + название без feat.», потом полные варианты
         for query in queries {
             var result = await YouTubeService.shared.searchMusicSongs(query: query)
-            if result == nil {
+            if result == nil && thorough {
                 // Сбой сети или лимит — одна повторная попытка
                 try? await Task.sleep(nanoseconds: 800_000_000)
                 result = await YouTubeService.shared.searchMusicSongs(query: query)
@@ -293,6 +325,11 @@ final class AppleSongPlayback: ObservableObject {
                 break
             }
             if loose.isEmpty { loose = top }
+        }
+
+        // В фоне на этом останавливаемся: точной пары нет — найдём по нажатию
+        if !thorough && best == nil {
+            return (nil, reachable)
         }
 
         // 2. Видео YouTube Music (клипы, если песни в каталоге нет)
