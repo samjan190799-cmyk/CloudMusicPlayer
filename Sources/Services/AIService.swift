@@ -9,9 +9,14 @@ enum AIProvider: String, CaseIterable {
         switch self {
         case .gemini: return "Gemini 3.5 Flash"
         case .chatgpt: return "GPT-5"
-        case .claude: return "Claude 5 Sonnet"
+        case .claude: return "Claude Sonnet 5.5"
         }
     }
+
+    /// Модели (общие для очистки названий и ассистента)
+    static let geminiModel = "gemini-3.5-flash"
+    static let openAIModel = "gpt-5"
+    static let claudeModel = "claude-sonnet-5-5"
 }
 
 /// Сервис интеграции ИИ для обработки названий и метаданных
@@ -41,7 +46,7 @@ class AIService {
             return
         }
         
-        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=\(apiKey)"
+        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(AIProvider.geminiModel):generateContent?key=\(apiKey)"
         guard let url = URL(string: urlString) else {
             completion(nil, nil)
             return
@@ -100,7 +105,7 @@ class AIService {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         
         let requestBody: [String: Any] = [
-            "model": "gpt-5",
+            "model": AIProvider.openAIModel,
             "messages": [
                 ["role": "user", "content": prompt]
             ],
@@ -145,7 +150,7 @@ class AIService {
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         
         let requestBody: [String: Any] = [
-            "model": "claude-5-sonnet",
+            "model": AIProvider.claudeModel,
             "max_tokens": 150,
             "messages": [
                 ["role": "user", "content": prompt]

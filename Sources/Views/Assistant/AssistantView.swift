@@ -1,0 +1,417 @@
+import SwiftUI
+
+/// Вкладка «Ассистент»: чат, который отвечает на вопросы о музыке и собирает любые плейлисты
+struct AssistantView: View {
+    @ObservedObject private var assistant = MusicAssistant.shared
+    @Environment(\.accent) private var accent
+    @State private var draft = ""
+    @FocusState private var inputFocused: Bool
+
+    private let suggestions = [
+        "Собери плейлист для пробежки",
+        "Что-то похожее на мою любимую музыку",
+        "Русский рок 2000-х",
+        "Спокойная музыка для работы",
+        "Лучшие песни Eminem",
+        "Что послушать вечером под дождь?",
+        "Расскажи историю песни «Bohemian Rhapsody»"
+    ]
+
+    var body: some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        header
+
+                        if assistant.messages.isEmpty {
+                            welcome
+                        }
+
+                        ForEach(assistant.messages) { message in
+                            MessageBubble(message: message)
+                                .id(message.id)
+                        }
+
+                        if assistant.isThinking {
+                            ThinkingBubble()
+                                .id("thinking")
+                        }
+
+                        Color.clear.frame(height: 8).id("bottom")
+                    }
+                    .padding(.top, 8)
+                }
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: assistant.messages.count) { _ in
+                    withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+                .onChange(of: assistant.isThinking) { _ in
+                    withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+                .onAppear {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                inputBar
+            }
+            .background(AppBackground())
+            .hiddenNavigationBar()
+        }
+    }
+
+    // MARK: Шапка
+
+    private var header: some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Ассистент")
+                    .font(.appLargeTitle)
+                    .foregroundColor(Palette.textPrimary)
+                Text(assistant.hasAI ? assistant.provider.displayName : "Простой режим — без ИИ")
+                    .font(.appCaption)
+                    .foregroundColor(Palette.textTertiary)
+            }
+            Spacer()
+            Menu {
+                Button {
+                    AppRouter.shared.isSettingsPresented = true
+                } label: {
+                    Label("Настройки ИИ", systemImage: "gearshape")
+                }
+                if !assistant.messages.isEmpty {
+                    Button(role: .destructive) {
+                        assistant.clear()
+                    } label: {
+                        Label("Очистить чат", systemImage: "trash")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundColor(Palette.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .glass(cornerRadius: 22)
+            }
+        }
+        .padding(.horizontal, Metrics.screenPadding)
+    }
+
+    // MARK: Приветствие
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 48, height: 48)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(LinearGradient(colors: [accent, accent.opacity(0.65)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    )
+                Text("Спросите что угодно о музыке или попросите собрать плейлист — под настроение, занятие, жанр или «как вот эта песня».")
+                    .font(.appBody)
+                    .foregroundColor(Palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !assistant.hasAI {
+                    Text("Для умных ответов добавьте ключ ИИ (Gemini, ChatGPT или Claude) в Настройках → ИИ. Без ключа ассистент только ищет по Apple Music.")
+                        .font(.appCaption)
+                        .foregroundColor(Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glass(cornerRadius: 22)
+            .padding(.horizontal, Metrics.screenPadding)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(suggestions, id: \.self) { suggestion in
+                        Button {
+                            assistant.send(suggestion)
+                        } label: {
+                            Text(suggestion)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(Palette.textPrimary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .glass(cornerRadius: 18, shadow: false)
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                    }
+                }
+                .padding(.horizontal, Metrics.screenPadding)
+            }
+        }
+    }
+
+    // MARK: Ввод
+
+    private var inputBar: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField("Спросите или попросите плейлист…", text: $draft, axis: .vertical)
+                .lineLimit(1...4)
+                .font(.appBody)
+                .foregroundColor(Palette.textPrimary)
+                .focused($inputFocused)
+                .submitLabel(.send)
+                .onSubmit(send)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .glass(cornerRadius: 22, shadow: false)
+
+            Button(action: send) {
+                Image(systemName: assistant.isThinking ? "hourglass" : "arrow.up")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(canSend ? accent : Palette.textTertiary))
+            }
+            .disabled(!canSend)
+            .accessibilityLabel("Отправить")
+        }
+        .padding(.horizontal, Metrics.screenPadding)
+        .padding(.vertical, 8)
+    }
+
+    private var canSend: Bool {
+        !assistant.isThinking && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func send() {
+        guard canSend else { return }
+        let text = draft
+        draft = ""
+        assistant.send(text)
+    }
+}
+
+// MARK: - Сообщения
+
+private struct MessageBubble: View {
+    let message: ChatMessage
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 10) {
+            if !message.text.isEmpty {
+                Text(message.text)
+                    .font(.appBody)
+                    .foregroundColor(message.role == .user ? .white : (message.isError ? Palette.danger : Palette.textPrimary))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(bubbleBackground)
+                    .frame(maxWidth: 320, alignment: message.role == .user ? .trailing : .leading)
+            }
+            if message.playlist != nil {
+                AssistantPlaylistCard(message: message)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
+        .padding(.horizontal, Metrics.screenPadding)
+    }
+
+    @ViewBuilder
+    private var bubbleBackground: some View {
+        if message.role == .user {
+            RoundedRectangle(cornerRadius: 20, style: .continuous).fill(accent)
+        } else {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Palette.glassFill))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Palette.glassEdge, lineWidth: 1))
+        }
+    }
+}
+
+private struct ThinkingBubble: View {
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { context in
+            let phase = context.date.timeIntervalSinceReferenceDate * 3
+            HStack(spacing: 6) {
+                ForEach(0..<3) { index in
+                    Circle()
+                        .fill(Palette.textSecondary)
+                        .frame(width: 8, height: 8)
+                        .opacity(0.35 + 0.65 * max(0, sin(phase - Double(index) * 0.8)))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .glass(cornerRadius: 20, shadow: false)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Metrics.screenPadding)
+    }
+}
+
+// MARK: - Карточка плейлиста
+
+private struct AssistantPlaylistCard: View {
+    let message: ChatMessage
+
+    @ObservedObject private var assistant = MusicAssistant.shared
+    @Environment(\.accent) private var accent
+    @State private var expanded = false
+
+    var body: some View {
+        if let playlist = message.playlist {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 12) {
+                    mosaic(playlist.songs)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(playlist.name)
+                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                            .foregroundColor(Palette.textPrimary)
+                            .lineLimit(2)
+                        if !playlist.description.isEmpty {
+                            Text(playlist.description)
+                                .font(.appCaption)
+                                .foregroundColor(Palette.textSecondary)
+                                .lineLimit(2)
+                        }
+                        Text(statusLine(playlist))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(Palette.textTertiary)
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                if !playlist.songs.isEmpty {
+                    HStack(spacing: 8) {
+                        actionButton("Слушать", icon: "play.fill", filled: true) {
+                            assistant.play(message)
+                        }
+                        actionButton("", icon: "shuffle", filled: false) {
+                            assistant.play(message, shuffle: true)
+                        }
+                        saveButton(playlist)
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.25)) { expanded.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(expanded ? "Скрыть песни" : "Показать песни")
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(accent)
+                    }
+                    .buttonStyle(.plain)
+
+                    if expanded {
+                        VStack(spacing: 2) {
+                            ForEach(Array(playlist.songs.enumerated()), id: \.element.id) { index, song in
+                                AppleSongRow(song: song, number: index + 1) {
+                                    AudioPlayerManager.shared.isShuffleEnabled = false
+                                    AppleSongPlayback.shared.play(playlist.songs, at: index)
+                                }
+                            }
+                        }
+                    }
+                } else if playlist.isResolved {
+                    Text("Песни не нашлись в Apple Music — попробуйте переформулировать просьбу.")
+                        .font(.appCaption)
+                        .foregroundColor(Palette.textSecondary)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glass(cornerRadius: 22)
+        }
+    }
+
+    private func statusLine(_ playlist: AssistantPlaylist) -> String {
+        if !playlist.isResolved {
+            return "Ищем в Apple Music… \(playlist.songs.count) из \(playlist.requested.count)"
+        }
+        let total = playlist.songs.reduce(0) { $0 + $1.durationSeconds }
+        var parts = [Formatters.tracks(playlist.songs.count)]
+        if total > 0 { parts.append(Formatters.longDuration(Double(total))) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func mosaic(_ songs: [AppleSong]) -> some View {
+        let covers = Array(songs.prefix(4))
+        return Group {
+            if covers.count >= 4 {
+                VStack(spacing: 2) {
+                    HStack(spacing: 2) {
+                        cover(covers[0])
+                        cover(covers[1])
+                    }
+                    HStack(spacing: 2) {
+                        cover(covers[2])
+                        cover(covers[3])
+                    }
+                }
+            } else if let first = covers.first {
+                ArtworkView(artwork: first.artworkKey, cornerRadius: 0, maxPixel: 300)
+            } else {
+                ZStack {
+                    LinearGradient(colors: [accent, accent.opacity(0.6)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundColor(.white)
+                }
+            }
+        }
+        .frame(width: 76, height: 76)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func cover(_ song: AppleSong) -> some View {
+        ArtworkView(artwork: song.artworkKey, cornerRadius: 0, maxPixel: 160)
+            .frame(width: 37, height: 37)
+    }
+
+    private func actionButton(_ title: String, icon: String, filled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                if !title.isEmpty {
+                    Text(title)
+                }
+            }
+            .font(.system(size: 14, weight: .bold))
+            .foregroundColor(filled ? .white : Palette.textPrimary)
+            .padding(.horizontal, title.isEmpty ? 12 : 16)
+            .frame(height: 38)
+            .background(Capsule().fill(filled ? accent : Palette.highlight))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    @ViewBuilder
+    private func saveButton(_ playlist: AssistantPlaylist) -> some View {
+        if assistant.savingMessageID == message.id {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .scaleEffect(0.8)
+                Text("Сохраняем")
+            }
+            .font(.system(size: 14, weight: .bold))
+            .foregroundColor(Palette.textSecondary)
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+        } else if playlist.savedPlaylistID != nil {
+            Label("В медиатеке", systemImage: "checkmark")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundColor(Palette.textSecondary)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+        } else {
+            actionButton("Сохранить", icon: "plus", filled: false) {
+                assistant.saveToLibrary(message)
+            }
+        }
+    }
+}

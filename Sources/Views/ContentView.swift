@@ -102,6 +102,8 @@ struct ContentView: View {
             HomeView()
         case .search:
             ExploreView()
+        case .assistant:
+            AssistantView()
         case .library:
             LibraryView()
         case .cloud:

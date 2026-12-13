@@ -99,9 +99,10 @@ class PlaylistManager: ObservableObject {
         }
     }
     
-    /// Создание нового плейлиста
-    func createPlaylist(name: String) {
-        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    /// Создание нового плейлиста; возвращает его id
+    @discardableResult
+    func createPlaylist(name: String) -> UUID? {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let newPlaylist = Playlist(
             id: UUID(),
             name: name,
@@ -110,6 +111,7 @@ class PlaylistManager: ObservableObject {
         )
         playlists.append(newPlaylist)
         savePlaylists()
+        return newPlaylist.id
     }
     
     /// Установка кастомного фото/обложки для плейлиста

@@ -4,6 +4,7 @@ import SwiftUI
 enum AppTab: Int, CaseIterable, Identifiable {
     case home
     case search
+    case assistant
     case library
     case cloud
 
@@ -13,6 +14,7 @@ enum AppTab: Int, CaseIterable, Identifiable {
         switch self {
         case .home: return "Главная"
         case .search: return "Поиск"
+        case .assistant: return "Ассистент"
         case .library: return "Медиатека"
         case .cloud: return "Облако"
         }
@@ -22,6 +24,7 @@ enum AppTab: Int, CaseIterable, Identifiable {
         switch self {
         case .home: return "house.fill"
         case .search: return "magnifyingglass"
+        case .assistant: return "sparkles"
         case .library: return "square.stack.fill"
         case .cloud: return "cloud.fill"
         }
