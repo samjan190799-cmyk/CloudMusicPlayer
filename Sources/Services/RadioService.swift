@@ -10,6 +10,9 @@ struct RadioStation: Identifiable, Hashable {
         case genre(String)
         /// Настроение: поисковый запрос для плейлистов Apple Music
         case mood(String)
+        /// Музыка страны: чарт жанра в её витрине + редакционные плейлисты Apple по запросу
+        /// (у Apple Music нет жанра «русская поп-музыка», а чарт поп-музыки России — почти весь русский)
+        case regional(genre: String, storefront: String, playlists: String)
     }
 
     let id: String
@@ -22,7 +25,7 @@ struct RadioStation: Identifiable, Hashable {
 
     var caption: String {
         switch kind {
-        case .genre: return "Радио по жанру"
+        case .genre, .regional: return "Радио по жанру"
         case .mood: return "Радио под настроение"
         }
     }
@@ -45,8 +48,14 @@ struct RadioStation: Identifiable, Hashable {
         RadioStation(id: "m" + id, title: title, kind: .mood(term), colors: [rgb(a), rgb(b)])
     }
 
-    /// Жанры Apple Music (id из каталога) с русскими названиями
+    private static func regional(_ id: String, _ title: String, genre: String, storefront: String, playlists: String, _ a: UInt32, _ b: UInt32) -> RadioStation {
+        RadioStation(id: "r" + id, title: title, kind: .regional(genre: genre, storefront: storefront, playlists: playlists), colors: [rgb(a), rgb(b)])
+    }
+
+    /// Жанры Apple Music (id из каталога) с русскими названиями; первыми — русская музыка
     static let genres: [RadioStation] = [
+        regional("rupop", "Русский поп", genre: "14", storefront: "ru", playlists: "Русская поп-музыка", 0xF08AA8, 0xB77BE0),
+        regional("rurap", "Русский рэп", genre: "18", storefront: "ru", playlists: "Русский рэп", 0x6C7FD8, 0x3E4F9E),
         genre("18", "Хип-хоп", 0x8E7CF0, 0x5B8DEF),
         genre("14", "Поп", 0xF29BB8, 0xE86F8E),
         genre("21", "Рок", 0xE07A5F, 0xB5523B),
@@ -178,7 +187,7 @@ final class RadioPlayer: ObservableObject {
             await MainActor.run {
                 let available = RadioStation.genres.filter { station in
                     if case .genre(let id) = station.kind { return ids.contains(id) }
-                    return false
+                    return true
                 }
                 if available.count >= 4 {
                     self?.genres = available
@@ -206,14 +215,22 @@ final class RadioPlayer: ObservableObject {
             return await genreSongs(id)
         case .mood(let term):
             return await moodSongs(term)
+        case .regional(let genre, let front, let term):
+            // Чарт жанра в витрине страны + редакционные плейлисты, без повторов
+            var songs = await genreSongs(genre, storefronts: [front])
+            var seen = Set(songs.map { $0.id })
+            for song in await moodSongs(term) where seen.insert(song.id).inserted {
+                songs.append(song)
+            }
+            return songs
         }
     }
 
-    /// Жанровые чарты: страна пользователя + США для разнообразия
-    private static func genreSongs(_ genreID: String) async -> [AppleSong] {
+    /// Жанровые чарты: по умолчанию страна пользователя + США для разнообразия
+    private static func genreSongs(_ genreID: String, storefronts custom: [String]? = nil) async -> [AppleSong] {
         var songs: [AppleSong] = []
         var seen = Set<String>()
-        let storefronts = storefront == "us" ? ["us"] : [storefront, "us"]
+        let storefronts = custom ?? (storefront == "us" ? ["us"] : [storefront, "us"])
         for front in storefronts {
             var path: String? = "/v1/catalog/\(front)/charts?types=songs&genre=\(genreID)&limit=50"
             for _ in 0..<2 {
