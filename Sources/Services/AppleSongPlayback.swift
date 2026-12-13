@@ -311,7 +311,8 @@ final class AppleSongPlayback: ObservableObject {
 
         // 1. Песни YouTube Music: сначала «исполнитель + название без feat.», потом полные варианты
         for query in queries {
-            var result = await YouTubeService.shared.searchMusicSongs(query: query)
+            // Фоновые запросы — без идентификатора посетителя (см. searchMusicSongs)
+            var result = await YouTubeService.shared.searchMusicSongs(query: query, anonymous: !thorough)
             if result == nil && thorough {
                 // Сбой сети или лимит — одна повторная попытка
                 try? await Task.sleep(nanoseconds: 800_000_000)

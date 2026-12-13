@@ -613,6 +613,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     print("AudioPlayer: ОШИБКА — не удалось получить аудио URL для трека \(track.id)")
                     DispatchQueue.main.async {
                         guard self.currentTrack?.id == track.id else { return }
+                        if self.healSessionAndRetry(track) { return }
                         self.playbackState = .stopped
                         self.isBuffering = false
                         let explanation = YouTubeService.shared.userFacingFailureMessage(for: track.id)
@@ -1161,11 +1162,31 @@ class AudioPlayerManager: NSObject, ObservableObject {
         return parts.isEmpty ? nil : parts.joined(separator: "/")
     }
 
+    /// Самовосстановление: YouTube иногда помечает идентификатор посетителя как «бота» — тогда звук
+    /// перестаёт грузиться у всех песен, а смена сети не помогает. Сбрасываем сессию и пробуем ещё раз
+    /// (не чаще раза в 5 минут и один раз на трек).
+    private var lastSessionHeal: Date = .distantPast
+    private var healedTrackID: String?
+
+    private func healSessionAndRetry(_ track: PlayerTrack) -> Bool {
+        guard track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги",
+              healedTrackID != track.id,
+              Date().timeIntervalSince(lastSessionHeal) > 300 else { return false }
+        lastSessionHeal = Date()
+        healedTrackID = track.id
+        print("AudioPlayer: 🩹 Звук не получен — сбрасываем сессию YouTube и пробуем ещё раз: \(track.id)")
+        YouTubeService.shared.resetSession()
+        AppRouter.shared.showToast("Обновляем соединение с YouTube…", icon: "arrow.clockwise")
+        loadAndPlay(track: track)
+        return true
+    }
+
     private func startLoadingWatchdog(for track: PlayerTrack) {
         loadingWatchdog?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.currentTrack?.id == track.id, self.playbackState == .loading else { return }
             print("AudioPlayer: ⏱ Трек не загрузился за 35 с: \(track.id) — \(track.title)")
+            if self.healSessionAndRetry(track) { return }
             self.player?.pause()
             self.playbackState = .stopped
             self.isBuffering = false

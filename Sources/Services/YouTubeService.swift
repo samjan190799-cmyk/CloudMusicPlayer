@@ -914,7 +914,9 @@ class YouTubeService: ObservableObject {
     }
 
     /// Запрос к поиску YouTube Music с фильтром «Песни». Возвращает nil при сетевой ошибке.
-    func searchMusicSongs(query: String, continuation: String? = nil) async -> (tracks: [YouTubeTrack], nextToken: String?)? {
+    /// `anonymous`: без идентификатора посетителя — для фоновых запросов, чтобы не «засвечивать»
+    /// идентификатор, с которым приложение получает звук
+    func searchMusicSongs(query: String, continuation: String? = nil, anonymous: Bool = false) async -> (tracks: [YouTubeTrack], nextToken: String?)? {
         var urlString = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
         if let token = continuation {
             let encoded = Self.encodeQueryValue(token)
@@ -928,7 +930,7 @@ class YouTubeService: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
         request.setValue("https://music.youtube.com/", forHTTPHeaderField: "Referer")
-        if let visitorData = UserDefaults.standard.string(forKey: "com.samvel.cloudmusicplayer.visitorData") {
+        if !anonymous, let visitorData = UserDefaults.standard.string(forKey: Self.visitorDataKey) {
             request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
         }
 
