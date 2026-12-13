@@ -4,6 +4,7 @@ import SwiftUI
 /// Тап или свайп вверх — открыть плеер, свайп влево/вправо — следующий/предыдущий трек.
 struct MiniPlayerView: View {
     @ObservedObject private var appleInfo = NowPlayingAppleInfo.shared
+    @ObservedObject private var playlists = PlaylistManager.shared
     static let height: CGFloat = 66
 
     @ObservedObject private var player = AudioPlayerManager.shared
@@ -52,6 +53,8 @@ struct MiniPlayerView: View {
 
             Spacer(minLength: 4)
 
+            favoriteButton(for: track)
+
             playPauseButton
 
             Button {
@@ -93,6 +96,25 @@ struct MiniPlayerView: View {
         .gesture(swipeGesture)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Сейчас играет: \(display.title), \(display.artist)")
+    }
+
+    /// ♥ прямо в мини-плеере — отметить понравившуюся песню (например, на радио), не открывая плеер
+    private func favoriteButton(for track: PlayerTrack) -> some View {
+        let isFavorite = playlists.isTrackFavorite(trackId: track.id)
+        return Button {
+            playlists.toggleFavorite(track: track.toPlaylistTrack())
+            HapticManager.shared.triggerImpact(style: .light)
+            AppRouter.shared.showToast(isFavorite ? "Убрано из избранного" : "Добавлено в избранное", icon: isFavorite ? "heart.slash" : "heart.fill")
+        } label: {
+            Image(systemName: isFavorite ? "heart.fill" : "heart")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundColor(isFavorite ? tint : Palette.textSecondary)
+                .frame(width: 36, height: 44)
+                .scaleEffect(isFavorite ? 1.05 : 1)
+                .animation(.spring(response: 0.3, dampingFraction: 0.6), value: isFavorite)
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.85))
+        .accessibilityLabel(isFavorite ? "Убрать из избранного" : "В избранное")
     }
 
     private var playPauseButton: some View {

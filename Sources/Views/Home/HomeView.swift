@@ -35,6 +35,8 @@ struct HomeView: View {
 
                     dailyMixHero(library: allTracks)
 
+                    RadioSection()
+
                     quickTiles(library: allTracks)
 
                     if allTracks.isEmpty && history.entries.isEmpty {

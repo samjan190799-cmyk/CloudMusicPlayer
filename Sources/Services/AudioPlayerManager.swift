@@ -1349,6 +1349,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         // Живые обложки: видео Apple Music для плеера и анимация на экране блокировки (iOS 26)
         MotionArtworkCenter.shared.trackChanged(track)
         NowPlayingAppleInfo.shared.trackChanged(track)
+        AppleSongPlayback.shared.currentTrackChanged(track.id)
         if let localCover = localCover {
             LockScreenMotion.apply(track: track, cover: localCover)
         }

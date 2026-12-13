@@ -1,0 +1,273 @@
+import Foundation
+import MusicKit
+import SwiftUI
+
+/// Радиостанция: бесконечный поток песен по жанру или настроению.
+/// Песни — из Apple Music (жанровые чарты страны, плейлисты Apple под настроение), звук — из YouTube.
+struct RadioStation: Identifiable, Hashable {
+    enum Kind: Hashable {
+        /// Жанр Apple Music (id жанра для чартов)
+        case genre(String)
+        /// Настроение: поисковый запрос для плейлистов Apple Music
+        case mood(String)
+    }
+
+    let id: String
+    let title: String
+    let kind: Kind
+    /// Два цвета градиента карточки
+    let colors: [Color]
+
+    var context: String { "radio:" + id }
+
+    var caption: String {
+        switch kind {
+        case .genre: return "Радио по жанру"
+        case .mood: return "Радио под настроение"
+        }
+    }
+
+    // MARK: Станции
+
+    private static func rgb(_ hex: UInt32) -> Color {
+        Color(
+            red: Double((hex >> 16) & 0xFF) / 255,
+            green: Double((hex >> 8) & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255
+        )
+    }
+
+    private static func genre(_ id: String, _ title: String, _ a: UInt32, _ b: UInt32) -> RadioStation {
+        RadioStation(id: "g" + id, title: title, kind: .genre(id), colors: [rgb(a), rgb(b)])
+    }
+
+    private static func mood(_ id: String, _ title: String, _ term: String, _ a: UInt32, _ b: UInt32) -> RadioStation {
+        RadioStation(id: "m" + id, title: title, kind: .mood(term), colors: [rgb(a), rgb(b)])
+    }
+
+    /// Жанры Apple Music (id из каталога) с русскими названиями
+    static let genres: [RadioStation] = [
+        genre("18", "Хип-хоп", 0x8E7CF0, 0x5B8DEF),
+        genre("14", "Поп", 0xF29BB8, 0xE86F8E),
+        genre("21", "Рок", 0xE07A5F, 0xB5523B),
+        genre("7", "Электроника", 0x4FC3D9, 0x3D7FD6),
+        genre("17", "Дэнс", 0xF2B05E, 0xEB7F4F),
+        genre("15", "R&B", 0xC08AE0, 0x8A5CC7),
+        genre("20", "Альтернатива", 0x7FB59C, 0x4E8A75),
+        genre("1153", "Метал", 0x6F7685, 0x3E4350),
+        genre("11", "Джаз", 0xD9A86C, 0xA9743F),
+        genre("5", "Классика", 0xB8A99A, 0x8C7B6B),
+        genre("24", "Регги", 0x8CC66D, 0xE0B94E),
+        genre("12", "Латино", 0xF08A5D, 0xD4507A),
+        genre("51", "K-Pop", 0xF5A3C7, 0x9B8CF2),
+        genre("16", "Саундтреки", 0x7C9CC9, 0x4D6A9C)
+    ]
+
+    /// Настроения: плейлисты Apple Music по запросу
+    static let moods: [RadioStation] = [
+        mood("chill", "Спокойное", "Chill", 0x8FC1D4, 0x6A9AC4),
+        mood("workout", "Бодрое", "Workout", 0xF0845C, 0xE2525C),
+        mood("party", "Вечеринка", "Party", 0xC77DF0, 0xF07DB0),
+        mood("focus", "Для работы", "Focus", 0x9DB4A0, 0x6C8E7B),
+        mood("drive", "В дорогу", "Road Trip", 0xF2C14E, 0xE88B4D),
+        mood("love", "Романтика", "Love Songs", 0xF2A0A8, 0xD9708A),
+        mood("sad", "Грустное", "Sad Songs", 0x8E9BB8, 0x5F6E8F),
+        mood("sleep", "Для сна", "Sleep", 0x7B7FC4, 0x4B4F8F)
+    ]
+}
+
+/// Играющее радио: набирает песни станции, перемешивает и подкладывает новые по мере прослушивания
+final class RadioPlayer: ObservableObject {
+    static let shared = RadioPlayer()
+
+    @Published private(set) var activeStation: RadioStation? = nil
+    @Published private(set) var loadingStationID: String? = nil
+    /// Жанры, для которых в стране пользователя есть чарт (сначала — все известные)
+    @Published private(set) var genres: [RadioStation] = RadioStation.genres
+
+    /// Песни станции, которые ещё не попали в очередь
+    private var pool: [AppleSong] = []
+    private var queuedIDs: Set<String> = []
+    private var genresLoaded = false
+    private var refilling = false
+
+    private init() {
+        AppleSongPlayback.shared.onNearEnd = { [weak self] context in
+            self?.refill(context: context)
+        }
+    }
+
+    /// Станция сейчас играет (а не просто была запущена раньше)
+    func isPlaying(_ station: RadioStation) -> Bool {
+        activeStation?.id == station.id
+            && AppleSongPlayback.shared.playingContext == station.context
+            && AppleSongPlayback.shared.currentTrackInPlayingList
+    }
+
+    /// Нажатие на карточку: запустить станцию или поставить её на паузу / продолжить
+    func toggle(_ station: RadioStation) {
+        if isPlaying(station), AudioPlayerManager.shared.currentTrack != nil {
+            AudioPlayerManager.shared.togglePlayPause()
+            return
+        }
+        start(station)
+    }
+
+    func start(_ station: RadioStation) {
+        guard loadingStationID == nil else { return }
+        loadingStationID = station.id
+        HapticManager.shared.triggerImpact(style: .medium)
+        Task { [weak self] in
+            let songs = await Self.loadSongs(for: station)
+            await MainActor.run {
+                guard let self = self else { return }
+                self.loadingStationID = nil
+                guard !songs.isEmpty else {
+                    AppRouter.shared.showToast("Радио «\(station.title)» сейчас недоступно", icon: "exclamationmark.triangle.fill")
+                    return
+                }
+                let shuffled = songs.shuffled()
+                let first = Array(shuffled.prefix(12))
+                self.pool = Array(shuffled.dropFirst(12))
+                self.queuedIDs = Set(first.map { $0.id })
+                self.activeStation = station
+                AudioPlayerManager.shared.isShuffleEnabled = false
+                AppleSongPlayback.shared.play(first, at: 0, context: station.context)
+                AppRouter.shared.showToast("Радио «\(station.title)»", icon: "dot.radiowaves.left.and.right")
+            }
+        }
+    }
+
+    /// Подложить ещё песен в конец (бесконечное радио)
+    private func refill(context: String) {
+        guard let station = activeStation, station.context == context, !refilling else { return }
+        if pool.count < 10 {
+            refilling = true
+            Task { [weak self] in
+                let more = await Self.loadSongs(for: station)
+                await MainActor.run {
+                    guard let self = self else { return }
+                    self.refilling = false
+                    // Всё уже звучало — начинаем круг заново, но в другом порядке
+                    let fresh = more.filter { !self.queuedIDs.contains($0.id) }
+                    self.pool.append(contentsOf: (fresh.isEmpty ? more : fresh).shuffled())
+                    if fresh.isEmpty { self.queuedIDs.removeAll() }
+                    self.pushFromPool(context: context)
+                }
+            }
+            return
+        }
+        pushFromPool(context: context)
+    }
+
+    private func pushFromPool(context: String) {
+        let batch = Array(pool.prefix(10))
+        pool.removeFirst(batch.count)
+        batch.forEach { queuedIDs.insert($0.id) }
+        AppleSongPlayback.shared.appendToPlayingList(batch, context: context)
+    }
+
+    // MARK: Жанры страны
+
+    /// Оставляем жанры, которые есть в каталоге страны (если ответ не пришёл — показываем все)
+    func loadGenresIfNeeded() {
+        guard !genresLoaded, MusicAuthorization.currentStatus == .authorized else { return }
+        genresLoaded = true
+        Task { [weak self] in
+            guard let ids = await Self.storefrontGenreIDs(), !ids.isEmpty else { return }
+            await MainActor.run {
+                let available = RadioStation.genres.filter { station in
+                    if case .genre(let id) = station.kind { return ids.contains(id) }
+                    return false
+                }
+                if available.count >= 4 {
+                    self?.genres = available
+                }
+            }
+        }
+    }
+
+    private static var storefront: String {
+        let region = AppleMusicChartsModel.shared.homeRegion
+        return region.isGlobal ? "us" : region.storefront
+    }
+
+    private static func storefrontGenreIDs() async -> Set<String>? {
+        guard let json = await get("/v1/catalog/\(storefront)/genres?limit=100"),
+              let data = json["data"] as? [[String: Any]] else { return nil }
+        return Set(data.compactMap { $0["id"] as? String })
+    }
+
+    // MARK: Песни станции
+
+    private static func loadSongs(for station: RadioStation) async -> [AppleSong] {
+        switch station.kind {
+        case .genre(let id):
+            return await genreSongs(id)
+        case .mood(let term):
+            return await moodSongs(term)
+        }
+    }
+
+    /// Жанровые чарты: страна пользователя + США для разнообразия
+    private static func genreSongs(_ genreID: String) async -> [AppleSong] {
+        var songs: [AppleSong] = []
+        var seen = Set<String>()
+        let storefronts = storefront == "us" ? ["us"] : [storefront, "us"]
+        for front in storefronts {
+            var path: String? = "/v1/catalog/\(front)/charts?types=songs&genre=\(genreID)&limit=50"
+            for _ in 0..<2 {
+                guard let current = path, let json = await get(current),
+                      let results = json["results"] as? [String: Any],
+                      let charts = results["songs"] as? [[String: Any]],
+                      let chart = charts.first else { break }
+                for song in parse(chart["data"] as? [[String: Any]] ?? []) where seen.insert(song.id).inserted {
+                    songs.append(song)
+                }
+                path = chart["next"] as? String
+            }
+        }
+        return songs
+    }
+
+    /// Настроение: несколько плейлистов Apple Music по запросу
+    private static func moodSongs(_ term: String) async -> [AppleSong] {
+        guard let results = try? await AppleCatalog.search(term, limit: 10) else { return [] }
+        let editorial = results.playlists.filter { $0.curator.localizedCaseInsensitiveContains("Apple Music") }
+        let playlists = Array((editorial.isEmpty ? results.playlists : editorial).prefix(3))
+        var songs: [AppleSong] = []
+        var seen = Set<String>()
+        for playlist in playlists {
+            guard let detail = try? await AppleCatalog.playlist(id: playlist.id) else { continue }
+            for song in detail.songs.prefix(100) where seen.insert(song.id).inserted {
+                songs.append(song)
+            }
+        }
+        return songs
+    }
+
+    private static func get(_ path: String) async -> [String: Any]? {
+        guard let url = URL(string: "https://api.music.apple.com" + path),
+              let response = try? await MusicDataRequest(urlRequest: URLRequest(url: url)).response() else { return nil }
+        return try? JSONSerialization.jsonObject(with: response.data) as? [String: Any]
+    }
+
+    private static func parse(_ items: [[String: Any]]) -> [AppleSong] {
+        items.compactMap { item in
+            guard (item["type"] as? String) == "songs",
+                  let id = item["id"] as? String,
+                  let attributes = item["attributes"] as? [String: Any],
+                  let title = attributes["name"] as? String,
+                  let artist = attributes["artistName"] as? String else { return nil }
+            let artwork = attributes["artwork"] as? [String: Any]
+            return AppleSong(
+                id: id,
+                title: title,
+                artist: artist,
+                album: attributes["albumName"] as? String,
+                durationSeconds: (attributes["durationInMillis"] as? Int ?? 0) / 1000,
+                artworkTemplate: artwork?["url"] as? String
+            )
+        }
+    }
+}

@@ -13,6 +13,7 @@ struct NowPlayingView: View {
     @AppStorage(MotionArtwork.settingKey) private var motionEnabled = true
     @ObservedObject private var motion = MotionArtworkCenter.shared
     @ObservedObject private var appleInfo = NowPlayingAppleInfo.shared
+    @ObservedObject private var radio = RadioPlayer.shared
     @Environment(\.accent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -261,6 +262,9 @@ struct NowPlayingView: View {
     }
 
     private func sourceTitle(for track: PlayerTrack) -> String {
+        if let station = radio.activeStation, radio.isPlaying(station) {
+            return "Радио · \(station.title)"
+        }
         let name = track.sourceName
         if name.contains("YouTube") { return "YouTube Music" }
         if name.contains("Google") { return "Google Диск" }

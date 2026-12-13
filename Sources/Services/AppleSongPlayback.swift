@@ -61,8 +61,12 @@ final class AppleSongPlayback: ObservableObject {
     /// Песни, которые сейчас ищем по нажатию
     @Published private(set) var resolving: Set<String> = []
 
-    /// Список, из которого сейчас играем (альбом, чарт, выдача)
+    /// Список, из которого сейчас играем (альбом, чарт, выдача, радио)
     private var playingList: [AppleSong] = []
+    /// Метка списка: радио помечает свой («radio:…»), чтобы пополнять его бесконечно
+    @Published private(set) var playingContext: String? = nil
+    /// Вызывается, когда до конца списка осталось мало песен (радио подкладывает новые)
+    var onNearEnd: ((String) -> Void)? = nil
     /// Очередь, которую мы отдали плееру (чтобы дополнять её, пока она не изменилась)
     private var lastQueueIDs: [String] = []
     private var playingTask: Task<Void, Never>? = nil
@@ -84,10 +88,11 @@ final class AppleSongPlayback: ObservableObject {
     // MARK: Воспроизведение
 
     /// Играть список с песни `index`; если пара на YouTube ещё не найдена — сначала ищем её
-    func play(_ songs: [AppleSong], at index: Int) {
+    func play(_ songs: [AppleSong], at index: Int, context: String? = nil) {
         guard songs.indices.contains(index) else { return }
         let song = songs[index]
         playingList = songs
+        playingContext = context
         if resolved[song.id] != nil {
             startPlayback(from: song)
             return
@@ -200,6 +205,38 @@ final class AppleSongPlayback: ObservableObject {
         TrackActions.playOrToggle(start, in: queue)
         lastQueueIDs = AudioPlayerManager.shared.activeQueue.map { $0.id }
         resolvePlayingListInBackground(after: song)
+    }
+
+    /// Сейчас играет песня из нашего списка (а не трек, запущенный из другого места)
+    var currentTrackInPlayingList: Bool {
+        guard let id = AudioPlayerManager.shared.currentTrack?.id else { return false }
+        return playingList.contains { resolved[$0.id]?.id == id }
+    }
+
+    /// Плеер перешёл к треку: ищем пары для следующих песен списка, а радио просит ещё песен
+    func currentTrackChanged(_ youTubeID: String) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.currentTrackChanged(youTubeID) }
+            return
+        }
+        guard let index = playingList.firstIndex(where: { resolved[$0.id]?.id == youTubeID }) else { return }
+        if let context = playingContext, playingList.count - index <= 6 {
+            onNearEnd?(context)
+        }
+        resolvePlayingListInBackground(after: playingList[index])
+    }
+
+    /// Дописать песни в конец играющего списка (радио)
+    func appendToPlayingList(_ songs: [AppleSong], context: String) {
+        guard playingContext == context else { return }
+        let known = Set(playingList.map { $0.id })
+        let fresh = songs.filter { !known.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        playingList.append(contentsOf: fresh)
+        if let current = AudioPlayerManager.shared.currentTrack,
+           let song = playingList.first(where: { resolved[$0.id]?.id == current.id }) {
+            resolvePlayingListInBackground(after: song)
+        }
     }
 
     /// Когда фоном нашлись новые пары, дополняем «Далее», если в плеере всё ещё наш список без ручных правок
