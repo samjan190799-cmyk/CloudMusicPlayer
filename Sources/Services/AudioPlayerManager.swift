@@ -85,12 +85,11 @@ class AudioPlayerManager: NSObject, ObservableObject {
     /// Следующий трек, подготовленный заранее: ссылка получена, поток открыт или короткий файл уже скачан.
     /// Тогда после окончания текущей песни следующая стартует без паузы на поиск и открытие потока.
     private var preparedNext: (trackID: String, item: AVPlayerItem)?
-    /// Файлы YouTube (DASH m4a) AVFoundation читает с метками времени вдвое больше настоящих
-    /// (213 с звука на шкале 0…426 с). Часы плеера при этом идут с обычной скоростью, звук играет
+    /// Файлы YouTube (DASH m4a) AVFoundation читает с длительностью вдвое больше настоящей
+    /// (213 с звука, а файл «длится» 426 с). Часы плеера идут с обычной скоростью, звук играет
     /// подряд и кончается на настоящей длине, дальше — тишина до «удвоенного» конца.
-    /// Перемотка же ищет по меткам: позиция звука `c` лежит на шкале в точке `c × timeScale`.
-    /// Поэтому: показываем `часы − timeOffset`, перематываем на `c × timeScale` с `timeOffset = c × (timeScale − 1)`,
-    /// а трек заканчиваем сами на настоящей длительности.
+    /// `timeScale = 2` отмечает такой файл: показываем настоящую длительность и заканчиваем трек на ней сами.
+    /// Перемотка — 1:1 (`timeOffset` остаётся 0; пересчёт «×2» уводил перемотку в тишину).
     private var timeScale: Double = 1.0
     private var timeOffset: Double = 0
     /// Конец уже обработан (чтобы не переключить трек дважды)
@@ -295,10 +294,11 @@ class AudioPlayerManager: NSObject, ObservableObject {
     /// Перемотка на указанное время (в секундах)
     func seek(to time: Double) {
         guard let player = player else { return }
-        let cmTime = CMTime(seconds: time * timeScale, preferredTimescale: 1000)
+        // Перемотка 1:1: плеер ищет место в файле YouTube правильно, хоть метки в нём и удвоены
+        let cmTime = CMTime(seconds: time, preferredTimescale: 1000)
         playbackState = .loading
         currentTime = time
-        timeOffset = time * (timeScale - 1)
+        timeOffset = 0
         endHandled = false
         player.seek(to: cmTime) { [weak self] finished in
             if finished {

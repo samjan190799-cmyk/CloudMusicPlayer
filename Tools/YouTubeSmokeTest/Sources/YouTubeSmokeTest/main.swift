@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import MediaToolbox
 
 // Смоук-тест YouTube-части CloudMusicPlayer на реальной сети.
 // Прогоняет НАСТОЯЩИЙ YouTubeService приложения: поиск, пагинацию, чарты, извлечение аудиопотока
@@ -888,6 +889,131 @@ if let fallbackURL = await service.fallbackAudioURL(for: "dQw4w9WgXcQ") {
     await verifyProxy(name: "резервный клиент", remote: fallbackURL)
 } else {
     warn("Ссылка резервного клиента не получена — прокси на ней не проверен")
+}
+
+// MARK: - 5b. Что реально звучит в плеере на файле YouTube
+
+/// «Прослушка» после микшера: сколько кадров звука прошло, громкость и где это место на шкале файла
+final class AudioMeter {
+    let lock = NSLock()
+    var frames = 0
+    var energy: Double = 0
+    var samples = 0
+    var sourceStart: Double = -1
+
+    func reset() {
+        lock.lock(); frames = 0; energy = 0; samples = 0; sourceStart = -1; lock.unlock()
+    }
+
+    func snapshot() -> (frames: Int, rms: Double, source: Double) {
+        lock.lock(); defer { lock.unlock() }
+        return (frames, samples > 0 ? (energy / Double(samples)).squareRoot() : 0, sourceStart)
+    }
+}
+
+func attachMeter(to item: AVPlayerItem, track: AVAssetTrack) -> AudioMeter? {
+    let meter = AudioMeter()
+    var callbacks = MTAudioProcessingTapCallbacks(
+        version: kMTAudioProcessingTapCallbacksVersion_0,
+        clientInfo: Unmanaged.passRetained(meter).toOpaque(),
+        init: { _, clientInfo, storageOut in
+            storageOut.pointee = clientInfo
+        },
+        finalize: nil,
+        prepare: nil,
+        unprepare: nil,
+        process: { tap, frameCount, _, bufferList, framesOut, flagsOut in
+            var range = CMTimeRange()
+            let status = MTAudioProcessingTapGetSourceAudio(tap, frameCount, bufferList, flagsOut, &range, framesOut)
+            guard status == noErr else { return }
+            let meter = Unmanaged<AudioMeter>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+            var energy: Double = 0
+            var count = 0
+            for buffer in UnsafeMutableAudioBufferListPointer(bufferList) {
+                guard let data = buffer.mData else { continue }
+                let values = data.assumingMemoryBound(to: Float.self)
+                let total = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+                for index in 0..<total {
+                    energy += Double(values[index] * values[index])
+                }
+                count += total
+            }
+            meter.lock.lock()
+            meter.frames += Int(framesOut.pointee)
+            meter.energy += energy
+            meter.samples += count
+            if range.start.isNumeric { meter.sourceStart = range.start.seconds }
+            meter.lock.unlock()
+        }
+    )
+    var tap: MTAudioProcessingTap?
+    guard MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap) == noErr,
+          let created = tap else { return nil }
+    let parameters = AVMutableAudioMixInputParameters(track: track)
+    parameters.audioTapProcessor = created
+    let mix = AVMutableAudioMix()
+    mix.inputParameters = [parameters]
+    item.audioMix = mix
+    return meter
+}
+
+/// Где на шкале файла есть звук: перематываем 1:1 и «×2» и слушаем по 4 секунды
+func probeTimeline(_ remote: URL, name: String) async {
+    let durText = URLComponents(url: remote, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "dur" }?.value ?? ""
+    guard let dur = Double(durText), dur > 20 else {
+        warn("[\(name)] в ссылке нет dur — прослушка пропущена")
+        return
+    }
+    let partial = FileManager.default.temporaryDirectory.appendingPathComponent("probe-\(name).part")
+    let local = FileManager.default.temporaryDirectory.appendingPathComponent("probe-\(name).m4a")
+    try? FileManager.default.removeItem(at: local)
+    guard await RangedDownloader.download(from: remote, to: partial),
+          (try? FileManager.default.moveItem(at: partial, to: local)) != nil else {
+        warn("[\(name)] файл для прослушки не скачался")
+        return
+    }
+    defer { try? FileManager.default.removeItem(at: local) }
+
+    let asset = AVURLAsset(url: local)
+    guard let track = try? await asset.loadTracks(withMediaType: .audio).first else {
+        warn("[\(name)] нет звуковой дорожки")
+        return
+    }
+    let fileDuration = (try? await asset.load(.duration))?.seconds ?? 0
+    let item = AVPlayerItem(asset: asset)
+    guard let meter = attachMeter(to: item, track: track) else {
+        warn("[\(name)] прослушку (MTAudioProcessingTap) создать не удалось")
+        return
+    }
+    let player = AVPlayer(playerItem: item)
+    player.automaticallyWaitsToMinimizeStalling = false
+    player.play()
+    _ = await waitUntil(timeout: 15) { item.status != .unknown }
+    guard item.status == .readyToPlay else {
+        warn("[\(name)] плеер не готов: \(item.error?.localizedDescription ?? "")")
+        return
+    }
+    print(String(format: "   [%@] настоящая длина %.0f с, файл «длится» %.0f с", name, dur, fileDuration))
+    for (label, target) in [("с начала", 0.0), ("45% звука, 1:1", dur * 0.45), ("75% звука, 1:1", dur * 0.75), ("75% звука, ×2", dur * 1.5), ("95% файла", fileDuration * 0.95)] {
+        _ = await item.seek(to: CMTime(seconds: target, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+        player.play()
+        _ = await waitUntil(timeout: 1) { false }
+        meter.reset()
+        let clockStart = player.currentTime().seconds
+        _ = await waitUntil(timeout: 4) { false }
+        let snap = meter.snapshot()
+        let clockEnd = player.currentTime().seconds
+        print(String(format: "   [%@] %@: перемотка на %.0f с → часы %.1f→%.1f с, звука %.1f с, громкость %.4f, место на шкале файла %.1f с",
+                     name, label, target, clockStart, clockEnd, Double(snap.frames) / 44100.0, snap.rms, snap.source))
+    }
+    player.pause()
+}
+
+section("Звук плеера на файле YouTube (прослушка)")
+if let url = await audioURL(for: "dQw4w9WgXcQ") {
+    await probeTimeline(url, name: "YouTubeKit")
+} else {
+    warn("Ссылка не получена — прослушка пропущена")
 }
 
 // MARK: - 6. Объединение одновременных запросов
