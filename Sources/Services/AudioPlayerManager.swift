@@ -85,6 +85,9 @@ class AudioPlayerManager: NSObject, ObservableObject {
     /// Следующий трек, подготовленный заранее: ссылка получена, поток открыт или короткий файл уже скачан.
     /// Тогда после окончания текущей песни следующая стартует без паузы на поиск и открытие потока.
     private var preparedNext: (trackID: String, item: AVPlayerItem)?
+    /// Сколько секунд шкалы файла приходится на секунду звука. У файлов YouTube (DASH m4a)
+    /// метки времени вдвое больше настоящих: 213 с звука лежат на шкале 0…426 с — тогда 2
+    private var timeScale: Double = 1.0
     /// Настоящая длительность потоков YouTube (параметр `dur` в ссылке googlevideo), по id трека
     private var streamDurations: [String: Double] = [:]
     private let streamDurationsLock = NSLock()
@@ -278,7 +281,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
     /// Перемотка на указанное время (в секундах)
     func seek(to time: Double) {
         guard let player = player else { return }
-        let cmTime = CMTime(seconds: time, preferredTimescale: 1000)
+        let cmTime = CMTime(seconds: time * timeScale, preferredTimescale: 1000)
         playbackState = .loading
         currentTime = time
         player.seek(to: cmTime) { [weak self] finished in
@@ -483,6 +486,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         playbackState = .loading
         currentTime = 0.0
         duration = track.duration ?? 0.0
+        timeScale = 1.0
         
         // Сброс старого плеера
         player?.pause()
@@ -703,10 +707,13 @@ class AudioPlayerManager: NSObject, ObservableObject {
         item.publisher(for: \.status)
             .sink { [weak self] status in
                 if status == .readyToPlay {
-                    // Длительность: `dur` из ссылки потока, иначе файл/каталог (см. resolvedDuration —
+                    // Длительность: `dur` из ссылки потока, иначе файл/каталог (см. resolveTiming —
                     // файлы YouTube AVFoundation читает с удвоенной длительностью)
-                    if let resolved = self?.resolvedDuration(item: item, track: track) {
-                        self?.duration = resolved
+                    if let timing = self?.resolveTiming(item: item, track: track) {
+                        self?.timeScale = timing.scale
+                        if let resolved = timing.duration {
+                            self?.duration = resolved
+                        }
                     }
                     self?.updateNowPlayingInfo(for: track)
                     self?.playbackState = .playing
@@ -781,13 +788,13 @@ class AudioPlayerManager: NSObject, ObservableObject {
         timeObserverToken = player?.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self = self else { return }
             guard self.playbackState != .loading else { return }
-            let seconds = CMTimeGetSeconds(time)
+            let seconds = CMTimeGetSeconds(time) / self.timeScale
             if !seconds.isNaN {
                 self.currentTime = seconds
                 // Позиция ушла дальше длительности — значит, длительность занижена: берём из файла
                 if self.duration > 0, seconds > self.duration + 3,
                    let item = self.player?.currentItem {
-                    let itemDuration = CMTimeGetSeconds(item.duration)
+                    let itemDuration = CMTimeGetSeconds(item.duration) / self.timeScale
                     self.duration = itemDuration.isFinite && itemDuration > seconds ? itemDuration : seconds
                 }
                 // Сохраняем позицию каждые 2 секунды прослушивания
@@ -892,26 +899,27 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
     }
 
-    /// Длительность для экрана и «сторожа» конца.
-    /// AVFoundation читает файлы YouTube (DASH m4a) с длительностью вдвое больше настоящей
-    /// (213 с → 426 с), поэтому приоритет: `dur` из ссылки → длительность из каталога, если файл
-    /// показывает примерно вдвое больше → длительность файла → длительность из каталога.
-    private func resolvedDuration(item: AVPlayerItem, track: PlayerTrack) -> Double? {
+    /// Длительность для экрана и масштаб шкалы времени файла.
+    /// У файлов YouTube (DASH m4a) AVFoundation видит шкалу вдвое длиннее настоящей: и длительность,
+    /// и позиция идут ×2 (проверка на CI: `dur=213.089`, длительность файла и метки — 426 с,
+    /// по числу кадров — 213 с). Тогда делим время плеера на 2. Эталон — `dur` из ссылки,
+    /// а для скачанных и кэшированных файлов — длительность из каталога.
+    private func resolveTiming(item: AVPlayerItem, track: PlayerTrack) -> (duration: Double?, scale: Double) {
         let itemDuration = CMTimeGetSeconds(item.duration)
         let itemValid = itemDuration.isFinite && itemDuration > 1
         let stream = streamDurationsLock.withLock { streamDurations[track.id] }
-        if let stream = stream {
-            return stream
-        }
         let meta = track.duration ?? 0
-        if itemValid && meta > 1 {
-            let ratio = itemDuration / meta
-            if ratio > 1.8 && ratio < 2.2 {
-                return meta
+        let reference = stream ?? (meta > 1 ? meta : nil)
+
+        if itemValid, let reference = reference {
+            let ratio = itemDuration / reference
+            if ratio > 1.85 && ratio < 2.15 {
+                return (itemDuration / 2, 2)
             }
+            return (stream ?? itemDuration, 1)
         }
-        if itemValid { return itemDuration }
-        return meta > 0 ? meta : nil
+        if itemValid { return (itemDuration, 1) }
+        return (reference, 1)
     }
 
     private func startEndWatchdog() {
@@ -927,7 +935,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
 
     private func checkStuckAtEnd() {
         guard playbackState == .playing, let player = player, let item = player.currentItem else { return }
-        let now = CMTimeGetSeconds(player.currentTime())
+        let now = CMTimeGetSeconds(player.currentTime()) / timeScale
         guard now.isFinite else { return }
         if abs(now - lastObservedTime) > 0.05 {
             lastObservedTime = now
@@ -935,7 +943,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
             return
         }
         // Позиция стоит: если это у самого конца дольше 2 секунд — трек закончился
-        let itemDuration = CMTimeGetSeconds(item.duration)
+        let itemDuration = CMTimeGetSeconds(item.duration) / timeScale
         let total = duration > 0 ? duration : (itemDuration.isFinite ? itemDuration : 0)
         guard total > 0, now >= total - 2.5,
               Date().timeIntervalSince(lastProgressDate) >= 2.0 else { return }
