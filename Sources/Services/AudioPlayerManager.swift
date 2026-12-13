@@ -278,6 +278,13 @@ class AudioPlayerManager: NSObject, ObservableObject {
         loadAndPlay(track: track)
     }
     
+    /// Точная позиция сейчас (с учётом масштаба шкалы файла) — для подсветки строк текста
+    var preciseTime: Double {
+        guard let player = player, playbackState != .loading else { return currentTime }
+        let seconds = CMTimeGetSeconds(player.currentTime()) / timeScale
+        return seconds.isFinite ? seconds : currentTime
+    }
+
     /// Перемотка на указанное время (в секундах)
     func seek(to time: Double) {
         guard let player = player else { return }

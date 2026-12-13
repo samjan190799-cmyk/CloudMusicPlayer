@@ -21,6 +21,7 @@ struct NowPlayingView: View {
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
     @State private var showQueue = false
+    @State private var showLyrics = false
 
     /// Палитра экрана — из обложки (или спокойная нейтральная, если динамический цвет выключен)
     private var palette: ArtworkPalette {
@@ -52,6 +53,9 @@ struct NowPlayingView: View {
         }
         .offset(y: dragOffset)
         .gesture(dismissGesture)
+        .sheet(isPresented: $showLyrics) {
+            LyricsView(palette: palette)
+        }
         .sheet(isPresented: $showQueue) {
             QueueView()
                 .themed()
@@ -581,6 +585,18 @@ struct NowPlayingView: View {
             AirPlayButton()
                 .frame(width: 56, height: 40)
                 .accessibilityLabel("AirPlay")
+
+            Spacer()
+
+            Button {
+                showLyrics = true
+            } label: {
+                Image(systemName: "quote.bubble")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(Color.white.opacity(0.8))
+                    .frame(width: 56, height: 40)
+            }
+            .accessibilityLabel("Текст песни")
 
             Spacer()
 

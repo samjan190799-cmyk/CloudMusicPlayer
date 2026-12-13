@@ -406,6 +406,10 @@ struct ExploreView: View {
                 .onAppear {
                     appleSearch.search(trimmedQuery)
                 }
+                // Песни, которых нет в Apple Music, — с подписями и обложками YouTube
+                if scope == .all || scope == .songs {
+                    youTubeOnlySongs(limit: scope == .all ? 5 : 50)
+                }
                 // Каналы (лейблы, авторы) есть только на YouTube
                 if scope == .all {
                     musicCarousel(.channels)
@@ -526,6 +530,39 @@ struct ExploreView: View {
     }
 
     /// Песни из каталога YouTube Music: чистые названия, исполнители и длительность
+    /// Песни YouTube Music, которых нет среди песен Apple Music в выдаче
+    @ViewBuilder
+    private func youTubeOnlySongs(limit: Int) -> some View {
+        let appleSongs = appleSearch.results.songs
+        let extra = service.songs.filter { track in
+            let display = track.display
+            let title = AppleMusicCatalog.normalized(AppleSongPlayback.cleanTitle(display.title))
+            let artist = AppleMusicCatalog.normalized(AppleSongPlayback.primaryArtist(display.artist))
+            guard !title.isEmpty else { return false }
+            return !appleSongs.contains { song in
+                let appleTitle = AppleMusicCatalog.normalized(AppleSongPlayback.cleanTitle(song.title))
+                let appleArtist = AppleMusicCatalog.normalized(song.artist)
+                let sameTitle = appleTitle == title || appleTitle.hasPrefix(title) || title.hasPrefix(appleTitle)
+                return sameTitle && (artist.isEmpty || appleArtist.contains(artist) || artist.contains(appleArtist))
+            }
+        }
+        let shown = Array(extra.prefix(limit))
+        if !shown.isEmpty && !(appleSearch.isLoading && appleSongs.isEmpty) {
+            let queue = shown.map { youTubePlayerTrack($0) }
+            VStack(alignment: .leading, spacing: 12) {
+                SectionHeader(title: "Ещё на YouTube", subtitle: "Нет в выдаче Apple Music — подписи и обложки из YouTube")
+                LazyVStack(spacing: 2) {
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, track in
+                        onlineRow(track, playerTrack: queue[index], showsDuration: true) {
+                            play(queue[index], in: queue)
+                        }
+                    }
+                }
+                .padding(.horizontal, Metrics.screenPadding)
+            }
+        }
+    }
+
     private var songResults: some View {
         let songs = service.songs
         let queue = songs.map { youTubePlayerTrack($0) }

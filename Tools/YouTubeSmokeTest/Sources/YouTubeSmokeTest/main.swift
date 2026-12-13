@@ -634,6 +634,26 @@ for (artist, title) in [("Miyagi", "Бездна (feat. Эндшпиль)"), ("M
     check(!(short?.tracks.isEmpty ?? true) || !(full?.tracks.isEmpty ?? true), "Пара на YouTube для «\(artist) — \(title)»", "кратко: \(shortTop); полностью: \(fullTop)")
 }
 
+section("Тексты песен: LRCLIB")
+// Тот же запрос, что делает LyricsService в приложении
+for (artist, title) in [("Eminem", "Lose Yourself"), ("Imagine Dragons", "Believer")] {
+    var components = URLComponents(string: "https://lrclib.net/api/search")!
+    components.queryItems = [URLQueryItem(name: "track_name", value: title), URLQueryItem(name: "artist_name", value: artist)]
+    var request = URLRequest(url: components.url!)
+    request.timeoutInterval = 15
+    request.setValue("CloudPlayer iOS (lyrics via LRCLIB)", forHTTPHeaderField: "User-Agent")
+    if let result = try? await URLSession.shared.data(for: request),
+       let records = try? JSONSerialization.jsonObject(with: result.0) as? [[String: Any]] {
+        let status = (result.1 as? HTTPURLResponse)?.statusCode ?? -1
+        let synced = records.compactMap { $0["syncedLyrics"] as? String }.first { !$0.isEmpty } ?? ""
+        let stamped = synced.components(separatedBy: .newlines).filter { $0.hasPrefix("[") }.count
+        print("   «\(artist) — \(title)»: HTTP \(status), записей \(records.count), строк с таймкодами \(stamped)")
+        check(status == 200 && !records.isEmpty, "LRCLIB находит «\(artist) — \(title)»", "HTTP \(status), записей \(records.count)")
+    } else {
+        check(false, "LRCLIB отвечает на поиск «\(artist) — \(title)»", "сетевая ошибка или не JSON")
+    }
+}
+
 section("Чарты")
 let chartsLoaded = await waitUntil(timeout: 30) { !service.trendingTracks.isEmpty }
 check(chartsLoaded, "Чарты «\(service.selectedRegion.title)» загружены", "пусто")
