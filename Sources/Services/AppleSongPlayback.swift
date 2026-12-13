@@ -374,10 +374,18 @@ final class AppleSongPlayback: ObservableObject {
             song.durationSeconds == 0 || track.duration == 0 || abs(track.duration - song.durationSeconds) <= 20
         }
 
+        /// Обе длительности известны и почти равны
+        func sameLength(_ track: YouTubeTrack, within seconds: Int) -> Bool {
+            song.durationSeconds > 0 && track.duration > 0 && abs(track.duration - song.durationSeconds) <= seconds
+        }
+
+        // Похожее название у другого исполнителя («Не виновен, но прости») берём, только если совпадает длина
         let titled = candidates.first { titleMatches($0) && artistMatches($0) && durationClose($0) }
             ?? candidates.first { titleMatches($0) && artistMatches($0) }
-            ?? candidates.first { titleMatches($0) }
-        return requireTitle ? titled : (titled ?? candidates.first)
+            ?? candidates.first { titleMatches($0) && sameLength($0, within: 5) }
+        if requireTitle { return titled }
+        // Название другое (перевод, транслит) — только при совпадении длины до 3 секунд
+        return titled ?? candidates.first { sameLength($0, within: 3) }
     }
 
     /// Без «(feat. …)», «[Remastered]» и т.п.
