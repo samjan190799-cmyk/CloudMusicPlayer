@@ -62,6 +62,10 @@ struct ContentView: View {
             SettingsView()
                 .themed()
         }
+        .sheet(isPresented: $router.isShazamPresented) {
+            ShazamView()
+                .themed()
+        }
         .onChange(of: router.selectedTab) { tab in
             visitedTabs.insert(tab)
         }

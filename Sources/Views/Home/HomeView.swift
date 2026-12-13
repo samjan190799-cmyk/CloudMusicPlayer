@@ -81,6 +81,10 @@ struct HomeView: View {
                     .foregroundColor(Palette.textSecondary)
             }
             Spacer()
+            CircleIconButton(systemName: "shazam.logo.fill", size: 44, iconSize: 20) {
+                AppRouter.shared.isShazamPresented = true
+            }
+            .accessibilityLabel("Shazam: узнать песню")
             CircleIconButton(systemName: "gearshape.fill", size: 44, iconSize: 18) {
                 AppRouter.shared.isSettingsPresented = true
             }

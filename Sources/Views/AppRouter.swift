@@ -41,6 +41,8 @@ final class AppRouter: ObservableObject {
     @Published var selectedTab: AppTab = .home
     @Published var isPlayerExpanded = false
     @Published var isSettingsPresented = false
+    /// Экран Shazam: узнать песню вокруг
+    @Published var isShazamPresented = false
     @Published var addToPlaylistTrack: PlaylistTrack? = nil
     /// Трек, для которого открыта «История трека»
     @Published var storyTrack: PlayerTrack? = nil

@@ -51,10 +51,17 @@ struct ExploreView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Поиск")
-                        .font(.appLargeTitle)
-                        .foregroundColor(Palette.textPrimary)
-                        .padding(.horizontal, Metrics.screenPadding)
+                    HStack {
+                        Text("Поиск")
+                            .font(.appLargeTitle)
+                            .foregroundColor(Palette.textPrimary)
+                        Spacer()
+                        CircleIconButton(systemName: "shazam.logo.fill", size: 44, iconSize: 20) {
+                            AppRouter.shared.isShazamPresented = true
+                        }
+                        .accessibilityLabel("Shazam: узнать песню")
+                    }
+                    .padding(.horizontal, Metrics.screenPadding)
 
                     SearchField(text: $query, placeholder: "Треки, альбомы, исполнители, каналы") {
                         if trimmedQuery.count >= 2 {
