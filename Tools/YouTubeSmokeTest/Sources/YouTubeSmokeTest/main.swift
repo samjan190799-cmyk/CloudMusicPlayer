@@ -102,8 +102,8 @@ func rangeProbe(_ url: URL, offset: Int64, length: Int64) async -> (status: Int,
     return (http.statusCode, RangedDownloader.parseTotalLength(http.value(forHTTPHeaderField: "Content-Range")), result.0.count)
 }
 
-/// Конец последнего сэмпла звуковой дорожки — сколько звука в файле на самом деле
-func decodedSeconds(of asset: AVURLAsset) async -> Double? {
+/// Сколько звука в файле на самом деле: по меткам времени сэмплов и по их числу (кадры / частота)
+func decodedSeconds(of asset: AVURLAsset) async -> (byTimestamps: Double?, byFrames: Double?)? {
     guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
           let reader = try? AVAssetReader(asset: asset) else { return nil }
     let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
@@ -111,11 +111,30 @@ func decodedSeconds(of asset: AVURLAsset) async -> Double? {
     reader.add(output)
     guard reader.startReading() else { return nil }
     var last = CMTime.zero
+    var frames: Double = 0
+    var sampleRate: Double = 0
     while let buffer = output.copyNextSampleBuffer() {
-        let end = CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(buffer), CMSampleBufferGetDuration(buffer))
-        if CMTimeCompare(end, last) > 0 { last = end }
+        let pts = CMSampleBufferGetPresentationTimeStamp(buffer)
+        let length = CMSampleBufferGetDuration(buffer)
+        if pts.isNumeric && length.isNumeric {
+            let end = CMTimeAdd(pts, length)
+            if end.isNumeric && CMTimeCompare(end, last) > 0 { last = end }
+        }
+        if let format = CMSampleBufferGetFormatDescription(buffer),
+           let basic = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee {
+            sampleRate = basic.mSampleRate
+            let perPacket = basic.mFramesPerPacket > 0 ? Double(basic.mFramesPerPacket) : 1024
+            frames += Double(CMSampleBufferGetNumSamples(buffer)) * perPacket
+        }
     }
-    return CMTimeGetSeconds(last)
+    let byTimestamps = CMTimeGetSeconds(last)
+    return (byTimestamps.isFinite && byTimestamps > 0 ? byTimestamps : nil,
+            sampleRate > 0 ? frames / sampleRate : nil)
+}
+
+func secondsText(_ value: Double?) -> String {
+    guard let value = value, value.isFinite else { return "?" }
+    return String(Int(value))
 }
 
 /// Как приложение поступает со ссылками резервного клиента: скачивает файл кусками (Range)
@@ -138,9 +157,10 @@ func downloadAndOpenLocally(_ url: URL, name: String) async -> (ok: Bool, detail
         let (isPlayable, duration) = try await asset.load(.isPlayable, .duration)
         let seconds = CMTimeGetSeconds(duration)
         // Настоящая длина звука — по последнему сэмплу; `dur` — длительность из ссылки googlevideo
-        let samples = await decodedSeconds(of: asset).map { String(Int($0)) } ?? "?"
+        let decoded = await decodedSeconds(of: asset)
+        let samples = "\(secondsText(decoded?.byTimestamps)) с по меткам, \(secondsText(decoded?.byFrames)) с по кадрам"
         let dur = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "dur" }?.value ?? "нет"
-        return (isPlayable && seconds > 0, ".\(ext), \(size / 1024) КБ за \(elapsed) с, длительность \(Int(seconds)) с, сэмплы до \(samples) с, dur=\(dur), playable=\(isPlayable)")
+        return (isPlayable && seconds > 0, ".\(ext), \(size / 1024) КБ за \(elapsed) с, длительность \(secondsText(seconds)) с, звук: \(samples), dur=\(dur), playable=\(isPlayable)")
     } catch {
         return (false, error.localizedDescription)
     }
