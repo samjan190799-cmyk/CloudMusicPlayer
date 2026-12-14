@@ -210,8 +210,11 @@ struct SettingsView: View {
             Toggle(isOn: $autoDownloadFavorites) {
                 SettingsLabel(
                     title: "Скачивать избранное",
-                    subtitle: "Треки с ♥ автоматически сохраняются для офлайна"
+                    subtitle: "Треки с ♥ автоматически сохраняются для офлайна (и те, что отмечены раньше)"
                 )
+            }
+            .onChange(of: autoDownloadFavorites) { enabled in
+                if enabled { PlaylistManager.shared.downloadMissingFavorites(force: true) }
             }
             SettingsDivider()
             Button {

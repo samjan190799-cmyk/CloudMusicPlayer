@@ -36,7 +36,18 @@ enum LibrarySection: String, CaseIterable, Identifiable {
     }
 }
 
-/// Медиатека: вся локальная музыка, исполнители и плейлисты
+/// Песня медиатеки: файл на устройстве (скачанный, импортированный) или избранная песня из сети
+private struct LibrarySong: Identifiable {
+    let id: String
+    let display: TrackText.Display
+    let artwork: ArtworkKey
+    let player: PlayerTrack
+    let addedAt: Date
+    /// Файл на устройстве; nil — песня из избранного, играет из сети
+    let local: LocalTrack?
+}
+
+/// Медиатека: вся локальная музыка, избранное, исполнители и плейлисты
 struct LibraryView: View {
     @ObservedObject private var store = LibraryStore.shared
     @ObservedObject private var scanner = DeviceMediaScanner.shared
@@ -70,7 +81,7 @@ struct LibraryView: View {
 
                     switch section {
                     case .songs:
-                        songsSection(tracks)
+                        songsSection(librarySongs(tracks))
                     case .albums:
                         albumsSection
                     case .artists:
@@ -165,9 +176,26 @@ struct LibraryView: View {
 
     // MARK: - Песни
 
-    private func filteredSorted(_ tracks: [LocalTrack]) -> [LocalTrack] {
+    /// Файлы на устройстве + избранное, которого ещё нет на устройстве (как «Медиатека» в Apple Music)
+    private func librarySongs(_ tracks: [LocalTrack]) -> [LibrarySong] {
+        var songs = tracks.map { track in
+            LibrarySong(id: track.id, display: track.display, artwork: track.artworkKey,
+                        player: track.toPlayerTrack(), addedAt: track.addedAt, local: track)
+        }
+        let localIDs = Set(tracks.map { $0.id })
+        let favorites = playlists.playlists.first { $0.id == PlaylistManager.favoritesUUID }?.tracks ?? []
+        // Избранное добавляется в конец списка — новые получают более позднюю «дату»
+        let base = Date(timeIntervalSince1970: 0)
+        for (index, track) in favorites.enumerated() where !localIDs.contains(track.id) && !LiveRadio.isLive(track) {
+            songs.append(LibrarySong(id: track.id, display: track.display, artwork: track.artworkKey,
+                                     player: track.toPlayerTrack(), addedAt: base.addingTimeInterval(Double(index)), local: nil))
+        }
+        return songs
+    }
+
+    private func filteredSorted(_ tracks: [LibrarySong]) -> [LibrarySong] {
         let query = searchText.trimmingCharacters(in: .whitespaces)
-        let filtered: [LocalTrack]
+        let filtered: [LibrarySong]
         if query.isEmpty {
             filtered = tracks
         } else {
@@ -197,7 +225,7 @@ struct LibraryView: View {
     }
 
     @ViewBuilder
-    private func songsSection(_ tracks: [LocalTrack]) -> some View {
+    private func songsSection(_ tracks: [LibrarySong]) -> some View {
         if tracks.isEmpty {
             EmptyStateView(
                 icon: "music.note.house.fill",
@@ -209,7 +237,7 @@ struct LibraryView: View {
             }
         } else {
             let visible = filteredSorted(tracks)
-            let queue = visible.map { $0.toPlayerTrack() }
+            let queue = visible.map { $0.player }
 
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
@@ -240,8 +268,8 @@ struct LibraryView: View {
                     )
                 } else {
                     LazyVStack(spacing: 2) {
-                        ForEach(Array(visible.enumerated()), id: \.element.id) { index, track in
-                            libraryRow(track: track, playerTrack: queue[index]) {
+                        ForEach(Array(visible.enumerated()), id: \.element.id) { index, song in
+                            libraryRow(song) {
                                 TrackActions.playOrToggle(queue[index], in: queue)
                             }
                         }
@@ -269,36 +297,48 @@ struct LibraryView: View {
         .accessibilityLabel("Сортировка")
     }
 
-    private func libraryRow(track: LocalTrack, playerTrack: PlayerTrack, onPlay: @escaping () -> Void) -> some View {
-        let display = track.display
-        let isDownloaded = DownloadManager.shared.isDownloaded(trackId: track.id)
-        let isDeviceMusic = track.relativePath.hasPrefix("ipod-library://")
+    private func libraryRow(_ song: LibrarySong, onPlay: @escaping () -> Void) -> some View {
+        let playerTrack = song.player
+        let isDeviceMusic = song.local?.relativePath.hasPrefix("ipod-library://") ?? false
+        let onDelete: (() -> Void)? = isDeviceMusic ? nil : { delete(song) }
 
         return Button(action: onPlay) {
             TrackRow(
-                artwork: track.artworkKey,
-                title: display.title,
-                subtitle: display.artist,
-                isCurrent: status.isCurrent(track.id),
-                isPlaying: status.isPlayingTrack(track.id)
+                artwork: song.artwork,
+                title: song.display.title,
+                subtitle: song.display.artist,
+                isCurrent: status.isCurrent(song.id),
+                isPlaying: status.isPlayingTrack(song.id)
             ) {
-                Menu {
-                    TrackMenuItems(
-                        track: playerTrack,
-                        onDelete: isDeviceMusic ? nil : { delete(track, isDownloaded: isDownloaded) }
-                    )
-                } label: {
-                    MoreMenuLabel()
+                HStack(spacing: 4) {
+                    // Избранное, которого нет на устройстве: играет из сети, можно скачать
+                    if song.local == nil {
+                        FavoriteDownloadBadge(track: playerTrack)
+                    }
+                    Menu {
+                        TrackMenuItems(track: playerTrack, onDelete: onDelete)
+                    } label: {
+                        MoreMenuLabel()
+                    }
                 }
             }
         }
         .buttonStyle(.plain)
         .contextMenu {
-            TrackMenuItems(
-                track: playerTrack,
-                onDelete: isDeviceMusic ? nil : { delete(track, isDownloaded: isDownloaded) }
-            )
+            TrackMenuItems(track: playerTrack, onDelete: onDelete)
         }
+    }
+
+    private func delete(_ song: LibrarySong) {
+        guard let track = song.local else {
+            // Песня в медиатеке только как избранная — убираем из избранного
+            withAnimation {
+                playlists.toggleFavorite(track: song.player.toPlaylistTrack())
+            }
+            AppRouter.shared.showToast("Убрано из избранного", icon: "heart.slash")
+            return
+        }
+        delete(track, isDownloaded: DownloadManager.shared.isDownloaded(trackId: track.id))
     }
 
     private func delete(_ track: LocalTrack, isDownloaded: Bool) {
@@ -538,5 +578,39 @@ struct ArtistDetailView: View {
         .scrollIndicators(.hidden)
         .background(AppBackground())
         .appNavigationBar(title: artist.name)
+    }
+}
+
+/// Значок у избранной песни, которой нет на устройстве: идёт загрузка — прогресс, иначе — «скачать»
+private struct FavoriteDownloadBadge: View {
+    let track: PlayerTrack
+    @ObservedObject private var downloads = DownloadManager.shared
+
+    var body: some View {
+        if let progress = downloads.activeDownloads[track.id] {
+            ProgressView(value: max(progress, 0.02))
+                .progressViewStyle(.circular)
+                .scaleEffect(0.7)
+                .frame(width: 32, height: 32)
+                .accessibilityLabel("Скачивается")
+        } else if TrackActions.canDownload(track) {
+            Button {
+                HapticManager.shared.triggerImpact(style: .light)
+                _ = TrackActions.download(track)
+            } label: {
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 19, weight: .regular))
+                    .foregroundColor(Palette.textSecondary)
+                    .frame(width: 32, height: 32)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Скачать")
+        } else {
+            Image(systemName: "icloud")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(Palette.textTertiary)
+                .frame(width: 28, height: 32)
+                .accessibilityLabel("Из сети")
+        }
     }
 }

@@ -29,6 +29,10 @@ struct CloudMusicPlayerApp: App {
             switch phase {
             case .active:
                 ArtistFollows.shared.checkIfNeeded()
+                // Избранное, которое ещё не скачано, — докачиваем (через несколько секунд, чтобы не мешать запуску музыки)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                    PlaylistManager.shared.downloadMissingFavorites()
+                }
             case .background:
                 ArtistFollows.scheduleBackgroundRefresh()
             default:
