@@ -12,6 +12,9 @@ final class StreamProxy {
 
     /// Размер одного запроса к googlevideo
     static let upstreamChunk: Int64 = 1_048_576
+    /// Первый кусок ответа — маленький (~8 с звука при 128 кбит/с): звук пошёл почти сразу,
+    /// дальше куски растут до 1 МБ, пока песня уже играет (так же после перемотки)
+    static let startChunk: Int64 = 131_072
 
     struct Source {
         let url: URL
@@ -58,7 +61,11 @@ final class StreamProxy {
     private static func resolveSource(for remote: URL) async -> Source? {
         let query = URLComponents(url: remote, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let mime = query.first(where: { $0.name == "mime" })?.value ?? "audio/mp4"
-        // Размер берём из ответа сервера, а не из параметра clen: заодно проверяем, что ссылка жива
+        // Размер — из параметра clen ссылки (точный размер файла): без лишнего запроса перед стартом.
+        // Нет clen — спрашиваем сервер (заодно проверяем, что ссылка жива)
+        if let clen = query.first(where: { $0.name == "clen" })?.value.flatMap({ Int64($0) }), clen > 0 {
+            return Source(url: remote, contentType: mime, length: clen)
+        }
         guard let length = await probeLength(of: remote), length > 0 else { return nil }
         return Source(url: remote, contentType: mime, length: length)
     }
@@ -387,7 +394,9 @@ private final class ProxyConnection {
         // Тело отдаём кусками по 1 МБ; следующий кусок запрашиваем, пока уходит предыдущий.
         // Если плеер перестал читать (буфер полон), send ждёт — запросы к googlevideo сами притормаживают.
         var offset = start
-        var pending: Task<Data?, Never>? = Self.fetchTask(source.url, offset: offset, end: end)
+        // Первый кусок маленький — плееру хватает, чтобы сразу начать; потом 256 КБ, 512 КБ, 1 МБ
+        var chunk = StreamProxy.startChunk
+        var pending: Task<Data?, Never>? = Self.fetchTask(source.url, offset: offset, end: end, size: chunk)
         defer { pending?.cancel() }
 
         while offset <= end {
@@ -399,7 +408,8 @@ private final class ProxyConnection {
                 data = data.prefix(Int(remaining))
             }
             let nextOffset = offset + Int64(data.count)
-            pending = nextOffset <= end ? Self.fetchTask(source.url, offset: nextOffset, end: end) : nil
+            chunk = min(chunk * 2, StreamProxy.upstreamChunk)
+            pending = nextOffset <= end ? Self.fetchTask(source.url, offset: nextOffset, end: end, size: chunk) : nil
 
             guard await send(data) else { return false }
             offset = nextOffset
@@ -407,8 +417,8 @@ private final class ProxyConnection {
         return true
     }
 
-    private static func fetchTask(_ url: URL, offset: Int64, end: Int64) -> Task<Data?, Never> {
-        let length = min(StreamProxy.upstreamChunk, end - offset + 1)
+    private static func fetchTask(_ url: URL, offset: Int64, end: Int64, size: Int64 = StreamProxy.upstreamChunk) -> Task<Data?, Never> {
+        let length = min(size, end - offset + 1)
         return Task { await StreamProxy.fetchChunk(from: url, offset: offset, length: length) }
     }
 }
