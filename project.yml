@@ -36,6 +36,7 @@ targets:
           - UIInterfaceOrientationPortrait
         UIRequiresFullScreen: true
         NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsForMedia: true
           NSAllowsLocalNetworking: true
         CFBundleIconName: AppIcon
         UIBackgroundModes:

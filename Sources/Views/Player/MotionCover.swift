@@ -150,6 +150,8 @@ struct LiveWaveform: View {
     let scrubValue: Double?
     let isPlaying: Bool
     let animate: Bool
+    /// Прямой эфир: перематывать некуда — вся волна «играет»
+    var live = false
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying && scrubValue == nil)) { context in
@@ -163,7 +165,7 @@ struct LiveWaveform: View {
         guard !bars.isEmpty, size.width > 0 else { return }
         let player = AudioPlayerManager.shared
         let position = scrubValue ?? player.preciseTime
-        let fraction = duration > 0 ? CGFloat(min(max(position / duration, 0), 1)) : 0
+        let fraction = live ? 1 : (duration > 0 ? CGFloat(min(max(position / duration, 0), 1)) : 0)
         let count = bars.count
         let spacing: CGFloat = 2.5
         let barWidth = max(1.5, (size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
@@ -180,7 +182,7 @@ struct LiveWaveform: View {
             let base = bars[index] * (scrubValue != nil ? 1.0 : 0.88)
             // Чем ближе к текущему месту, тем сильнее столбик реагирует на звук
             let distance = abs(CGFloat(index) + 0.5 - playhead)
-            let reach = max(0, 1 - distance / 7)
+            let reach = live ? 0.75 : max(0, 1 - distance / 7)
             let wobble = CGFloat(0.55 + 0.45 * sin(time * 9 + Double(index) * 1.7))
             let boost = level * reach * wobble * 0.55
             let height = max(4, size.height * min(1, base + boost))

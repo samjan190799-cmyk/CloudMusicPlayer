@@ -15,7 +15,7 @@ enum MotionArtwork {
 
     /// Название и исполнитель для поиска видео-обложки в Apple Music
     static func query(for track: PlayerTrack) -> (title: String, artist: String)? {
-        guard track.sourceName != "Аудиокниги" else { return nil }
+        guard track.sourceName != "Аудиокниги", !LiveRadio.isLive(track) else { return nil }
         let display = track.display
         let artist = display.artist.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !display.title.isEmpty, !artist.isEmpty else { return nil }

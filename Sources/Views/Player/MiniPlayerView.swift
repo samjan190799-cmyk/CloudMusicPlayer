@@ -5,6 +5,7 @@ import SwiftUI
 struct MiniPlayerView: View {
     @ObservedObject private var appleInfo = NowPlayingAppleInfo.shared
     @ObservedObject private var playlists = PlaylistManager.shared
+    @ObservedObject private var live = LiveRadio.shared
     static let height: CGFloat = 66
 
     @ObservedObject private var player = AudioPlayerManager.shared
@@ -99,7 +100,40 @@ struct MiniPlayerView: View {
     }
 
     /// ♥ прямо в мини-плеере — отметить понравившуюся песню (например, на радио), не открывая плеер
+    @ViewBuilder
     private func favoriteButton(for track: PlayerTrack) -> some View {
+        if LiveRadio.isLive(track) {
+            liveSaveButton
+        } else {
+            trackFavoriteButton(for: track)
+        }
+    }
+
+    /// Эфир: ♥ сохраняет песню, которая сейчас звучит на станции
+    private var liveSaveButton: some View {
+        Button {
+            HapticManager.shared.triggerImpact(style: .light)
+            live.saveCurrentSong()
+        } label: {
+            Group {
+                if live.savingSong {
+                    ProgressView()
+                        .scaleEffect(0.8)
+                } else {
+                    Image(systemName: "heart")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundColor(Palette.textSecondary)
+                }
+            }
+            .frame(width: 36, height: 44)
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.85))
+        .disabled(live.nowPlaying == nil)
+        .opacity(live.nowPlaying == nil ? 0.35 : 1)
+        .accessibilityLabel("Сохранить звучащую песню в избранное")
+    }
+
+    private func trackFavoriteButton(for track: PlayerTrack) -> some View {
         let isFavorite = playlists.isTrackFavorite(trackId: track.id)
         return Button {
             playlists.toggleFavorite(track: track.toPlaylistTrack())

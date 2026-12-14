@@ -1116,6 +1116,128 @@ if !longChecked {
     }
 }
 
+// MARK: - 8. Эфирное радио: каталог Radio Browser и живой поток (как LiveRadio в приложении)
+
+typealias RadioStream = (name: String, url: String, codec: String)
+
+func radioBrowserStations(tag: String?, country: String?) async -> (mirror: String, records: [[String: Any]])? {
+    let mirrors = [
+        "https://de1.api.radio-browser.info",
+        "https://de2.api.radio-browser.info",
+        "https://nl1.api.radio-browser.info",
+        "https://fi1.api.radio-browser.info",
+        "https://at1.api.radio-browser.info"
+    ]
+    for mirror in mirrors {
+        guard var components = URLComponents(string: mirror + "/json/stations/search") else { continue }
+        var items = [
+            URLQueryItem(name: "order", value: "clickcount"),
+            URLQueryItem(name: "reverse", value: "true"),
+            URLQueryItem(name: "hidebroken", value: "true"),
+            URLQueryItem(name: "limit", value: "80")
+        ]
+        if let tag = tag { items.append(URLQueryItem(name: "tag", value: tag)) }
+        if let country = country { items.append(URLQueryItem(name: "countrycode", value: country)) }
+        components.queryItems = items
+        guard let url = components.url else { continue }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.setValue("CloudPlayer-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        guard let result = try? await URLSession.shared.data(for: request),
+              (result.1 as? HTTPURLResponse)?.statusCode == 200,
+              let records = try? JSONSerialization.jsonObject(with: result.0) as? [[String: Any]] else {
+            print("   зеркало \(mirror) не ответило")
+            continue
+        }
+        return (mirror, records)
+    }
+    return nil
+}
+
+func playableStreams(_ records: [[String: Any]]) -> [RadioStream] {
+    var seen = Set<String>()
+    return records.compactMap { record -> RadioStream? in
+        guard let name = (record["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        let resolved = (record["url_resolved"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (record["url"] as? String ?? "")
+        let codec = (record["codec"] as? String ?? "").uppercased()
+        guard !resolved.isEmpty,
+              codec.contains("MP3") || codec.contains("AAC") || resolved.contains(".m3u8"),
+              seen.insert(name.lowercased()).inserted else { return nil }
+        return (name, resolved, codec)
+    }
+}
+
+/// «Что сейчас звучит» из потока (ICY StreamTitle и т. п.)
+final class RadioMetadataCollector: NSObject, AVPlayerItemMetadataOutputPushDelegate {
+    var titles: [String] = []
+
+    func metadataOutput(_ output: AVPlayerItemMetadataOutput,
+                        didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup],
+                        from track: AVPlayerItemTrack?) {
+        for group in groups {
+            for item in group.items {
+                if let value = item.stringValue {
+                    titles.append("\(item.identifier?.rawValue ?? "?") = \(value)")
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+func probeLiveStream(_ stream: RadioStream) async -> Bool {
+    guard let url = URL(string: stream.url) else { return false }
+    let item = AVPlayerItem(url: url)
+    let collector = RadioMetadataCollector()
+    let output = AVPlayerItemMetadataOutput(identifiers: nil)
+    output.setDelegate(collector, queue: .main)
+    item.add(output)
+    let player = AVPlayer(playerItem: item)
+    player.volume = 0
+    player.play()
+    _ = await waitUntil(timeout: 15) { item.status != .unknown }
+    guard item.status == .readyToPlay else {
+        print("   «\(stream.name)» [\(stream.codec)] не открылся: \(item.error?.localizedDescription ?? "таймаут") — \(stream.url)")
+        player.pause()
+        return false
+    }
+    let start = player.currentTime().seconds
+    _ = await waitUntil(timeout: 8) { false }
+    let advanced = player.currentTime().seconds - start
+    player.pause()
+    let duration = item.duration.seconds
+    let titles = collector.titles.prefix(3).joined(separator: "; ")
+    print(String(format: "   «%@» [%@]: за 8 с эфира прошло %.1f с, длительность %@, метаданные: %@",
+                 stream.name, stream.codec, advanced, duration.isFinite ? String(format: "%.0f с", duration) : "бесконечная",
+                 titles.isEmpty ? "нет" : titles))
+    return advanced > 2
+}
+
+section("Эфирное радио (Radio Browser)")
+var liveCandidates: [RadioStream] = []
+for (title, tag, country) in [("Рок", "rock", nil), ("Русское", nil, "RU"), ("Армения", nil, "AM")] as [(String, String?, String?)] {
+    let response = await radioBrowserStations(tag: tag, country: country)
+    let streams = playableStreams(response?.records ?? [])
+    let detail = "\(streams.count) станций MP3/AAC, зеркало: \(response?.mirror ?? "ни одно не ответило")"
+    if country == "AM" {
+        if streams.count < 3 { warn("Эфир «\(title)»: мало станций — \(detail)") } else { print("   «\(title)»: \(detail)") }
+    } else {
+        check(streams.count >= 5, "Эфир «\(title)»: станции найдены", detail)
+    }
+    print("   примеры: " + streams.prefix(5).map { "\($0.name) [\($0.codec)]" }.joined(separator: ", "))
+    liveCandidates.append(contentsOf: streams.prefix(3))
+}
+var livePlayed = 0
+var liveTried = 0
+for stream in liveCandidates.prefix(6) {
+    liveTried += 1
+    if await probeLiveStream(stream) { livePlayed += 1 }
+}
+check(livePlayed >= 1, "Эфир: живой поток открывается и играет в AVPlayer", "играет \(livePlayed) из \(liveTried)")
+if livePlayed < liveTried {
+    warn("Эфир: не открылось станций — \(liveTried - livePlayed) из \(liveTried) (в приложении «вперёд» переключит на следующую)")
+}
+
 // MARK: - Итог
 
 let summary = failures.isEmpty

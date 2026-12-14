@@ -14,6 +14,7 @@ struct NowPlayingView: View {
     @ObservedObject private var motion = MotionArtworkCenter.shared
     @ObservedObject private var appleInfo = NowPlayingAppleInfo.shared
     @ObservedObject private var radio = RadioPlayer.shared
+    @ObservedObject private var live = LiveRadio.shared
     @Environment(\.accent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -134,7 +135,11 @@ struct NowPlayingView: View {
         .contentShape(Rectangle())
         .gesture(artworkGesture)
         .onTapGesture(count: 2) {
-            playlists.toggleFavorite(track: track.toPlaylistTrack())
+            if LiveRadio.isLive(track) {
+                live.saveCurrentSong()
+            } else {
+                playlists.toggleFavorite(track: track.toPlaylistTrack())
+            }
             HapticManager.shared.triggerNotification(type: .success)
         }
         .accessibilityLabel("Обложка. Смахните, чтобы переключить трек")
@@ -157,7 +162,11 @@ struct NowPlayingView: View {
 
             VStack(spacing: 18) {
                 titleRow(track: track, display: display)
-                waveform(for: track)
+                if LiveRadio.isLive(track) {
+                    liveStrip(for: track)
+                } else {
+                    waveform(for: track)
+                }
                 transportControls
                 volumeRow
                 bottomActions
@@ -226,6 +235,31 @@ struct NowPlayingView: View {
 
     @ViewBuilder
     private func moreMenu(for track: PlayerTrack) -> some View {
+        if LiveRadio.isLive(track) {
+            liveMenu
+        } else {
+            trackMenu(for: track)
+        }
+    }
+
+    @ViewBuilder
+    private var liveMenu: some View {
+        if let song = live.nowPlaying {
+            Button {
+                live.saveCurrentSong()
+            } label: {
+                Label("Сохранить «\(song)»", systemImage: "heart")
+            }
+        }
+        Button {
+            showQueue = true
+        } label: {
+            Label("Другие станции", systemImage: "dot.radiowaves.left.and.right")
+        }
+    }
+
+    @ViewBuilder
+    private func trackMenu(for track: PlayerTrack) -> some View {
         let isFavorite = playlists.isTrackFavorite(trackId: track.id)
 
         Button {
@@ -262,6 +296,7 @@ struct NowPlayingView: View {
     }
 
     private func sourceTitle(for track: PlayerTrack) -> String {
+        if LiveRadio.isLive(track) { return "Прямой эфир" }
         if let station = radio.activeStation, radio.isPlaying(station) {
             return "Радио · \(station.title)"
         }
@@ -277,13 +312,21 @@ struct NowPlayingView: View {
     // MARK: Название
 
     private func titleRow(track: PlayerTrack, display: TrackText.Display) -> some View {
-        let isFavorite = playlists.isTrackFavorite(trackId: track.id)
+        let isLive = LiveRadio.isLive(track)
+        let isFavorite = !isLive && playlists.isTrackFavorite(trackId: track.id)
 
         return HStack(alignment: .center, spacing: 10) {
-            roundButton(systemName: "text.book.closed", isActive: false) {
-                AppRouter.shared.showStory(track)
+            if isLive {
+                roundButton(systemName: "list.bullet", isActive: false) {
+                    showQueue = true
+                }
+                .accessibilityLabel("Другие станции")
+            } else {
+                roundButton(systemName: "text.book.closed", isActive: false) {
+                    AppRouter.shared.showStory(track)
+                }
+                .accessibilityLabel("История трека")
             }
-            .accessibilityLabel("История трека")
 
             VStack(spacing: 4) {
                 Text(display.title)
@@ -301,11 +344,58 @@ struct NowPlayingView: View {
             .shadow(color: Color.black.opacity(0.15), radius: 6, x: 0, y: 2)
             .id(track.id)
 
-            roundButton(systemName: isFavorite ? "heart.fill" : "heart", isActive: isFavorite) {
-                HapticManager.shared.triggerImpact(style: .medium)
-                playlists.toggleFavorite(track: track.toPlaylistTrack())
+            if isLive {
+                roundButton(systemName: live.savingSong ? "hourglass" : "heart", isActive: false) {
+                    HapticManager.shared.triggerImpact(style: .medium)
+                    live.saveCurrentSong()
+                }
+                .disabled(live.nowPlaying == nil || live.savingSong)
+                .opacity(live.nowPlaying == nil ? 0.4 : 1)
+                .accessibilityLabel("Сохранить звучащую песню в избранное")
+            } else {
+                roundButton(systemName: isFavorite ? "heart.fill" : "heart", isActive: isFavorite) {
+                    HapticManager.shared.triggerImpact(style: .medium)
+                    playlists.toggleFavorite(track: track.toPlaylistTrack())
+                }
+                .accessibilityLabel(isFavorite ? "Убрать из избранного" : "В избранное")
             }
-            .accessibilityLabel(isFavorite ? "Убрать из избранного" : "В избранное")
+        }
+    }
+
+    // MARK: Прямой эфир
+
+    /// Вместо перемотки: «играющая» волна, отметка «В эфире» и что сейчас звучит
+    private func liveStrip(for track: PlayerTrack) -> some View {
+        VStack(spacing: 8) {
+            LiveWaveform(
+                bars: Self.waveBars(seed: track.id, count: 54),
+                duration: 0,
+                scrubValue: nil,
+                isPlaying: player.playbackState == .playing,
+                animate: !reduceMotion,
+                live: true
+            )
+            .frame(height: 46)
+            .accessibilityHidden(true)
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 8, height: 8)
+                    .opacity(player.playbackState == .playing ? 1 : 0.4)
+                Text("В ЭФИРЕ")
+                    .font(.system(size: 12, weight: .heavy, design: .rounded))
+                Spacer()
+                if player.isBuffering || player.playbackState == .loading {
+                    Text("Подключаемся…")
+                } else if live.nowPlaying == nil {
+                    Text("Станция не сообщает название песни")
+                        .lineLimit(1)
+                }
+            }
+            .font(.system(size: 12, weight: .bold, design: .rounded))
+            .foregroundColor(Color.white.opacity(0.75))
+            .accessibilityElement(children: .combine)
         }
     }
 

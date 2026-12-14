@@ -275,6 +275,9 @@ private func isYouTubeSource(_ sourceName: String) -> Bool {
 
 extension PlayerTrack {
     var artworkKey: ArtworkKey {
+        if LiveRadio.isLive(self) {
+            return ArtworkKey(id: id, title: title, localCoverURL: nil, youTubeID: nil, remoteURL: LiveRadio.shared.faviconURL(for: id))
+        }
         let fromYouTube = isYouTubeSource(sourceName)
         return ArtworkKey(
             id: id,
@@ -288,6 +291,9 @@ extension PlayerTrack {
 
 extension PlaylistTrack {
     var artworkKey: ArtworkKey {
+        if LiveRadio.isLive(self) {
+            return ArtworkKey(id: id, title: title, localCoverURL: nil, youTubeID: nil, remoteURL: LiveRadio.shared.faviconURL(for: id))
+        }
         let fromYouTube = isYouTubeSource(sourceName)
         return ArtworkKey(
             id: id,

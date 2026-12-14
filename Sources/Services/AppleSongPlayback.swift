@@ -519,6 +519,10 @@ final class NowPlayingAppleInfo: ObservableObject {
 
     /// Подписи для экрана: из Apple Music, если нашлись, иначе очищенные подписи трека
     func display(for track: PlayerTrack) -> TrackText.Display {
+        // Эфир: станция и песня, которая в ней сейчас звучит
+        if LiveRadio.isLive(track) {
+            return TrackText.Display(title: track.title, artist: LiveRadio.shared.nowPlaying ?? track.artist)
+        }
         if let info = cached(for: track.id) {
             return TrackText.Display(title: info.title, artist: info.artist)
         }

@@ -240,13 +240,19 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
     
     /// Следующий трек
+    /// Сейчас играет живое радио (бесконечный эфир без перемотки)
+    var isLiveRadio: Bool {
+        currentTrack.map { LiveRadio.isLive($0) } ?? false
+    }
+
     func nextTrack() {
         let activePlaylist = getPlaylist()
         guard !activePlaylist.isEmpty else { return }
         
         var nextIndex = currentTrackIndex + 1
         if nextIndex >= activePlaylist.count {
-            if repeatMode == .all {
+            // Станции эфира листаются по кругу
+            if repeatMode == .all || isLiveRadio {
                 nextIndex = 0
             } else {
                 return // Достигнут конец очереди
@@ -264,15 +270,15 @@ class AudioPlayerManager: NSObject, ObservableObject {
         let activePlaylist = getPlaylist()
         guard !activePlaylist.isEmpty else { return }
         
-        // Если трек играет дольше 3 секунд, перематываем на начало
-        if currentTime > 3.0 {
+        // Если трек играет дольше 3 секунд, перематываем на начало (в эфире — предыдущая станция)
+        if currentTime > 3.0 && !isLiveRadio {
             seek(to: 0)
             return
         }
         
         var prevIndex = currentTrackIndex - 1
         if prevIndex < 0 {
-            if repeatMode == .all {
+            if repeatMode == .all || isLiveRadio {
                 prevIndex = activePlaylist.count - 1
             } else {
                 seek(to: 0)
@@ -545,6 +551,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 triggerCaching(for: track)
             }
         }
+        // 4а. Живое радио: бесконечный поток — без кэширования
+        else if LiveRadio.isLive(track), let streamURL = track.remoteURL {
+            playerItem = AVPlayerItem(url: streamURL)
+        }
         // 4. Яндекс Диск онлайн стриминг (если предоставлен прямой URL)
         else if let remoteURL = track.remoteURL {
             playerItem = AVPlayerItem(url: remoteURL)
@@ -685,6 +695,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
         cancellables.removeAll()
         // Громкость звучащего — для «живой» полосы в плеере
         AudioLevelMeter.shared.attach(to: item)
+        // Эфир радио: «что сейчас звучит» из метаданных потока
+        LiveRadio.shared.observe(item, isLive: LiveRadio.isLive(track))
         
         // Для онлайн-потоков буфер задан при создании (YouTube — 30 с); остальным — быстрый старт
         if item.preferredForwardBufferDuration == 0 {
@@ -1334,6 +1346,9 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         
         nowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate] = 1.0
+        if LiveRadio.isLive(track) {
+            nowPlayingInfo[MPNowPlayingInfoPropertyIsLiveStream] = true
+        }
         
         // Обложка для Lock Screen: локальная или YouTube
         var localCover: UIImage? = nil
@@ -1347,6 +1362,9 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nowPlayingInfo
+        if LiveRadio.isLive(track) {
+            LiveRadio.shared.updateLockScreen()
+        }
         
         // Живые обложки: видео Apple Music для плеера и анимация на экране блокировки (iOS 26)
         MotionArtworkCenter.shared.trackChanged(track)
@@ -1357,7 +1375,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         
         // Асинхронно загружаем реальную обложку YouTube-трека для Lock Screen
-        if track.localCoverURL == nil && (track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги") {
+        if track.localCoverURL == nil && (track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" || LiveRadio.isLive(track)) {
             RemoteCoverUtility.loadCover(for: track.artworkKey) { [weak self] coverImage in
                 guard let coverImage = coverImage else { return }
                 DispatchQueue.main.async {
