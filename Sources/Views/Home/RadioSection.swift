@@ -25,6 +25,7 @@ struct RadioSection: View {
     }
 
     @AppStorage("radioMode") private var modeRaw = Mode.genre.rawValue
+    @State private var showPlayed = false
 
     private var mode: Mode {
         // Подборки по жанру и настроению берутся из Apple Music, эфир работает и без него
@@ -47,8 +48,21 @@ struct RadioSection: View {
                     .font(.appTitle)
                     .foregroundColor(Palette.textPrimary)
                 Spacer()
+                if mode == .live {
+                    Button {
+                        showPlayed = true
+                    } label: {
+                        Label("Что играло", systemImage: "clock.arrow.circlepath")
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .foregroundColor(Palette.textSecondary)
+                    }
+                    .buttonStyle(PressableButtonStyle(scale: 0.95))
+                }
             }
             .padding(.horizontal, Metrics.screenPadding)
+            .sheet(isPresented: $showPlayed) {
+                LivePlayedView()
+            }
 
             if modes.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -123,7 +137,23 @@ private struct LiveRadioShelf: View {
             list.removeAll { $0.countryCode == local.countryCode }
             list.insert(local, at: 0)
         }
+        if !live.favoriteStations.isEmpty {
+            list.insert(.favorites, at: 0)
+        }
         return list
+    }
+
+    private var isFavoritesGenre: Bool {
+        genre.id == LiveGenre.favorites.id
+    }
+
+    /// Станции на экране: любимые — сразу из памяти, остальные — из каталога
+    private var shown: [LiveStation] {
+        isFavoritesGenre ? live.favoriteStations : stations
+    }
+
+    private var isLoaded: Bool {
+        isFavoritesGenre || loadedGenreID == genre.id
     }
 
     private var genre: LiveGenre {
@@ -146,11 +176,11 @@ private struct LiveRadioShelf: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
-                    if loadedGenreID != genre.id {
+                    if !isLoaded {
                         ForEach(0..<4, id: \.self) { _ in
                             LiveStationPlaceholder()
                         }
-                    } else if stations.isEmpty {
+                    } else if shown.isEmpty {
                         Button {
                             loadedGenreID = nil
                             attempt += 1
@@ -167,17 +197,29 @@ private struct LiveRadioShelf: View {
                         }
                         .buttonStyle(PressableButtonStyle())
                     } else {
-                        ForEach(stations) { station in
+                        ForEach(shown) { station in
                             Button {
                                 tap(station)
                             } label: {
                                 LiveStationCard(
                                     station: station,
                                     isActive: status.currentID == station.trackID,
-                                    isPlaying: status.currentID == station.trackID && status.isPlaying
+                                    isPlaying: status.currentID == station.trackID && status.isPlaying,
+                                    isFavorite: live.isFavorite(station.trackID)
                                 )
                             }
                             .buttonStyle(PressableButtonStyle())
+                            .contextMenu {
+                                Button {
+                                    live.toggleFavorite(station)
+                                } label: {
+                                    if live.isFavorite(station.trackID) {
+                                        Label("Убрать из любимых станций", systemImage: "star.slash")
+                                    } else {
+                                        Label("В любимые станции", systemImage: "star")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -185,7 +227,7 @@ private struct LiveRadioShelf: View {
                 .padding(.vertical, 4)
             }
 
-            Text("Настоящие радиостанции в прямом эфире. «Вперёд» в плеере — следующая станция, ♥ — сохранить звучащую песню.")
+            Text("Настоящие радиостанции в прямом эфире. «Вперёд» в плеере — следующая станция, ♥ — сохранить звучащую песню, ★ (или долгое нажатие на станцию) — в «Мои станции».")
                 .font(.appCaption)
                 .foregroundColor(Palette.textTertiary)
                 .padding(.horizontal, Metrics.screenPadding)
@@ -196,6 +238,8 @@ private struct LiveRadioShelf: View {
         .task(id: "\(genre.id)#\(attempt)") {
             let current = genre
             failed = false
+            // Любимые станции — без запроса к каталогу
+            guard current.id != LiveGenre.favorites.id else { return }
             let list = await live.stations(for: current)
             guard current.id == genre.id else { return }
             stations = list
@@ -213,7 +257,7 @@ private struct LiveRadioShelf: View {
             }
             return
         }
-        live.play(station, in: stations)
+        live.play(station, in: shown)
     }
 }
 
@@ -250,6 +294,7 @@ private struct LiveStationCard: View {
     let station: LiveStation
     let isActive: Bool
     let isPlaying: Bool
+    var isFavorite = false
 
     @Environment(\.accent) private var accent
 
@@ -271,6 +316,16 @@ private struct LiveStationCard: View {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(isActive ? accent : Color.clear, lineWidth: 2.5)
                 )
+                .overlay(alignment: .topLeading) {
+                    if isFavorite {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(Color.orange))
+                            .padding(7)
+                    }
+                }
 
                 Group {
                     if isActive {

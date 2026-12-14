@@ -2,19 +2,41 @@ import Foundation
 import AVFoundation
 import MediaToolbox
 
-/// Громкость того, что сейчас звучит, — для «живой» полосы в плеере.
-/// Подключается к AVPlayerItem через MTAudioProcessingTap (после микшера) и считает RMS каждого куска звука.
-/// Значения читает полоса из TimelineView — без @Published, чтобы интерфейс не перерисовывался лишний раз.
+/// Обработка звука трека через MTAudioProcessingTap (после микшера):
+/// 1. громкость того, что сейчас звучит, — для «живой» полосы в плеере;
+/// 2. «Одинаковая громкость»: тихие треки чуть поднимаются, громкие приглушаются (как Sound Check).
+///    Громкость трека меряется по ходу (средний уровень без тишины) и запоминается по id —
+///    при следующем прослушивании нужное усиление стоит с первой секунды.
+/// Значения полоса читает из TimelineView — без @Published, чтобы интерфейс не перерисовывался лишний раз.
 final class AudioLevelMeter {
     static let shared = AudioLevelMeter()
+
+    /// Настройка «Одинаковая громкость» (по умолчанию включена)
+    static let normalizeKey = "normalizeVolume"
+    static var normalizationEnabled: Bool {
+        UserDefaults.standard.object(forKey: normalizeKey) as? Bool ?? true
+    }
+    /// Целевой средний уровень (RMS без тишины, дБ от полной шкалы).
+    /// Современная поп-музыка ≈ −8…−10, старые и тихие записи ≈ −16…−18
+    static let targetLevel: Float = -13
+    static let maxBoost: Float = 6
+    static let maxCut: Float = -9
 
     private let lock = NSLock()
     private var smoothed: Float = 0
     private var lastUpdate = Date.distantPast
-    /// id элемента, к которому подключена прослушка
     private weak var attachedItem: AVPlayerItem?
+    /// Обработка текущего трека (её громкость показывает полоса) и предыдущего (затухает при переходе)
+    private var current: TapContext?
+    private var previous: TapContext?
 
-    private init() {}
+    /// Измеренная громкость треков, дБ (по id)
+    private var loudness: [String: Float]
+    private static let loudnessKey = "trackLoudness"
+
+    private init() {
+        loudness = UserDefaults.standard.dictionary(forKey: Self.loudnessKey) as? [String: Float] ?? [:]
+    }
 
     /// Текущая громкость 0…1 (плавная); nil — прослушки нет или звук давно не приходил
     var level: CGFloat? {
@@ -24,22 +46,58 @@ final class AudioLevelMeter {
         }
     }
 
-    /// Подключить прослушку к новому треку
-    func attach(to item: AVPlayerItem) {
+    /// Подключить обработку к новому треку (при плавном переходе — заранее, к следующему)
+    func attach(to item: AVPlayerItem, trackID: String) {
         guard attachedItem !== item else { return }
         attachedItem = item
+        // Громкость прошлых треков уже измерена — запоминаем
+        rememberLoudness(of: previous)
+        rememberLoudness(of: current)
+        previous = current
+        previous?.setDrivesMeter(false)
         lock.withLock {
             smoothed = 0
             lastUpdate = .distantPast
         }
+
+        let known = loudness[trackID]
+        let context = TapContext(
+            trackID: trackID,
+            normalize: Self.normalizationEnabled,
+            initialGain: Self.gain(for: known ?? typicalLoudness)
+        )
+        current = context
+
         Task { [weak self, weak item] in
             guard let item = item,
                   let track = try? await item.asset.loadTracks(withMediaType: .audio).first else { return }
             await MainActor.run {
                 guard let self = self, self.attachedItem === item else { return }
-                self.installTap(on: item, track: track)
+                self.installTap(on: item, track: track, context: context)
             }
         }
+    }
+
+    /// Усиление (линейное) для измеренного уровня
+    fileprivate static func gain(for level: Float) -> Float {
+        let decibels = min(max(targetLevel - level, maxCut), maxBoost)
+        return powf(10, decibels / 20)
+    }
+
+    /// Новый трек ещё не измерен — начинаем с типичной громкости (медиана измеренных), чтобы не было скачка
+    private var typicalLoudness: Float {
+        let values = loudness.values.sorted()
+        guard !values.isEmpty else { return -10 }
+        return values[values.count / 2]
+    }
+
+    private func rememberLoudness(of context: TapContext?) {
+        guard let context = context, let value = context.measuredLevel() else { return }
+        loudness[context.trackID] = value
+        if loudness.count > 3000 {
+            loudness = Dictionary(uniqueKeysWithValues: loudness.prefix(2500).map { ($0.key, $0.value) })
+        }
+        UserDefaults.standard.set(loudness, forKey: Self.loudnessKey)
     }
 
     fileprivate func push(rms: Float) {
@@ -54,41 +112,33 @@ final class AudioLevelMeter {
         }
     }
 
-    private func installTap(on item: AVPlayerItem, track: AVAssetTrack) {
+    private func installTap(on item: AVPlayerItem, track: AVAssetTrack, context: TapContext) {
+        let clientInfo = Unmanaged.passRetained(context).toOpaque()
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
-            clientInfo: Unmanaged.passUnretained(self).toOpaque(),
+            clientInfo: clientInfo,
             init: { _, clientInfo, storageOut in
                 storageOut.pointee = clientInfo
             },
-            finalize: nil,
-            prepare: nil,
+            finalize: { tap in
+                Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release()
+            },
+            prepare: { tap, _, format in
+                let context = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+                context.prepare(format: format.pointee)
+            },
             unprepare: nil,
             process: { tap, frameCount, _, bufferList, framesOut, flagsOut in
                 let status = MTAudioProcessingTapGetSourceAudio(tap, frameCount, bufferList, flagsOut, nil, framesOut)
                 guard status == noErr else { return }
-                var energy: Float = 0
-                var count = 0
-                for buffer in UnsafeMutableAudioBufferListPointer(bufferList) {
-                    guard let data = buffer.mData else { continue }
-                    let values = data.assumingMemoryBound(to: Float.self)
-                    let total = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
-                    var index = 0
-                    // Каждый 4-й отсчёт — для громкости этого достаточно
-                    while index < total {
-                        energy += values[index] * values[index]
-                        index += 4
-                    }
-                    count += (total + 3) / 4
-                }
-                guard count > 0 else { return }
-                let meter = Unmanaged<AudioLevelMeter>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-                meter.push(rms: (energy / Float(count)).squareRoot())
+                let context = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+                context.process(bufferList, frames: Int(framesOut.pointee))
             }
         )
         var tap: MTAudioProcessingTap?
         guard MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap) == noErr,
               let created = tap else {
+            Unmanaged<TapContext>.fromOpaque(clientInfo).release()
             print("AudioLevelMeter: прослушку создать не удалось — полоса будет «дышать» без звука")
             return
         }
@@ -97,5 +147,150 @@ final class AudioLevelMeter {
         let mix = AVMutableAudioMix()
         mix.inputParameters = [parameters]
         item.audioMix = mix
+    }
+}
+
+/// Состояние обработки одного трека. Работает в потоке звука — только арифметика, без выделений памяти
+private final class TapContext {
+    let trackID: String
+    let normalize: Bool
+
+    private let lock = NSLock()
+    /// Этот трек сейчас «главный» для полосы (при плавном переходе звучат два)
+    private var drivesMeter = true
+    /// Звук в формате Float32 — только такой можно безопасно менять
+    private var isFloat = false
+    private var sampleRate: Double = 44_100
+
+    private var gain: Float
+    private var targetGain: Float
+
+    // Измерение громкости: блоки по ~0,4 с, тихие блоки (паузы, вступления) не учитываются
+    private var blockEnergy: Double = 0
+    private var blockSamples = 0
+    private var blockFrames = 0
+    private var gatedEnergy: Double = 0
+    private var gatedBlocks = 0
+
+    init(trackID: String, normalize: Bool, initialGain: Float) {
+        self.trackID = trackID
+        self.normalize = normalize
+        let start: Float = normalize ? initialGain : 1
+        gain = start
+        targetGain = start
+    }
+
+    func setDrivesMeter(_ value: Bool) {
+        lock.withLock { drivesMeter = value }
+    }
+
+    func prepare(format: AudioStreamBasicDescription) {
+        lock.withLock {
+            isFloat = (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0 && format.mBitsPerChannel == 32
+            if format.mSampleRate > 0 { sampleRate = format.mSampleRate }
+        }
+    }
+
+    /// Средний уровень трека, если измерено хотя бы ~8 с звука
+    func measuredLevel() -> Float? {
+        lock.withLock {
+            guard gatedBlocks >= 20 else { return nil }
+            return Float(10 * log10(max(gatedEnergy / Double(gatedBlocks), 1e-12)))
+        }
+    }
+
+    func process(_ bufferList: UnsafeMutablePointer<AudioBufferList>, frames: Int) {
+        lock.lock()
+        let isFloat = self.isFloat
+        let sampleRate = self.sampleRate
+        lock.unlock()
+        guard isFloat, frames > 0 else { return }
+
+        let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
+
+        // 1. Уровень исходного звука (каждый 2-й отсчёт)
+        var energy: Double = 0
+        var count = 0
+        for buffer in buffers {
+            guard let data = buffer.mData else { continue }
+            let values = data.assumingMemoryBound(to: Float.self)
+            let total = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+            var index = 0
+            while index < total {
+                let value = Double(values[index])
+                energy += value * value
+                index += 2
+            }
+            count += (total + 1) / 2
+        }
+        guard count > 0 else { return }
+
+        lock.lock()
+        // 2. Измерение громкости трека
+        blockEnergy += energy
+        blockSamples += count
+        blockFrames += frames
+        if Double(blockFrames) >= sampleRate * 0.4 {
+            let meanSquare = blockEnergy / Double(max(blockSamples, 1))
+            // Тише −45 дБ — пауза или затухание: в среднее не берём
+            if meanSquare > 3.2e-5 {
+                gatedEnergy += meanSquare
+                gatedBlocks += 1
+                // Пересчитываем нужное усиление примерно раз в 2 секунды звука
+                if normalize, gatedBlocks >= 5, gatedBlocks % 5 == 0 {
+                    let level = Float(10 * log10(max(gatedEnergy / Double(gatedBlocks), 1e-12)))
+                    targetGain = AudioLevelMeter.gain(for: level)
+                }
+            }
+            blockEnergy = 0
+            blockSamples = 0
+            blockFrames = 0
+        }
+        // 3. Плавно ведём усиление к цели (около 2 секунд, без «ступенек»)
+        let startGain = gain
+        let alpha = Float(min(Double(frames) / (sampleRate * 0.7), 1))
+        var endGain = startGain + (targetGain - startGain) * alpha
+        if !endGain.isFinite || endGain <= 0 { endGain = 1 }
+        gain = endGain
+        let drives = drivesMeter
+        lock.unlock()
+
+        // 4. Применяем усиление (с мягким ограничителем, если поднимаем тихий трек)
+        let needsWork = abs(startGain - 1) > 0.001 || abs(endGain - 1) > 0.001
+        var outEnergy: Double = 0
+        var outCount = 0
+        for buffer in buffers {
+            guard let data = buffer.mData else { continue }
+            let values = data.assumingMemoryBound(to: Float.self)
+            let total = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+            guard total > 0 else { continue }
+            if needsWork {
+                let delta = (endGain - startGain) / Float(total)
+                var current = startGain
+                for index in 0..<total {
+                    var sample = values[index] * current
+                    let magnitude = abs(sample)
+                    if magnitude > 0.9 {
+                        // Мягкое ограничение: громкие пики не «трещат»
+                        let limited = 0.9 + 0.1 * tanhf((magnitude - 0.9) / 0.1)
+                        sample = sample < 0 ? -limited : limited
+                    }
+                    values[index] = sample
+                    current += delta
+                }
+            }
+            if drives {
+                var index = 0
+                while index < total {
+                    let value = Double(values[index])
+                    outEnergy += value * value
+                    index += 4
+                }
+                outCount += (total + 3) / 4
+            }
+        }
+        if drives, outCount > 0 {
+            AudioLevelMeter.shared.push(rms: Float((outEnergy / Double(outCount)).squareRoot()))
+        }
     }
 }

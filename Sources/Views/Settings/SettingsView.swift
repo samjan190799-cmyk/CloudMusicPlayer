@@ -13,6 +13,8 @@ struct SettingsView: View {
     @AppStorage("dynamicPlayerColor") private var dynamicPlayerColor = true
     @AppStorage(MotionArtwork.settingKey) private var motionArtwork = true
     @AppStorage("autoDownloadFavorites") private var autoDownloadFavorites = true
+    @AppStorage(AudioPlayerManager.crossfadeKey) private var crossfadeSeconds: Double = 6
+    @AppStorage(AudioLevelMeter.normalizeKey) private var normalizeVolume = true
     @AppStorage("selectedAIProvider") private var selectedAIProvider = "gemini"
     @AppStorage("geminiApiKey") private var geminiApiKey = ""
     @AppStorage("openaiApiKey") private var openaiApiKey = ""
@@ -182,6 +184,29 @@ struct SettingsView: View {
 
     private var playbackSection: some View {
         SettingsGroup(title: "Воспроизведение") {
+            HStack(spacing: 12) {
+                SettingsLabel(
+                    title: "Плавный переход",
+                    subtitle: "Конец песни затихает, а следующая плавно нарастает"
+                )
+                Spacer(minLength: 8)
+                Picker("Плавный переход", selection: $crossfadeSeconds) {
+                    Text("Выкл").tag(0.0)
+                    Text("3 с").tag(3.0)
+                    Text("6 с").tag(6.0)
+                    Text("10 с").tag(10.0)
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+            }
+            SettingsDivider()
+            Toggle(isOn: $normalizeVolume) {
+                SettingsLabel(
+                    title: "Одинаковая громкость",
+                    subtitle: "Тихие треки чуть громче, громкие тише — без скачков между песнями (со следующего трека)"
+                )
+            }
+            SettingsDivider()
             Toggle(isOn: $autoDownloadFavorites) {
                 SettingsLabel(
                     title: "Скачивать избранное",

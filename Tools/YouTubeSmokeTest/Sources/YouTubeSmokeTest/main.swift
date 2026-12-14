@@ -1150,6 +1150,72 @@ if !longChecked {
     }
 }
 
+// MARK: - 7a. Одинаковая громкость: обработка звука приложения (AudioLevelMeter) на настоящем AVPlayer
+
+/// Тон 440 Гц заданной амплитуды, 16 с, Float32 стерео — как его видит обработка звука
+func makeTone(name: String, amplitude: Float) -> URL? {
+    guard let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2) else { return nil }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("tone-\(name).caf")
+    try? FileManager.default.removeItem(at: url)
+    let frames = AVAudioFrameCount(44_100 * 16)
+    guard let file = try? AVAudioFile(forWriting: url, settings: format.settings),
+          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
+          let channels = buffer.floatChannelData else { return nil }
+    buffer.frameLength = frames
+    for channel in 0..<2 {
+        for index in 0..<Int(frames) {
+            channels[channel][index] = amplitude * sinf(2 * .pi * 440 * Float(index) / 44_100)
+        }
+    }
+    guard (try? file.write(from: buffer)) != nil else { return nil }
+    return url
+}
+
+@MainActor
+func probeNormalization() async {
+    UserDefaults.standard.removeObject(forKey: "trackLoudness")
+    var players: [AVPlayer] = []
+    var sawLevel = false
+    for (name, amplitude) in [("loud", Float(0.9)), ("quiet", Float(0.05))] {
+        guard let url = makeTone(name: name, amplitude: amplitude) else {
+            warn("Тестовый тон «\(name)» не создан")
+            return
+        }
+        let item = AVPlayerItem(url: url)
+        AudioLevelMeter.shared.attach(to: item, trackID: "smoke-\(name)")
+        let player = AVPlayer(playerItem: item)
+        players.append(player)
+        player.play()
+        _ = await waitUntil(timeout: 10) { item.status != .unknown }
+        guard item.status == .readyToPlay else {
+            warn("Тон «\(name)» не открылся: \(item.error?.localizedDescription ?? "")")
+            return
+        }
+        // ~12 с звука: обработке нужно ≥ 8 с, чтобы запомнить громкость
+        for _ in 0..<24 {
+            _ = await waitUntil(timeout: 0.5) { false }
+            if AudioLevelMeter.shared.level != nil { sawLevel = true }
+        }
+        player.pause()
+    }
+    // Следующее подключение сохраняет громкость прошлых треков
+    if let url = makeTone(name: "flush", amplitude: 0.1) {
+        AudioLevelMeter.shared.attach(to: AVPlayerItem(url: url), trackID: "smoke-flush")
+    }
+    let stored = UserDefaults.standard.dictionary(forKey: "trackLoudness") as? [String: Float] ?? [:]
+    let loud = stored["smoke-loud"]
+    let quiet = stored["smoke-quiet"]
+    // Синус амплитуды A: средний уровень 20·log10(A/√2) → громкий ≈ −3,9 дБ, тихий ≈ −29 дБ
+    print("   измерено: громкий \(loud.map { String(format: "%.1f", $0) } ?? "—") дБ, тихий \(quiet.map { String(format: "%.1f", $0) } ?? "—") дБ")
+    check(sawLevel, "Обработка звука получает звук плеера (полоса «играет»)", "уровень ни разу не пришёл")
+    check(loud.map { $0 > -6 && $0 < -2 } ?? false, "Громкость громкого трека измерена верно (≈ −3,9 дБ)", "\(loud.map { "\($0)" } ?? "нет")")
+    check(quiet.map { $0 > -32 && $0 < -26 } ?? false, "Громкость тихого трека измерена верно (≈ −29 дБ)", "\(quiet.map { "\($0)" } ?? "нет")")
+    _ = players
+}
+
+section("Одинаковая громкость (обработка звука)")
+await probeNormalization()
+
 // MARK: - 8. Эфирное радио: каталог Radio Browser и живой поток (как LiveRadio в приложении)
 
 typealias RadioStream = (name: String, url: String, codec: String)

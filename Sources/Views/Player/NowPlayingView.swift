@@ -25,6 +25,7 @@ struct NowPlayingView: View {
     @State private var scrubValue: Double = 0
     @State private var showQueue = false
     @State private var showLyrics = false
+    @State private var showPlayedLive = false
 
     /// Палитра экрана — из обложки (или спокойная нейтральная, если динамический цвет выключен)
     private var palette: ArtworkPalette {
@@ -58,6 +59,9 @@ struct NowPlayingView: View {
         .gesture(dismissGesture)
         .sheet(isPresented: $showLyrics) {
             LyricsView(palette: palette)
+        }
+        .sheet(isPresented: $showPlayedLive) {
+            LivePlayedView()
         }
         .sheet(isPresented: $showQueue) {
             QueueView()
@@ -253,6 +257,11 @@ struct NowPlayingView: View {
             }
         }
         Button {
+            showPlayedLive = true
+        } label: {
+            Label("Что играло", systemImage: "clock.arrow.circlepath")
+        }
+        Button {
             showQueue = true
         } label: {
             Label("Другие станции", systemImage: "dot.radiowaves.left.and.right")
@@ -319,10 +328,11 @@ struct NowPlayingView: View {
 
         return HStack(alignment: .center, spacing: 10) {
             if isLive {
-                roundButton(systemName: "list.bullet", isActive: false) {
-                    showQueue = true
+                let isFavoriteStation = live.isFavorite(track.id)
+                roundButton(systemName: isFavoriteStation ? "star.fill" : "star", isActive: isFavoriteStation) {
+                    live.toggleFavorite(track: track)
                 }
-                .accessibilityLabel("Другие станции")
+                .accessibilityLabel(isFavoriteStation ? "Убрать из любимых станций" : "В любимые станции")
             } else if wave.isActive {
                 // Волна: «не нравится» — следующая песня, и такое будет реже
                 roundButton(systemName: "hand.thumbsdown", isActive: false) {

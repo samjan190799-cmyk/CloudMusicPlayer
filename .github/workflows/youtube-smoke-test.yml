@@ -19,6 +19,7 @@ on:
       - "Sources/Services/YouTubeMusic.swift"
       - "Sources/Services/YouTubeChannels.swift"
       - "Sources/Services/LiveRadio.swift"
+      - "Sources/Services/AudioLevelMeter.swift"
       - "Tools/YouTubeSmokeTest/**"
       - ".github/workflows/youtube-smoke-test.yml"
   schedule:

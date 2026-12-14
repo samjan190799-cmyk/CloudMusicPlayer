@@ -53,12 +53,25 @@ struct LiveStation: Codable, Identifiable, Hashable {
     }
 }
 
+/// Песня, которая звучала в эфире (журнал «Что играло»)
+struct LivePlayedSong: Codable, Identifiable, Hashable {
+    let id: UUID
+    let text: String
+    let stationTrackID: String
+    let stationName: String
+    let date: Date
+    var saved: Bool = false
+}
+
 /// Жанр эфира: тег Radio Browser и/или страна
 struct LiveGenre: Identifiable, Hashable {
     let id: String
     let title: String
     let tag: String?
     let countryCode: String?
+
+    /// «Мои станции» — любимые, без запроса к каталогу
+    static let favorites = LiveGenre(id: "favorites", title: "★ Мои станции", tag: nil, countryCode: nil)
 
     static func popular(in countryCode: String) -> LiveGenre {
         let name = Locale(identifier: "ru_RU").localizedString(forRegionCode: countryCode.uppercased()) ?? countryCode.uppercased()
@@ -93,6 +106,12 @@ final class LiveRadio: NSObject, ObservableObject {
     /// «Исполнитель — Песня», которую сейчас передаёт станция (если передаёт)
     @Published private(set) var nowPlaying: String? = nil
     @Published private(set) var savingSong = false
+    /// Любимые станции (★)
+    @Published private(set) var favoriteStations: [LiveStation] = []
+    /// Журнал «Что играло»: новые сверху
+    @Published private(set) var playedSongs: [LivePlayedSong] = []
+    /// Станции, которые попадались в каталоге, по id трека — чтобы отметить ★ прямо из плеера
+    private var knownStations: [String: LiveStation] = [:]
 
     private var cache: [String: (date: Date, stations: [LiveStation])] = [:]
     private let cacheLock = NSLock()
@@ -117,6 +136,114 @@ final class LiveRadio: NSObject, ObservableObject {
         super.init()
         if let saved = UserDefaults.standard.dictionary(forKey: Self.faviconsKey) as? [String: String] {
             favicons = saved.compactMapValues(URL.init(string:))
+        }
+        if let data = try? Data(contentsOf: Self.favoritesURL),
+           let stations = try? JSONDecoder().decode([LiveStation].self, from: data) {
+            favoriteStations = stations
+            stations.forEach { knownStations[$0.trackID] = $0 }
+        }
+        if let data = try? Data(contentsOf: Self.playedURL),
+           let songs = try? JSONDecoder().decode([LivePlayedSong].self, from: data) {
+            playedSongs = songs
+        }
+    }
+
+    private static var documents: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+    private static var favoritesURL: URL { documents.appendingPathComponent("LiveRadioFavorites.json") }
+    private static var playedURL: URL { documents.appendingPathComponent("LiveRadioPlayed.json") }
+
+    // MARK: ★ Любимые станции
+
+    func isFavorite(_ trackID: String) -> Bool {
+        favoriteStations.contains { $0.trackID == trackID }
+    }
+
+    func toggleFavorite(_ station: LiveStation) {
+        if let index = favoriteStations.firstIndex(where: { $0.id == station.id }) {
+            favoriteStations.remove(at: index)
+            AppRouter.shared.showToast("«\(station.name)» убрана из любимых станций", icon: "star.slash")
+        } else {
+            favoriteStations.insert(station, at: 0)
+            knownStations[station.trackID] = station
+            if let url = station.faviconURL {
+                faviconLock.withLock { favicons[station.trackID] = url }
+            }
+            AppRouter.shared.showToast("«\(station.name)» — в любимых станциях", icon: "star.fill")
+        }
+        HapticManager.shared.triggerImpact(style: .light)
+        saveFavorites()
+    }
+
+    /// ★ из плеера: станция по треку (из каталога или собранная из самого трека)
+    func toggleFavorite(track: PlayerTrack) {
+        guard Self.isLive(track) else { return }
+        let station = knownStations[track.id] ?? LiveStation(
+            id: String(track.id.dropFirst(Self.trackPrefix.count)),
+            name: track.title,
+            streamURL: track.remoteURL?.absoluteString ?? "",
+            favicon: faviconURL(for: track.id)?.absoluteString,
+            tags: "",
+            country: track.artist == "Радио" ? "" : track.artist,
+            countryCode: "",
+            codec: "",
+            bitrate: 0,
+            votes: 0
+        )
+        guard !station.streamURL.isEmpty else { return }
+        toggleFavorite(station)
+    }
+
+    /// Играть любимые станции: «вперёд/назад» листают их
+    func playFavorite(_ station: LiveStation) {
+        play(station, in: favoriteStations)
+    }
+
+    private func saveFavorites() {
+        let snapshot = favoriteStations
+        DispatchQueue.global(qos: .utility).async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: Self.favoritesURL, options: .atomic)
+            }
+        }
+    }
+
+    // MARK: Журнал «Что играло»
+
+    private func recordPlayed(_ text: String) {
+        guard let station = AudioPlayerManager.shared.currentTrack, Self.isLive(station) else { return }
+        if let last = playedSongs.first, last.text == text, last.stationTrackID == station.id { return }
+        playedSongs.insert(LivePlayedSong(id: UUID(), text: text, stationTrackID: station.id, stationName: station.title, date: Date()), at: 0)
+        if playedSongs.count > 300 { playedSongs.removeLast(playedSongs.count - 300) }
+        savePlayed()
+    }
+
+    func removePlayed(_ entry: LivePlayedSong) {
+        playedSongs.removeAll { $0.id == entry.id }
+        savePlayed()
+    }
+
+    func clearPlayed() {
+        playedSongs.removeAll()
+        savePlayed()
+    }
+
+    private func markSaved(_ text: String) {
+        var changed = false
+        for index in playedSongs.indices where playedSongs[index].text == text && !playedSongs[index].saved {
+            playedSongs[index].saved = true
+            changed = true
+        }
+        if changed { savePlayed() }
+    }
+
+    private func savePlayed() {
+        let snapshot = playedSongs
+        DispatchQueue.global(qos: .utility).async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: Self.playedURL, options: .atomic)
+            }
         }
     }
 
@@ -159,6 +286,9 @@ final class LiveRadio: NSObject, ObservableObject {
         let top = Array(stations.prefix(40))
         if !top.isEmpty {
             cacheLock.withLock { cache[genre.id] = (Date(), top) }
+            await MainActor.run {
+                top.forEach { self.knownStations[$0.trackID] = $0 }
+            }
         }
         return top
     }
@@ -211,6 +341,7 @@ final class LiveRadio: NSObject, ObservableObject {
 
     /// Играть станцию; «вперёд/назад» в плеере переключают станции этого списка
     func play(_ station: LiveStation, in list: [LiveStation]) {
+        list.forEach { knownStations[$0.trackID] = $0 }
         faviconLock.withLock {
             for item in list {
                 if let url = item.faviconURL { favicons[item.trackID] = url }
@@ -251,7 +382,13 @@ final class LiveRadio: NSObject, ObservableObject {
 
     /// Найти звучащую песню в Apple Music, подобрать звук на YouTube и добавить в избранное
     func saveCurrentSong() {
-        guard let text = nowPlaying, !savingSong else { return }
+        guard let text = nowPlaying else { return }
+        saveSong(text)
+    }
+
+    /// Сохранить песню из эфира (сейчас звучащую или из журнала «Что играло»)
+    func saveSong(_ text: String) {
+        guard !savingSong else { return }
         guard AppleCatalog.isAvailable else {
             AppRouter.shared.showToast("Подключите Apple Music в настройках, чтобы сохранять песни из эфира", icon: "music.note")
             return
@@ -274,6 +411,7 @@ final class LiveRadio: NSObject, ObservableObject {
                     if !PlaylistManager.shared.isTrackFavorite(trackId: playlistTrack.id) {
                         PlaylistManager.shared.toggleFavorite(track: playlistTrack)
                     }
+                    self.markSaved(text)
                     AppRouter.shared.showToast("«\(song.title)» — в избранном", icon: "heart.fill")
                 }
                 // Если пара на YouTube не нашлась, withPlayerTrack сам покажет ошибку
@@ -293,6 +431,7 @@ extension LiveRadio: AVPlayerItemMetadataOutputPushDelegate {
                     || (item.identifier?.rawValue.lowercased().contains("streamtitle") ?? false)
                 guard isTitle, let value = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) else { continue }
                 nowPlaying = Self.isSongTitle(value) ? value : nil
+                if let song = nowPlaying { recordPlayed(song) }
                 updateLockScreen()
                 return
             }

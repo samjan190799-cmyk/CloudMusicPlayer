@@ -209,6 +209,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
             try? AVAudioSession.sharedInstance().setActive(true)
             // Старый плеер после сброса не работает: создаём заново и продолжаем трек
+            self.cancelCrossfade()
             self.removeTimeObserver()
             self.player = nil
             if let track = self.currentTrack, self.playbackState == .playing || self.playbackState == .loading {
@@ -227,6 +228,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
         if type == .began {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
+                // Звонок посреди плавного перехода: переходим к новому треку, чтобы на паузу встали оба
+                if self.crossfade != nil { self.finishCrossfade() }
                 // Музыку, поставленную на паузу до звонка, после звонка не включаем
                 self.resumeAfterInterruption = self.playbackState == .playing || self.playbackState == .loading
                 guard self.playbackState == .playing else { return }
@@ -261,7 +264,9 @@ class AudioPlayerManager: NSObject, ObservableObject {
         guard let value = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
               AVAudioSession.RouteChangeReason(rawValue: value) == .oldDeviceUnavailable else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.playbackState == .playing else { return }
+            guard let self = self else { return }
+            if self.crossfade != nil { self.finishCrossfade() }
+            guard self.playbackState == .playing else { return }
             print("AudioPlayerManager: 🎧 Наушники отключены — пауза")
             self.player?.pause()
             self.playbackState = .paused
@@ -287,6 +292,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
     
     /// Воспроизведение / Пауза текущего трека
     func togglePlayPause() {
+        // Пауза посреди плавного перехода — сразу переходим к новому треку и ставим его на паузу
+        if crossfade != nil { finishCrossfade() }
         guard let track = currentTrack else { return }
         
         // После сбоя загрузки кнопка Play повторяет попытку для текущего трека
@@ -316,6 +323,11 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
 
     func nextTrack() {
+        // «Вперёд» во время плавного перехода — следующий трек уже звучит, просто доводим переход
+        if crossfade != nil {
+            finishCrossfade()
+            return
+        }
         let activePlaylist = getPlaylist()
         guard !activePlaylist.isEmpty else { return }
         
@@ -375,6 +387,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
 
     /// Перемотка на указанное время (в секундах)
     func seek(to time: Double) {
+        cancelCrossfade()
         guard let player = player else { return }
         // Перемотка 1:1: плеер ищет место в файле YouTube правильно, хоть метки в нём и удвоены
         let cmTime = CMTime(seconds: time, preferredTimescale: 1000)
@@ -580,6 +593,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
     
     private func loadAndPlay(track: PlayerTrack) {
+        cancelCrossfade()
         startBackgroundTask()
         playbackState = .loading
         currentTime = 0.0
@@ -767,7 +781,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
     private func setupPlayer(with item: AVPlayerItem, track: PlayerTrack) {
         cancellables.removeAll()
         // Громкость звучащего — для «живой» полосы в плеере
-        AudioLevelMeter.shared.attach(to: item)
+        AudioLevelMeter.shared.attach(to: item, trackID: track.id)
         // Эфир радио: «что сейчас звучит» из метаданных потока
         LiveRadio.shared.observe(item, isLive: LiveRadio.isLive(track))
         
@@ -777,7 +791,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         
         if let existingPlayer = player {
-            existingPlayer.replaceCurrentItem(with: item)
+            // После плавного перехода элемент уже играет в этом плеере — не перезапускаем
+            if existingPlayer.currentItem !== item {
+                existingPlayer.replaceCurrentItem(with: item)
+            }
         } else {
             player = AVPlayer(playerItem: item)
         }
@@ -923,11 +940,158 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 }
                 // За 25 секунд до конца готовим следующий трек
                 self.prepareNextIfNeeded(current: track)
+                // За несколько секунд до конца — плавный переход к следующему
+                self.maybeStartCrossfade(current: track)
             }
         }
 
         startEndWatchdog()
         updateNowPlayingInfo(for: track)
+    }
+
+    // MARK: - Плавный переход между треками
+
+    /// Настройка «Плавный переход», секунд (0 — выключен)
+    static let crossfadeKey = "crossfadeSeconds"
+    static var crossfadeSetting: Double {
+        UserDefaults.standard.object(forKey: crossfadeKey) as? Double ?? 6
+    }
+
+    /// Идущий переход: следующий трек уже играет во втором плеере и нарастает, текущий затихает
+    private struct Crossfade {
+        let player: AVPlayer
+        let item: AVPlayerItem
+        let track: PlayerTrack
+        let index: Int
+        let start: Date
+        let length: Double
+    }
+    private var crossfade: Crossfade?
+    private var crossfadeTimer: Timer?
+    /// Для какого трека переход уже пробовали (чтобы не пытаться каждые полсекунды)
+    private var crossfadeTriedFor: String?
+
+    /// Начать переход, если до конца осталось меньше заданного и следующий трек можно запустить мгновенно
+    /// (скачан, в кэше или подготовлен заранее). Иначе обычное переключение в конце.
+    private func maybeStartCrossfade(current track: PlayerTrack) {
+        let setting = Self.crossfadeSetting
+        guard setting > 0, crossfade == nil, crossfadeTriedFor != track.id,
+              playbackState == .playing, repeatMode != .one,
+              duration > setting * 2 + 10,
+              !isLongForm(track, duration: duration), !LiveRadio.isLive(track) else { return }
+        let remaining = duration - currentTime
+        guard remaining > 1, remaining <= setting else { return }
+        crossfadeTriedFor = track.id
+
+        let list = getPlaylist()
+        var nextIndex = currentTrackIndex + 1
+        if nextIndex >= list.count {
+            guard repeatMode == .all, !list.isEmpty else { return }
+            nextIndex = 0
+        }
+        guard list.indices.contains(nextIndex) else { return }
+        let next = list[nextIndex]
+        guard next.id != track.id, !LiveRadio.isLive(next), next.sourceName != "Аудиокниги",
+              let item = readyItem(for: next) else { return }
+
+        let incoming = AVPlayer(playerItem: item)
+        incoming.automaticallyWaitsToMinimizeStalling = false
+        incoming.isMuted = isMuted
+        incoming.volume = 0
+        AudioLevelMeter.shared.attach(to: item, trackID: next.id)
+        incoming.playImmediately(atRate: 1.0)
+        crossfade = Crossfade(player: incoming, item: item, track: next, index: nextIndex, start: Date(), length: remaining)
+        print("AudioPlayer: 🎚 Плавный переход \(String(format: "%.1f", remaining)) с → \(next.title)")
+
+        crossfadeTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            self?.crossfadeTick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        crossfadeTimer = timer
+    }
+
+    /// Элемент следующего трека, который стартует без ожидания сети
+    private func readyItem(for track: PlayerTrack) -> AVPlayerItem? {
+        if let url = offlineFileURL(for: track) {
+            return AVPlayerItem(url: url)
+        }
+        if let url = CacheManager.shared.getCachedURL(for: track.id) {
+            return AVPlayerItem(url: url)
+        }
+        if let prepared = preparedNext, prepared.trackID == track.id {
+            preparedNext = nil
+            return prepared.item
+        }
+        return nil
+    }
+
+    private func crossfadeTick() {
+        guard let fade = crossfade else {
+            crossfadeTimer?.invalidate()
+            crossfadeTimer = nil
+            return
+        }
+        if fade.item.status == .failed {
+            print("AudioPlayer: плавный переход отменён — следующий трек не открылся")
+            cancelCrossfade()
+            return
+        }
+        // Пока следующий трек не начал звучать, текущий не глушим
+        let started = fade.player.currentTime().seconds > 0.05
+        let elapsed = Date().timeIntervalSince(fade.start)
+        let progress = started ? min(max(elapsed / max(fade.length, 0.5), 0), 1) : 0
+        // Равная мощность: громкость в сумме не проседает посередине
+        player?.volume = Float(cos(progress * .pi / 2)) * volume
+        fade.player.volume = Float(sin(progress * .pi / 2)) * volume
+        if progress >= 1 {
+            finishCrossfade()
+        }
+    }
+
+    /// Следующий трек становится текущим: старый плеер останавливаем, новый «усыновляем» со всеми наблюдателями
+    private func finishCrossfade() {
+        guard let fade = crossfade else { return }
+        crossfadeTimer?.invalidate()
+        crossfadeTimer = nil
+        crossfade = nil
+
+        let outgoing = player
+        removeTimeObserver()
+        endWatchdog?.invalidate()
+        endWatchdog = nil
+        loadingWatchdog?.cancel()
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemPlaybackStalled, object: nil)
+        outgoing?.pause()
+        outgoing?.replaceCurrentItem(with: nil)
+        if let finished = currentTrack {
+            clearPlayheadPosition(for: finished.id)
+        }
+
+        player = fade.player
+        currentTrackIndex = fade.index
+        currentTrack = fade.track
+        let position = fade.player.currentTime().seconds
+        currentTime = position.isFinite ? max(position, 0) : 0
+        duration = fade.track.duration ?? 0
+        timeScale = 1.0
+        timeOffset = 0
+        endHandled = false
+        retryCount = 0
+        setupPlayer(with: fade.item, track: fade.track)
+    }
+
+    /// Отменить переход (перемотка, другой трек): следующий плеер глушим, текущему возвращаем громкость
+    private func cancelCrossfade() {
+        guard let fade = crossfade else { return }
+        crossfadeTimer?.invalidate()
+        crossfadeTimer = nil
+        crossfade = nil
+        fade.player.pause()
+        fade.player.replaceCurrentItem(with: nil)
+        player?.volume = volume
     }
 
     // MARK: - Подготовка следующего трека и «сторож» конца
@@ -1054,7 +1218,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
 
     private func checkStuckAtEnd() {
-        guard playbackState == .playing, let player = player, let item = player.currentItem else { return }
+        guard crossfade == nil, playbackState == .playing, let player = player, let item = player.currentItem else { return }
         let now = CMTimeGetSeconds(player.currentTime()) - timeOffset
         guard now.isFinite else { return }
         if abs(now - lastObservedTime) > 0.05 {
@@ -1362,6 +1526,11 @@ class AudioPlayerManager: NSObject, ObservableObject {
     @objc private func playerItemDidReachEnd() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            // Идёт плавный переход: следующий трек уже звучит — завершаем переход, а не грузим заново
+            if self.crossfade != nil {
+                self.finishCrossfade()
+                return
+            }
             // Дослушано до конца — в следующий раз начнём сначала
             if let finished = self.currentTrack {
                 self.clearPlayheadPosition(for: finished.id)
