@@ -357,9 +357,21 @@ final class AppleSongPlayback: ObservableObject {
 
     private func resolvePlayingListInBackground(after song: AppleSong) {
         playingTask?.cancel()
-        guard !Self.isBackgroundPaused else { return }
         let start = (playingList.firstIndex(of: song) ?? -1) + 1
         guard start < playingList.count else { return }
+        // Фоновый поиск отдыхает после сбоев — но следующую песню всё равно находим заранее (одну):
+        // иначе в конце трека пришлось бы ждать поиска, и музыка прерывалась бы
+        if Self.isBackgroundPaused {
+            guard let next = playingList[start...].first(where: { resolved[$0.id] == nil }),
+                  playingList[start...].prefix(2).contains(next) else { return }
+            playingTask = Task { [weak self] in
+                guard let self = self else { return }
+                _ = await self.resolveDetailed(next)
+                if Task.isCancelled { return }
+                await MainActor.run { self.refreshUpNext() }
+            }
+            return
+        }
         let pending = Array(playingList[start...].filter { resolved[$0.id] == nil }.prefix(8))
         guard !pending.isEmpty else { return }
         playingTask = resolveTask(for: pending) { [weak self] in self?.refreshUpNext() }

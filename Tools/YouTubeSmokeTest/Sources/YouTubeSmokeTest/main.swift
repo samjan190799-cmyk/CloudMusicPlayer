@@ -1051,6 +1051,61 @@ if let url = await audioURL(for: "dQw4w9WgXcQ") {
     warn("Ссылка не получена — прослушка пропущена")
 }
 
+// MARK: - 5c. Мгновенный старт следующего трека: открыть заранее и загрузить начало (preroll)
+
+/// Через сколько секунд после play() реально пошло время трека
+@MainActor
+func secondsToSound(_ player: AVPlayer) async -> Double? {
+    let started = Date()
+    player.play()
+    let advanced = await waitUntil(timeout: 20) { player.currentTime().seconds > 0.15 }
+    player.pause()
+    return advanced ? Date().timeIntervalSince(started) : nil
+}
+
+@MainActor
+func probeWarmStart(_ remote: URL) async {
+    // Холодный старт: как раньше при «вперёд» — элемент создаётся в момент нажатия
+    let cold = AVPlayer(url: remote)
+    cold.automaticallyWaitsToMinimizeStalling = false
+    let coldTime = await secondsToSound(cold)
+    cold.replaceCurrentItem(with: nil)
+
+    // Заранее: отдельный беззвучный плеер, дождались готовности и загрузили начало
+    let item = AVPlayerItem(asset: AVURLAsset(url: remote))
+    let warm = AVPlayer(playerItem: item)
+    warm.automaticallyWaitsToMinimizeStalling = false
+    warm.isMuted = true
+    _ = await waitUntil(timeout: 15) { warm.status != .unknown }
+    guard warm.status == .readyToPlay else {
+        warn("Прогрев: плеер не готов — \(warm.error?.localizedDescription ?? "")")
+        return
+    }
+    let prerolled: Bool = await withCheckedContinuation { continuation in
+        warm.preroll(atRate: 1.0) { finished in continuation.resume(returning: finished) }
+    }
+    _ = await waitUntil(timeout: 1) { false }
+    let warmTime = await secondsToSound(warm)
+    warm.replaceCurrentItem(with: nil)
+
+    let coldText = coldTime.map { String(format: "%.2f с", $0) } ?? "не заиграл"
+    let warmText = warmTime.map { String(format: "%.2f с", $0) } ?? "не заиграл"
+    print("   до звука: без подготовки \(coldText), открыт заранее (preroll \(prerolled ? "готов" : "частично")) \(warmText)")
+    if coldTime == nil && warmTime == nil {
+        // Ссылка резервного клиента напрямую в AVPlayer не играет (в приложении она скачивается целиком)
+        warn("Прогрев: ссылка не играет в AVPlayer напрямую — замер пропущен")
+        return
+    }
+    check(warmTime.map { $0 < 1.0 } ?? false, "Заранее открытый трек начинает играть меньше чем за 1 с", warmText)
+}
+
+section("Мгновенный старт следующего трека")
+if let url = await audioURL(for: "dQw4w9WgXcQ") {
+    await probeWarmStart(url)
+} else {
+    warn("Ссылка не получена — замер старта пропущен")
+}
+
 // MARK: - 6. Объединение одновременных запросов
 
 section("Параллельные запросы")

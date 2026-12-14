@@ -29,6 +29,9 @@ final class AudioLevelMeter {
     /// Обработка текущего трека (её громкость показывает полоса) и предыдущего (затухает при переходе)
     private var current: TapContext?
     private var previous: TapContext?
+    /// Следующий трек, открытый заранее: обработка поставлена, но полосу он не ведёт, пока не заиграет
+    private weak var preparedItem: AVPlayerItem?
+    private var preparedContext: TapContext?
 
     /// Измеренная громкость треков, дБ (по id)
     private var loudness: [String: Float]
@@ -60,19 +63,44 @@ final class AudioLevelMeter {
             lastUpdate = .distantPast
         }
 
-        let known = loudness[trackID]
-        let context = TapContext(
+        // Трек открывали заранее — обработка уже стоит, просто делаем его «главным»
+        if preparedItem === item, let context = preparedContext {
+            preparedItem = nil
+            preparedContext = nil
+            context.setDrivesMeter(true)
+            current = context
+            return
+        }
+
+        let context = makeContext(trackID: trackID)
+        current = context
+        install(on: item, context: context)
+    }
+
+    /// Поставить обработку на следующий трек, открытый заранее (полосу он не трогает, пока не заиграет)
+    func prepare(item: AVPlayerItem, trackID: String) {
+        guard preparedItem !== item, attachedItem !== item else { return }
+        let context = makeContext(trackID: trackID)
+        context.setDrivesMeter(false)
+        preparedItem = item
+        preparedContext = context
+        install(on: item, context: context)
+    }
+
+    private func makeContext(trackID: String) -> TapContext {
+        TapContext(
             trackID: trackID,
             normalize: Self.normalizationEnabled,
-            initialGain: Self.gain(for: known ?? typicalLoudness)
+            initialGain: Self.gain(for: loudness[trackID] ?? typicalLoudness)
         )
-        current = context
+    }
 
+    private func install(on item: AVPlayerItem, context: TapContext) {
         Task { [weak self, weak item] in
             guard let item = item,
                   let track = try? await item.asset.loadTracks(withMediaType: .audio).first else { return }
             await MainActor.run {
-                guard let self = self, self.attachedItem === item else { return }
+                guard let self = self, self.attachedItem === item || self.preparedItem === item else { return }
                 self.installTap(on: item, track: track, context: context)
             }
         }
