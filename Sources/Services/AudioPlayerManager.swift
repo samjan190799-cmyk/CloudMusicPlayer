@@ -949,6 +949,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
     /// Файл YouTube (DASH m4a) AVFoundation видит вдвое длиннее (CI: `dur=213.089`, файл и метки — 426 с,
     /// по кадрам — 213 с). Эталон — `dur` из ссылки, для скачанных и кэшированных — длительность из каталога.
     private func resolveTiming(item: AVPlayerItem, track: PlayerTrack) -> (duration: Double?, scale: Double) {
+        // Эфир бесконечен; у некоторых HLS-станций «длительность» — окно в сутки, её не берём
+        if LiveRadio.isLive(track) { return (nil, 1) }
         let itemDuration = CMTimeGetSeconds(item.duration)
         let itemValid = itemDuration.isFinite && itemDuration > 1
         let stream = streamDurationsLock.withLock { streamDurations[track.id] }

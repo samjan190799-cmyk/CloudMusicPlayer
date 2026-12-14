@@ -292,13 +292,26 @@ extension LiveRadio: AVPlayerItemMetadataOutputPushDelegate {
                 let isTitle = item.commonKey == .commonKeyTitle
                     || (item.identifier?.rawValue.lowercased().contains("streamtitle") ?? false)
                 guard isTitle, let value = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) else { continue }
-                // Пустые и служебные заголовки («-», название станции, реклама) не показываем
-                let cleaned = value.trimmingCharacters(in: CharacterSet(charactersIn: " -–—|"))
-                nowPlaying = cleaned.count >= 3 ? value : nil
+                nowPlaying = Self.isSongTitle(value) ? value : nil
                 updateLockScreen()
                 return
             }
         }
+    }
+
+    /// Пустые и служебные заголовки («-», сайт станции «radiovanya.ru», её название) — не песня
+    private static func isSongTitle(_ value: String) -> Bool {
+        let cleaned = value.trimmingCharacters(in: CharacterSet(charactersIn: " -–—|"))
+        guard cleaned.count >= 3, cleaned.rangeOfCharacter(from: .letters) != nil else { return false }
+        let lower = cleaned.lowercased()
+        if !lower.contains(" "), lower.range(of: #"^(https?://)?[\w.-]+\.[a-zа-я]{2,}(/\S*)?$"#, options: .regularExpression) != nil {
+            return false
+        }
+        if let station = AudioPlayerManager.shared.currentTrack, isLive(station),
+           station.title.lowercased() == lower {
+            return false
+        }
+        return true
     }
 
     /// Подписи экрана блокировки: песня из эфира, станция — вместо альбома
