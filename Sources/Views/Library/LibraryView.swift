@@ -310,16 +310,10 @@ struct LibraryView: View {
                 isCurrent: status.isCurrent(song.id),
                 isPlaying: status.isPlayingTrack(song.id)
             ) {
-                HStack(spacing: 4) {
-                    // Избранное, которого нет на устройстве: играет из сети, можно скачать
-                    if song.local == nil {
-                        FavoriteDownloadBadge(track: playerTrack)
-                    }
-                    Menu {
-                        TrackMenuItems(track: playerTrack, onDelete: onDelete)
-                    } label: {
-                        MoreMenuLabel()
-                    }
+                Menu {
+                    TrackMenuItems(track: playerTrack, onDelete: onDelete)
+                } label: {
+                    MoreMenuLabel()
                 }
             }
         }
@@ -578,39 +572,5 @@ struct ArtistDetailView: View {
         .scrollIndicators(.hidden)
         .background(AppBackground())
         .appNavigationBar(title: artist.name)
-    }
-}
-
-/// Значок у избранной песни, которой нет на устройстве: идёт загрузка — прогресс, иначе — «скачать»
-private struct FavoriteDownloadBadge: View {
-    let track: PlayerTrack
-    @ObservedObject private var downloads = DownloadManager.shared
-
-    var body: some View {
-        if let progress = downloads.activeDownloads[track.id] {
-            ProgressView(value: max(progress, 0.02))
-                .progressViewStyle(.circular)
-                .scaleEffect(0.7)
-                .frame(width: 32, height: 32)
-                .accessibilityLabel("Скачивается")
-        } else if TrackActions.canDownload(track) {
-            Button {
-                HapticManager.shared.triggerImpact(style: .light)
-                _ = TrackActions.download(track)
-            } label: {
-                Image(systemName: "arrow.down.circle")
-                    .font(.system(size: 19, weight: .regular))
-                    .foregroundColor(Palette.textSecondary)
-                    .frame(width: 32, height: 32)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Скачать")
-        } else {
-            Image(systemName: "icloud")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(Palette.textTertiary)
-                .frame(width: 28, height: 32)
-                .accessibilityLabel("Из сети")
-        }
     }
 }

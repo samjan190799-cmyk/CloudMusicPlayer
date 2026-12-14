@@ -203,40 +203,6 @@ class PlaylistManager: ObservableObject {
         UserDefaults.standard.object(forKey: "autoDownloadFavorites") as? Bool ?? true
     }
 
-    private var favoritesBackfill: Task<Void, Never>?
-    private var favoritesBackfillDone = false
-
-    /// Докачать избранное, которое ещё не скачано (добавлено раньше или загрузка не удалась).
-    /// По одной песне и с паузами — пачка запросов подряд YouTube принимает за бота. Раз за запуск
-    func downloadMissingFavorites(force: Bool = false) {
-        if force { favoritesBackfillDone = false }
-        guard Self.autoDownloadFavorites, favoritesBackfill == nil, !favoritesBackfillDone else { return }
-        let downloads = DownloadManager.shared
-        let missing = (playlists.first { $0.id == Self.favoritesUUID }?.tracks ?? []).filter { track in
-            !LiveRadio.isLive(track) && !downloads.isDownloaded(trackId: track.id) && downloads.activeDownloads[track.id] == nil
-                && TrackActions.canDownload(track.toPlayerTrack())
-        }
-        favoritesBackfillDone = true
-        guard !missing.isEmpty else { return }
-        print("PlaylistManager: докачиваем избранное — \(missing.count) шт.")
-        favoritesBackfill = Task { @MainActor [weak self] in
-            for track in missing.reversed() {   // сначала недавно добавленные
-                guard let self = self, !Task.isCancelled, Self.autoDownloadFavorites else { break }
-                guard self.isTrackFavorite(trackId: track.id), !downloads.isDownloaded(trackId: track.id),
-                      downloads.activeDownloads[track.id] == nil else { continue }
-                self.startFavoriteDownload(track)
-                // Ждём окончания этой загрузки (успех или ошибка), но не дольше 4 минут
-                var waited = 0
-                while downloads.activeDownloads[track.id] != nil, waited < 240, !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    waited += 1
-                }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-            self?.favoritesBackfill = nil
-        }
-    }
-
     private func startFavoriteDownload(_ track: PlaylistTrack) {
         if !DownloadManager.shared.isDownloaded(trackId: track.id) {
             if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
