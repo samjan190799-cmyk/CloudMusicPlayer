@@ -542,6 +542,8 @@ struct AppleArtistView: View {
     @State private var failed = false
     @State private var palette: ArtworkPalette? = nil
     @State private var showAllSongs = false
+    /// Все песни исполнителя (со всех альбомов и синглов); пока грузятся — популярные
+    @State private var allSongs: [AppleSong]? = nil
 
     private var pagePalette: ArtworkPalette? {
         palette ?? ArtworkColor.initialPalette(for: headerKey)
@@ -569,30 +571,43 @@ struct AppleArtistView: View {
                     .frame(maxWidth: .infinity)
 
                 if let detail = detail {
-                    if !detail.topSongs.isEmpty {
+                    let songs = allSongs ?? detail.topSongs
+                    if !songs.isEmpty {
                         PlayShuffleButtons {
-                            AppleSongPlayback.shared.play(detail.topSongs, at: 0)
+                            AppleSongPlayback.shared.play(songs, at: 0)
                         } onShuffle: {
-                            AppleSongPlayback.shared.shuffle(detail.topSongs)
+                            AppleSongPlayback.shared.shuffle(songs)
                         }
                         .padding(.horizontal, Metrics.screenPadding)
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            SectionHeader(
-                                title: "Популярные песни",
-                                actionTitle: detail.topSongs.count > 5 ? (showAllSongs ? "Свернуть" : "Все") : nil
-                            ) {
-                                withAnimation { showAllSongs.toggle() }
-                            }
-                            AppleSongList(songs: Array(detail.topSongs.prefix(showAllSongs ? 50 : 5)), numbered: true)
-                        }
                     }
 
+                    // Сверху — дискография
                     AppleCarousel(title: "Альбомы", items: detail.albums) { album in
                         AppleAlbumCard(album: album, showsArtist: false)
                     }
                     AppleCarousel(title: "Синглы и EP", items: detail.singles) { album in
                         AppleAlbumCard(album: album, width: 132, showsArtist: false)
+                    }
+
+                    // Снизу — все песни: популярные первыми, дальше со всех альбомов и синглов
+                    if !songs.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            SectionHeader(
+                                title: "Все песни",
+                                subtitle: allSongs == nil ? "Загружаем всю дискографию…" : Formatters.tracks(songs.count) + " · сначала популярные"
+                            )
+                            AppleSongList(songs: Array(songs.prefix(showAllSongs ? songs.count : 25)), numbered: true)
+                            if songs.count > 25 {
+                                Button {
+                                    withAnimation { showAllSongs.toggle() }
+                                } label: {
+                                    Label(showAllSongs ? "Свернуть" : "Показать все \(songs.count)",
+                                          systemImage: showAllSongs ? "chevron.up" : "chevron.down")
+                                }
+                                .buttonStyle(SecondaryCapsuleButtonStyle())
+                                .padding(.horizontal, Metrics.screenPadding)
+                            }
+                        }
                     }
                 } else if failed {
                     pageError { Task { await load() } }
@@ -627,6 +642,10 @@ struct AppleArtistView: View {
             failed = loaded == nil
             if let songs = loaded?.topSongs {
                 AppleSongPlayback.shared.prefetch(Array(songs.prefix(5)))
+            }
+            if let loaded = loaded {
+                let complete = await AppleCatalog.allSongs(of: loaded)
+                allSongs = complete.isEmpty ? loaded.topSongs : complete
             }
         } catch {
             failed = true

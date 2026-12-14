@@ -213,6 +213,79 @@ enum AppleCatalog {
         )
     }
 
+    /// Все песни исполнителя: треки всех его альбомов и синглов (Apple Music API не отдаёт «все песни» одним списком).
+    /// Сначала популярные (в порядке Apple), дальше — альбомы от новых к старым; одна и та же песня
+    /// с сингла и с альбома — один раз
+    static func allSongs(of detail: AppleArtistDetail) async -> [AppleSong] {
+        let releases = detail.albums + detail.singles
+        guard !releases.isEmpty else { return detail.topSongs }
+        let front = (try? await MusicDataRequest.currentCountryCode) ?? "us"
+
+        // По 20 релизов в запросе, вместе с треками
+        var tracksByAlbum: [String: [AppleSong]] = [:]
+        let chunks = stride(from: 0, to: releases.count, by: 20).map { Array(releases[$0..<min($0 + 20, releases.count)]) }
+        await withTaskGroup(of: [String: [AppleSong]].self) { group in
+            for chunk in chunks {
+                group.addTask { await albumTracks(ids: chunk.map { $0.id }, storefront: front) }
+            }
+            for await part in group {
+                tracksByAlbum.merge(part) { first, _ in first }
+            }
+        }
+
+        var result: [AppleSong] = []
+        var seenIDs = Set<String>()
+        var seenTitles: [String: [Int]] = [:]
+        func add(_ song: AppleSong) {
+            guard seenIDs.insert(song.id).inserted else { return }
+            let key = AppleMusicCatalog.normalized(AppleSongPlayback.cleanTitle(song.title))
+            // Та же песня (название и длина ±3 с) уже есть — с другого релиза
+            if let lengths = seenTitles[key], lengths.contains(where: { abs($0 - song.durationSeconds) <= 3 }) { return }
+            seenTitles[key, default: []].append(song.durationSeconds)
+            result.append(song)
+        }
+        detail.topSongs.forEach(add)
+        // Альбомы раньше синглов: у песни с альбома правильная обложка и место в дискографии
+        for release in detail.albums + detail.singles {
+            tracksByAlbum[release.id]?.forEach(add)
+        }
+        return result
+    }
+
+    /// Треки нескольких релизов одним запросом Apple Music API
+    private static func albumTracks(ids: [String], storefront: String) async -> [String: [AppleSong]] {
+        let joined = ids.joined(separator: ",")
+        guard let url = URL(string: "https://api.music.apple.com/v1/catalog/\(storefront)/albums?ids=\(joined)&include=tracks"),
+              let response = try? await MusicDataRequest(urlRequest: URLRequest(url: url)).response(),
+              let json = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any],
+              let albums = json["data"] as? [[String: Any]] else { return [:] }
+        var result: [String: [AppleSong]] = [:]
+        for album in albums {
+            guard let id = album["id"] as? String else { continue }
+            let albumName = (album["attributes"] as? [String: Any])?["name"] as? String
+            let tracks = ((album["relationships"] as? [String: Any])?["tracks"] as? [String: Any])?["data"] as? [[String: Any]] ?? []
+            result[id] = tracks.compactMap { item -> AppleSong? in
+                guard (item["type"] as? String) == "songs",
+                      let songID = item["id"] as? String,
+                      let attributes = item["attributes"] as? [String: Any],
+                      let title = attributes["name"] as? String,
+                      let artist = attributes["artistName"] as? String else { return nil }
+                let artwork = attributes["artwork"] as? [String: Any]
+                var song = AppleSong(
+                    id: songID,
+                    title: title,
+                    artist: artist,
+                    album: attributes["albumName"] as? String ?? albumName,
+                    durationSeconds: (attributes["durationInMillis"] as? Int ?? 0) / 1000,
+                    artworkTemplate: artwork?["url"] as? String
+                )
+                song.trackNumber = attributes["trackNumber"] as? Int
+                return song
+            }
+        }
+        return result
+    }
+
     static func playlist(id: String) async throws -> ApplePlaylistDetail? {
         let request = MusicCatalogResourceRequest<MusicKit.Playlist>(matching: \.id, equalTo: MusicItemID(id))
         guard let base = try await request.response().items.first else { return nil }
