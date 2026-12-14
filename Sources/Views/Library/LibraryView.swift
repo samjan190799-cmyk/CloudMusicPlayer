@@ -332,7 +332,7 @@ struct LibraryView: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
                 ForEach(items) { collection in
                     NavigationLink {
-                        MusicCollectionView(seed: collection.musicItem)
+                        SavedCollectionDestination(collection: collection)
                     } label: {
                         MusicItemCard(item: collection.musicItem, width: 160, artwork: collection.artworkKey)
                     }

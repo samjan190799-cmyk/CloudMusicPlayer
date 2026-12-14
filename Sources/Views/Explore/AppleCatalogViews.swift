@@ -349,6 +349,7 @@ private func pageError(retry: @escaping () -> Void) -> some View {
 struct AppleAlbumView: View {
     let seed: AppleAlbumItem
 
+    @ObservedObject private var saved = SavedAlbumsManager.shared
     @State private var detail: AppleAlbumDetail? = nil
     @State private var failed = false
     @State private var palette: ArtworkPalette? = nil
@@ -372,10 +373,17 @@ struct AppleAlbumView: View {
                 )
 
                 if let detail = detail {
-                    PlayShuffleButtons {
-                        AppleSongPlayback.shared.play(detail.songs, at: 0)
-                    } onShuffle: {
-                        AppleSongPlayback.shared.shuffle(detail.songs)
+                    VStack(spacing: 12) {
+                        PlayShuffleButtons {
+                            AppleSongPlayback.shared.play(detail.songs, at: 0)
+                        } onShuffle: {
+                            AppleSongPlayback.shared.shuffle(detail.songs)
+                        }
+                        AppleCollectionActions(isSaved: saved.isSaved(savedKey)) {
+                            toggleSaved(detail)
+                        } onDownload: {
+                            AppleSongPlayback.shared.downloadAll(detail.songs)
+                        }
                     }
                     .padding(.horizontal, Metrics.screenPadding)
 
@@ -444,17 +452,83 @@ struct AppleAlbumView: View {
         return parts.joined(separator: " · ")
     }
 
+    private var savedKey: String {
+        SavedAlbumsManager.appleAlbumKey(seed.id)
+    }
+
+    private func toggleSaved(_ detail: AppleAlbumDetail) {
+        if saved.isSaved(savedKey) {
+            saved.remove(id: savedKey)
+            HapticManager.shared.triggerImpact(style: .light)
+            AppRouter.shared.showToast("Убрано из медиатеки", icon: "minus.circle.fill")
+        } else {
+            saved.saveApple(album: detail)
+            HapticManager.shared.triggerNotification(type: .success)
+            AppRouter.shared.showToast(detail.item.isSingle ? "Сингл добавлен в медиатеку" : "Альбом добавлен в медиатеку", icon: "checkmark.circle.fill")
+        }
+    }
+
     private func load() async {
         failed = false
         do {
             let loaded = try await AppleCatalog.album(id: seed.id)
-            detail = loaded
-            failed = loaded == nil
+            detail = loaded ?? savedDetail
+            failed = detail == nil
             if let songs = loaded?.songs {
                 AppleSongPlayback.shared.prefetch(songs)
+                // Альбом в медиатеке — обновим сохранённый состав (переиздания, бонус-треки)
+                if let loaded = loaded, saved.isSaved(savedKey) {
+                    saved.saveApple(album: loaded)
+                }
             }
         } catch {
-            failed = true
+            // Нет сети — сохранённый в медиатеке альбом показываем из памяти
+            detail = savedDetail
+            failed = detail == nil
+        }
+    }
+
+    /// Сохранённый состав альбома (без сети)
+    private var savedDetail: AppleAlbumDetail? {
+        guard let collection = saved.collection(id: savedKey), let songs = collection.appleSongs, !songs.isEmpty,
+              let item = collection.appleAlbumItem else { return nil }
+        return AppleAlbumDetail(item: item, songs: songs, artistID: nil, genre: nil, releaseDate: nil,
+                                recordLabel: nil, copyright: nil, notes: nil)
+    }
+}
+
+/// «В медиатеку» и «Скачать всё» для альбома и плейлиста Apple Music
+struct AppleCollectionActions: View {
+    let isSaved: Bool
+    let onToggleSaved: () -> Void
+    let onDownload: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: onToggleSaved) {
+                Label(isSaved ? "В медиатеке" : "В медиатеку", systemImage: isSaved ? "checkmark" : "plus")
+            }
+            .buttonStyle(SecondaryCapsuleButtonStyle())
+
+            Button(action: onDownload) {
+                Label("Скачать всё", systemImage: "arrow.down.circle")
+            }
+            .buttonStyle(SecondaryCapsuleButtonStyle())
+        }
+    }
+}
+
+/// Страница сохранённого альбома или плейлиста: Apple Music или YouTube Music
+struct SavedCollectionDestination: View {
+    let collection: SavedCollection
+
+    var body: some View {
+        if let album = collection.appleAlbumItem {
+            AppleAlbumView(seed: album)
+        } else if let playlist = collection.applePlaylistItem {
+            ApplePlaylistView(seed: playlist)
+        } else {
+            MusicCollectionView(seed: collection.musicItem)
         }
     }
 }
@@ -565,6 +639,7 @@ struct AppleArtistView: View {
 struct ApplePlaylistView: View {
     let seed: ApplePlaylistItem
 
+    @ObservedObject private var saved = SavedAlbumsManager.shared
     @State private var detail: ApplePlaylistDetail? = nil
     @State private var failed = false
     @State private var palette: ArtworkPalette? = nil
@@ -587,10 +662,17 @@ struct ApplePlaylistView: View {
                 )
 
                 if let detail = detail {
-                    PlayShuffleButtons {
-                        AppleSongPlayback.shared.play(detail.songs, at: 0)
-                    } onShuffle: {
-                        AppleSongPlayback.shared.shuffle(detail.songs)
+                    VStack(spacing: 12) {
+                        PlayShuffleButtons {
+                            AppleSongPlayback.shared.play(detail.songs, at: 0)
+                        } onShuffle: {
+                            AppleSongPlayback.shared.shuffle(detail.songs)
+                        }
+                        AppleCollectionActions(isSaved: saved.isSaved(savedKey)) {
+                            toggleSaved(detail)
+                        } onDownload: {
+                            AppleSongPlayback.shared.downloadAll(detail.songs)
+                        }
                     }
                     .padding(.horizontal, Metrics.screenPadding)
 
@@ -616,18 +698,46 @@ struct ApplePlaylistView: View {
         }
     }
 
+    private var savedKey: String {
+        SavedAlbumsManager.applePlaylistKey(seed.id)
+    }
+
+    private func toggleSaved(_ detail: ApplePlaylistDetail) {
+        if saved.isSaved(savedKey) {
+            saved.remove(id: savedKey)
+            HapticManager.shared.triggerImpact(style: .light)
+            AppRouter.shared.showToast("Убрано из медиатеки", icon: "minus.circle.fill")
+        } else {
+            saved.saveApple(playlist: detail)
+            HapticManager.shared.triggerNotification(type: .success)
+            AppRouter.shared.showToast("Плейлист добавлен в медиатеку", icon: "checkmark.circle.fill")
+        }
+    }
+
     private func load() async {
         failed = false
         do {
             let loaded = try await AppleCatalog.playlist(id: seed.id)
-            detail = loaded
-            failed = loaded == nil
+            detail = loaded ?? savedDetail
+            failed = detail == nil
             if let songs = loaded?.songs {
                 AppleSongPlayback.shared.prefetch(Array(songs.prefix(8)))
+                // Плейлисты Apple обновляются — держим сохранённый состав свежим
+                if let loaded = loaded, saved.isSaved(savedKey) {
+                    saved.saveApple(playlist: loaded)
+                }
             }
         } catch {
-            failed = true
+            detail = savedDetail
+            failed = detail == nil
         }
+    }
+
+    /// Сохранённый состав плейлиста (без сети)
+    private var savedDetail: ApplePlaylistDetail? {
+        guard let collection = saved.collection(id: savedKey), let songs = collection.appleSongs, !songs.isEmpty,
+              let item = collection.applePlaylistItem else { return nil }
+        return ApplePlaylistDetail(item: item, songs: songs, notes: nil)
     }
 }
 

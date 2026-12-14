@@ -289,7 +289,7 @@ struct HomeView: View {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(items.prefix(15)) { collection in
                             NavigationLink {
-                                MusicCollectionView(seed: collection.musicItem)
+                                SavedCollectionDestination(collection: collection)
                             } label: {
                                 MusicItemCard(item: collection.musicItem, width: 150, artwork: collection.artworkKey)
                             }

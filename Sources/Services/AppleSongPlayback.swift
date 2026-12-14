@@ -205,6 +205,28 @@ final class AppleSongPlayback: ObservableObject {
         }
     }
 
+    /// Скачать список (альбом, плейлист) по очереди: по одной песне, чтобы не заваливать YouTube запросами
+    func downloadAll(_ songs: [AppleSong]) {
+        guard !songs.isEmpty else { return }
+        AppRouter.shared.showToast("Скачиваем \(Formatters.tracks(songs.count))", icon: "arrow.down.circle.fill")
+        Task { [weak self] in
+            var started = 0
+            for song in songs {
+                guard let self = self else { return }
+                let already = await MainActor.run { DownloadManager.shared.isDownloaded(trackId: self.resolved[song.id]?.id ?? "") }
+                if already { continue }
+                guard let track = await self.resolve(song) else { continue }
+                await MainActor.run { DownloadManager.shared.downloadYouTubeTrack(track) }
+                started += 1
+            }
+            if started == 0 {
+                await MainActor.run {
+                    AppRouter.shared.showToast("Всё уже скачано или не нашлось на YouTube", icon: "checkmark.circle")
+                }
+            }
+        }
+    }
+
     /// Найти пару и выполнить действие с треком плеера (в избранное, в плейлист, «играть следующим»)
     func withPlayerTrack(_ song: AppleSong, perform action: @escaping (PlayerTrack) -> Void) {
         if let track = resolved[song.id] {

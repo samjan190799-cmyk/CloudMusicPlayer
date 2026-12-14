@@ -14,6 +14,25 @@ struct SavedCollection: Identifiable, Codable, Equatable {
     var localCoverPath: String?    // относительный путь внутри Documents
     var tracks: [PlaylistTrack]
     var savedAt: Date
+    /// Альбом или плейлист Apple Music: id в каталоге, обложка-шаблон и песни (звук ищется на YouTube при игре)
+    var appleID: String? = nil
+    var appleArtworkTemplate: String? = nil
+    var appleSongs: [AppleSong]? = nil
+    var appleYear: Int? = nil
+    var appleIsSingle: Bool? = nil
+
+    var isApple: Bool { appleID != nil }
+
+    var appleAlbumItem: AppleAlbumItem? {
+        guard let appleID = appleID, kind == .album else { return nil }
+        return AppleAlbumItem(id: appleID, title: title, artist: artist, artworkTemplate: appleArtworkTemplate,
+                              year: appleYear, isSingle: appleIsSingle ?? false)
+    }
+
+    var applePlaylistItem: ApplePlaylistItem? {
+        guard let appleID = appleID, kind == .playlist else { return nil }
+        return ApplePlaylistItem(id: appleID, name: title, curator: artist, artworkTemplate: appleArtworkTemplate)
+    }
 
     var coverURL: URL? {
         coverURLString.flatMap { URL(string: $0) }
@@ -118,6 +137,66 @@ final class SavedAlbumsManager: ObservableObject {
         )
 
         if let index = collections.firstIndex(where: { $0.id == item.id }) {
+            collections[index] = item
+        } else {
+            collections.insert(item, at: 0)
+        }
+        persist()
+        cacheCover(for: item)
+    }
+
+    // MARK: - Apple Music
+
+    static func appleAlbumKey(_ id: String) -> String { "am-album:" + id }
+    static func applePlaylistKey(_ id: String) -> String { "am-playlist:" + id }
+
+    /// Добавить альбом Apple Music в медиатеку
+    func saveApple(album detail: AppleAlbumDetail) {
+        let item = detail.item
+        var subtitle: [String] = []
+        if let year = item.year { subtitle.append(String(year)) }
+        subtitle.append(item.isSingle ? "Сингл" : "Альбом")
+        saveApple(
+            key: Self.appleAlbumKey(item.id), kind: .album, appleID: item.id,
+            title: item.title, artist: item.artist, subtitle: subtitle.joined(separator: " · "),
+            artworkTemplate: item.artworkTemplate, cover: item.artworkURL(size: 600),
+            songs: detail.songs, year: item.year, isSingle: item.isSingle
+        )
+    }
+
+    /// Добавить плейлист Apple Music в медиатеку
+    func saveApple(playlist detail: ApplePlaylistDetail) {
+        let item = detail.item
+        saveApple(
+            key: Self.applePlaylistKey(item.id), kind: .playlist, appleID: item.id,
+            title: item.name, artist: item.curator, subtitle: "Плейлист · \(Formatters.tracks(detail.songs.count))",
+            artworkTemplate: item.artworkTemplate, cover: item.artworkURL(size: 600),
+            songs: detail.songs, year: nil, isSingle: nil
+        )
+    }
+
+    private func saveApple(key: String, kind: MusicItemKind, appleID: String, title: String, artist: String, subtitle: String,
+                           artworkTemplate: String?, cover: URL?, songs: [AppleSong], year: Int?, isSingle: Bool?) {
+        guard !songs.isEmpty else { return }
+        let existing = collection(id: key)
+        let item = SavedCollection(
+            id: key,
+            kind: kind,
+            title: title,
+            artist: artist,
+            artistBrowseId: nil,
+            subtitle: subtitle,
+            coverURLString: cover?.absoluteString,
+            localCoverPath: existing?.localCoverPath,
+            tracks: [],
+            savedAt: existing?.savedAt ?? Date(),
+            appleID: appleID,
+            appleArtworkTemplate: artworkTemplate,
+            appleSongs: songs,
+            appleYear: year,
+            appleIsSingle: isSingle
+        )
+        if let index = collections.firstIndex(where: { $0.id == key }) {
             collections[index] = item
         } else {
             collections.insert(item, at: 0)
