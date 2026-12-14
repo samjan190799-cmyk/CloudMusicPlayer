@@ -180,10 +180,13 @@ struct LiveWaveform: View {
         var path = Path()
         for index in 0..<count {
             let base = bars[index] * (scrubValue != nil ? 1.0 : 0.88)
-            // Чем ближе к текущему месту, тем сильнее столбик реагирует на звук
             let distance = abs(CGFloat(index) + 0.5 - playhead)
-            let reach = live ? 0.75 : max(0, 1 - distance / 7)
-            let wobble = CGFloat(0.55 + 0.45 * sin(time * 9 + Double(index) * 1.7))
+            // Вся полоса «играет» в такт звуку, у текущего места — чуть сильнее
+            let near = max(0, 1 - distance / 7)
+            let reach = live ? 0.75 : 0.6 + 0.4 * near
+            // У каждого столбика свой ритм — полоса похожа на живой эквалайзер, а не на одну волну
+            let speed = 6.5 + Double(index % 5) * 1.3
+            let wobble = CGFloat(0.5 + 0.5 * sin(time * speed + Double(index) * 1.7))
             let boost = level * reach * wobble * 0.55
             let height = max(4, size.height * min(1, base + boost))
             let x = CGFloat(index) * (barWidth + spacing)
