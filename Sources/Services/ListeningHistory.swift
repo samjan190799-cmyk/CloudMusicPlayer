@@ -33,6 +33,8 @@ final class ListeningHistory: ObservableObject {
         load()
         cancellable = AudioPlayerManager.shared.$currentTrack
             .compactMap { $0 }
+            // Заглушка песни Apple Music (звук ещё ищется) — в историю попадёт уже найденный трек
+            .filter { !AppleSongPlayback.isPlaceholder($0.id) }
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] track in

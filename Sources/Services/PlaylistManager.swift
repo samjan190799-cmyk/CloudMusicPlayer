@@ -152,6 +152,11 @@ class PlaylistManager: ObservableObject {
     
     /// Добавление трека в плейлист
     func addTrack(_ track: PlaylistTrack, to playlistId: UUID) {
+        // Песня, для которой ещё ищется звук, — в плейлисте её не сыграть
+        guard !AppleSongPlayback.isPlaceholder(track.id) else {
+            AppRouter.shared.showToast("Песня ещё загружается — попробуйте через секунду", icon: "hourglass")
+            return
+        }
         guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
         if !playlists[index].tracks.contains(where: { $0.id == track.id }) {
             playlists[index].tracks.append(track)

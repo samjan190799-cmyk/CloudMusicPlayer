@@ -569,6 +569,28 @@ class AudioPlayerManager: NSObject, ObservableObject {
         scheduleWarmUp(after: 0.5)
     }
 
+    /// Дописать треки в конец очереди (радио и волна дополняют свой список), без повторов
+    func appendTracks(_ tracks: [PlayerTrack]) {
+        let known = Set(playlist.map { $0.id })
+        let fresh = tracks.filter { !known.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        playlist.append(contentsOf: fresh)
+        if isShuffleEnabled {
+            shuffledPlaylist.append(contentsOf: fresh)
+        }
+        queueChanged()
+    }
+
+    /// Заглушку песни Apple Music заменить найденным треком YouTube (место в очереди сохраняется)
+    private func replaceInQueues(_ placeholderID: String, with track: PlayerTrack) {
+        if let index = playlist.firstIndex(where: { $0.id == placeholderID }) {
+            playlist[index] = track
+        }
+        if let index = shuffledPlaylist.firstIndex(where: { $0.id == placeholderID }) {
+            shuffledPlaylist[index] = track
+        }
+    }
+
     private func removeFromQueues(trackId: String) {
         playlist.removeAll { $0.id == trackId }
         shuffledPlaylist.removeAll { $0.id == trackId }
@@ -614,6 +636,11 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
     
     private func loadAndPlay(track: PlayerTrack) {
+        // Песня Apple Music, для которой пара на YouTube ещё не найдена: находим и играем её
+        if AppleSongPlayback.isPlaceholder(track.id) {
+            loadPlaceholder(track)
+            return
+        }
         cancelCrossfade()
         startBackgroundTask()
         playbackState = .loading
@@ -751,6 +778,50 @@ class AudioPlayerManager: NSObject, ObservableObject {
         setupPlayer(with: item, track: track)
     }
     
+    /// Заглушка в очереди: пара уже есть — подменяем и играем сразу; иначе ищем (крутилка), не нашли — следующая
+    private func loadPlaceholder(_ placeholder: PlayerTrack) {
+        if let resolved = AppleSongPlayback.shared.resolvedTrack(forPlaceholder: placeholder.id) {
+            replaceInQueues(placeholder.id, with: resolved)
+            currentTrack = resolved
+            loadAndPlay(track: resolved)
+            return
+        }
+        cancelCrossfade()
+        dropWarm()
+        player?.pause()
+        removeTimeObserver()
+        playbackState = .loading
+        isBuffering = true
+        currentTime = 0
+        duration = placeholder.duration ?? 0
+        startLoadingWatchdog(for: placeholder)
+        print("AudioPlayer: 🔎 Ищем звук песни Apple Music на YouTube: \(placeholder.title)")
+        let placeholderID = placeholder.id
+        Task { [weak self] in
+            let outcome = await AppleSongPlayback.shared.resolvePlaceholder(placeholderID)
+            await MainActor.run {
+                guard let self = self, self.currentTrack?.id == placeholderID else { return }
+                if let resolved = outcome.track {
+                    self.replaceInQueues(placeholderID, with: resolved)
+                    self.currentTrack = resolved
+                    self.loadAndPlay(track: resolved)
+                } else if outcome.reachable {
+                    // Этой песни на YouTube нет — не останавливаем альбом, идём дальше
+                    self.loadingWatchdog?.cancel()
+                    self.playbackState = .stopped
+                    self.isBuffering = false
+                    self.showPlaybackError("«\(placeholder.title)» нет на YouTube — следующая песня")
+                    self.nextTrack()
+                } else {
+                    self.loadingWatchdog?.cancel()
+                    self.playbackState = .stopped
+                    self.isBuffering = false
+                    self.showPlaybackError("YouTube не ответил — проверьте интернет и нажмите ▶︎")
+                }
+            }
+        }
+    }
+
     private func triggerCaching(for track: PlayerTrack) {
         if track.googleFileId != nil {
             if let driveTrack = GoogleDriveService.shared.tracks.first(where: { $0.id == track.id }) {
@@ -1160,9 +1231,29 @@ class AudioPlayerManager: NSObject, ObservableObject {
     /// Скачанное и кэшированное и так стартует мгновенно — их не трогаем
     private func warmUpNext() {
         guard let current = currentTrack, repeatMode != .one, !LiveRadio.isLive(current),
-              let next = upcomingTrack(), next.id != current.id, !LiveRadio.isLive(next) else {
+              var next = upcomingTrack(), next.id != current.id, !LiveRadio.isLive(next) else {
             dropWarm()
             return
+        }
+        // Следующая — песня Apple Music без пары: сначала находим пару (заранее), потом открываем
+        if AppleSongPlayback.isPlaceholder(next.id) {
+            if let resolved = AppleSongPlayback.shared.resolvedTrack(forPlaceholder: next.id) {
+                replaceInQueues(next.id, with: resolved)
+                next = resolved
+            } else {
+                guard warmingID != next.id, playbackState != .loading else { return }
+                let placeholderID = next.id
+                warmingID = placeholderID
+                Task { [weak self] in
+                    _ = await AppleSongPlayback.shared.resolvePlaceholder(placeholderID)
+                    await MainActor.run {
+                        guard let self = self, self.warmingID == placeholderID else { return }
+                        self.warmingID = nil
+                        self.scheduleWarmUp(after: 0.3)
+                    }
+                }
+                return
+            }
         }
         if warmNext?.trackID == next.id || warmingID == next.id { return }
         // Текущий ещё грузится — не отнимаем у него сеть

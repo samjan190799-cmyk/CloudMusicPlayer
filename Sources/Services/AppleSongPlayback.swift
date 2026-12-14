@@ -273,12 +273,21 @@ final class AppleSongPlayback: ObservableObject {
     }
 
     /// Очередь — весь список по порядку (только песни, для которых уже есть пара на YouTube)
+    /// Очередь — весь список по порядку: песни с найденной парой — сразу треками YouTube,
+    /// остальные — заглушками («am:…»), пару для них плеер найдёт, когда до них дойдёт (или заранее)
     private var queue: [PlayerTrack] {
         var seen = Set<String>()
         return playingList.compactMap { song in
-            guard let track = resolved[song.id], seen.insert(track.id).inserted else { return nil }
+            let track = queueTrack(for: song)
+            return seen.insert(track.id).inserted ? track : nil
+        }
+    }
+
+    private func queueTrack(for song: AppleSong) -> PlayerTrack {
+        if let track = resolved[song.id] {
             return playerTrack(for: track)
         }
+        return placeholderTrack(for: song)
     }
 
     private func startPlayback(from song: AppleSong) {
@@ -288,6 +297,55 @@ final class AppleSongPlayback: ObservableObject {
         TrackActions.playOrToggle(start, in: queue)
         lastQueueIDs = AudioPlayerManager.shared.activeQueue.map { $0.id }
         resolvePlayingListInBackground(after: song)
+    }
+
+    // MARK: Заглушки в очереди
+
+    static let placeholderPrefix = "am:"
+
+    static func isPlaceholder(_ trackID: String) -> Bool {
+        trackID.hasPrefix(placeholderPrefix)
+    }
+
+    /// Песни заглушек (id заглушки → песня Apple Music)
+    private var placeholderSongs: [String: AppleSong] = [:]
+    private let placeholderLock = NSLock()
+
+    /// Трек-заглушка: название, исполнитель и длительность из Apple Music, звука пока нет
+    func placeholderTrack(for song: AppleSong) -> PlayerTrack {
+        let id = Self.placeholderPrefix + song.id
+        placeholderLock.withLock { placeholderSongs[id] = song }
+        return PlayerTrack(
+            id: id,
+            title: song.title,
+            artist: song.artist,
+            sourceName: "Apple Music",
+            localURL: nil,
+            remoteURL: nil,
+            googleFileId: nil,
+            localCoverURL: nil,
+            duration: song.durationSeconds > 0 ? Double(song.durationSeconds) : nil
+        )
+    }
+
+    /// Обложка заглушки (для очереди и мини-плеера)
+    func placeholderArtworkURL(_ trackID: String) -> URL? {
+        placeholderLock.withLock { placeholderSongs[trackID] }?.artworkURL(size: 600)
+    }
+
+    /// Пара уже найдена — готовый трек YouTube вместо заглушки
+    func resolvedTrack(forPlaceholder trackID: String) -> PlayerTrack? {
+        guard let song = placeholderLock.withLock({ placeholderSongs[trackID] }),
+              let track = resolved[song.id] else { return nil }
+        return playerTrack(for: track)
+    }
+
+    /// Найти пару для заглушки по-настоящему (как при нажатии на песню)
+    func resolvePlaceholder(_ trackID: String) async -> (track: PlayerTrack?, reachable: Bool) {
+        guard let song = placeholderLock.withLock({ placeholderSongs[trackID] }) else { return (nil, false) }
+        let outcome = await resolveDetailed(song)
+        guard let found = outcome.track else { return (nil, outcome.reachable) }
+        return await MainActor.run { (self.playerTrack(for: found), true) }
     }
 
     /// Сейчас играет песня из нашего списка (а не трек, запущенный из другого места)
@@ -347,6 +405,10 @@ final class AppleSongPlayback: ObservableObject {
         let fresh = songs.filter { !known.contains($0.id) }
         guard !fresh.isEmpty else { return }
         playingList.append(contentsOf: fresh)
+        // Плеер играет наш список — новые песни сразу в конец очереди (заглушками, если пары ещё нет)
+        if currentTrackInPlayingList {
+            AudioPlayerManager.shared.appendTracks(fresh.map { queueTrack(for: $0) })
+        }
         if let current = AudioPlayerManager.shared.currentTrack,
            let song = playingList.first(where: { resolved[$0.id]?.id == current.id }) {
             resolvePlayingListInBackground(after: song)

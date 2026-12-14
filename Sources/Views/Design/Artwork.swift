@@ -275,6 +275,11 @@ private func isYouTubeSource(_ sourceName: String) -> Bool {
 
 extension PlayerTrack {
     var artworkKey: ArtworkKey {
+        // Песня Apple Music, звук которой ещё ищется, — обложка из Apple Music
+        if AppleSongPlayback.isPlaceholder(id) {
+            return ArtworkKey(id: id, title: title, localCoverURL: nil, youTubeID: nil,
+                              remoteURL: AppleSongPlayback.shared.placeholderArtworkURL(id))
+        }
         if LiveRadio.isLive(self) {
             return ArtworkKey(id: id, title: title, localCoverURL: nil, youTubeID: nil, remoteURL: LiveRadio.shared.faviconURL(for: id))
         }
