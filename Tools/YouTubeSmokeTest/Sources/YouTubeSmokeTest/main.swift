@@ -703,6 +703,29 @@ for (artist, title) in [("Eminem", "Lose Yourself"), ("Imagine Dragons", "Believ
     }
 }
 
+// Что LRCLIB отдаёт по песне, где раньше подставлялся чужой текст (только для журнала)
+for (artist, title) in [("Miyagi", "Нутро")] {
+    for query in [[URLQueryItem(name: "track_name", value: title), URLQueryItem(name: "artist_name", value: artist)],
+                  [URLQueryItem(name: "q", value: "\(artist) \(title)")]] {
+        var components = URLComponents(string: "https://lrclib.net/api/search")!
+        components.queryItems = query
+        var request = URLRequest(url: components.url!)
+        request.timeoutInterval = 15
+        request.setValue("CloudPlayer iOS (lyrics via LRCLIB)", forHTTPHeaderField: "User-Agent")
+        guard let result = try? await URLSession.shared.data(for: request),
+              let records = try? JSONSerialization.jsonObject(with: result.0) as? [[String: Any]] else { continue }
+        let kind = query.count == 2 ? "по названию и исполнителю" : "строкой"
+        let lines = records.prefix(8).map { record -> String in
+            let name = record["trackName"] as? String ?? "?"
+            let who = record["artistName"] as? String ?? "?"
+            let length = Int(record["duration"] as? Double ?? 0)
+            let synced = ((record["syncedLyrics"] as? String) ?? "").isEmpty ? "" : "⏱"
+            return "«\(who) — \(name)» \(length) с\(synced)"
+        }
+        print("   LRCLIB «\(artist) — \(title)» \(kind): " + (lines.isEmpty ? "пусто" : lines.joined(separator: "; ")))
+    }
+}
+
 section("Чарты")
 let chartsLoaded = await waitUntil(timeout: 30) { !service.trendingTracks.isEmpty }
 check(chartsLoaded, "Чарты «\(service.selectedRegion.title)» загружены", "пусто")

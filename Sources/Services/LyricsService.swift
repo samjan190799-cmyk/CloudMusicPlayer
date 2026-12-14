@@ -54,7 +54,8 @@ actor LyricsService {
 
     private static var folder: URL {
         let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Lyrics", isDirectory: true)
+            // v2: в старом кэше могли остаться тексты чужих песен (выбор был только по длительности)
+            .appendingPathComponent("Lyrics-v2", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
@@ -116,18 +117,23 @@ actor LyricsService {
 
         // 0. Точное совпадение по «подписи» записи: название, исполнитель и длительность (±2 с)
         if duration > 0, duration.isFinite, let exact = await getExact(title: cleanTitle, artist: mainArtist, album: album, duration: duration),
-           !(exact.syncedLyrics ?? "").isEmpty {
+           !(exact.syncedLyrics ?? "").isEmpty, sameSong(exact, title: cleanTitle, artist: mainArtist, duration: duration) {
             return lyrics(from: exact)
         }
-        // 1. Поиск по названию и исполнителю, 2. общий поиск строкой
+        // 1. Поиск по названию и исполнителю, 2. общий поиск строкой.
+        // В выдаче бывают другие песни того же исполнителя и одноимённые песни других — берём только ту же песню
         var candidates = await search([
             URLQueryItem(name: "track_name", value: cleanTitle),
             URLQueryItem(name: "artist_name", value: mainArtist)
-        ])
+        ]).filter { sameSong($0, title: cleanTitle, artist: mainArtist, duration: duration) }
         if candidates.isEmpty || pick(candidates, duration: duration).map({ distance($0, duration) > 3 }) ?? true {
             candidates += await search([URLQueryItem(name: "q", value: "\(mainArtist) \(cleanTitle)")])
+                .filter { sameSong($0, title: cleanTitle, artist: mainArtist, duration: duration) }
         }
-        guard let best = pick(candidates, duration: duration) else { return nil }
+        guard let best = pick(candidates, duration: duration) else {
+            print("Lyrics: «\(mainArtist) — \(cleanTitle)» — в LRCLIB нет текста именно этой песни")
+            return nil
+        }
         print("Lyrics: «\(mainArtist) — \(cleanTitle)» запись \(Int(duration.isFinite ? duration : 0)) с, текст под \(best.duration.map { "\(Int($0)) с" } ?? "?")\((best.syncedLyrics ?? "").isEmpty ? " (без таймкодов)" : "")")
         return lyrics(from: best)
     }
@@ -153,6 +159,32 @@ actor LyricsService {
         // Подстраховка: сервер сам сверяет длительность, но проверим
         guard let length = record.duration, abs(length - duration) <= 3 else { return nil }
         return record
+    }
+
+    /// Это та же песня: название совпадает (без «feat.», скобок и «- Remastered»), и совпадает исполнитель
+    /// или длина записи (до 3 с — исполнитель может быть записан иначе: «Miyagi» / «Мияги»)
+    private static func sameSong(_ record: Record, title: String, artist: String, duration: Double) -> Bool {
+        let wanted = titleVariants(title)
+        let got = titleVariants(record.trackName ?? "")
+        guard !wanted.isEmpty, !wanted.isDisjoint(with: got) else { return false }
+        let wantedArtist = AppleMusicCatalog.normalized(AppleSongPlayback.primaryArtist(artist))
+        let gotArtist = AppleMusicCatalog.normalized(record.artistName ?? "")
+        if !wantedArtist.isEmpty, !gotArtist.isEmpty,
+           gotArtist.contains(wantedArtist) || wantedArtist.contains(AppleMusicCatalog.normalized(AppleSongPlayback.primaryArtist(record.artistName ?? ""))) {
+            return true
+        }
+        return distance(record, duration) <= 3
+    }
+
+    /// «Bohemian Rhapsody - Remastered 2011 (Live)» → {«bohemianrhapsodyremastered2011», «bohemianrhapsody»}
+    private static func titleVariants(_ title: String) -> Set<String> {
+        let clean = AppleSongPlayback.cleanTitle(title)
+        var variants: Set<String> = [AppleMusicCatalog.normalized(clean)]
+        if let dash = clean.range(of: " - ") ?? clean.range(of: " – ") ?? clean.range(of: " — "), dash.lowerBound > clean.startIndex {
+            variants.insert(AppleMusicCatalog.normalized(String(clean[..<dash.lowerBound])))
+        }
+        variants.remove("")
+        return variants
     }
 
     private static func distance(_ record: Record, _ duration: Double) -> Double {
