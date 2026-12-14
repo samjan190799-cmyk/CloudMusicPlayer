@@ -110,8 +110,14 @@ final class MyWave: ObservableObject {
         guard newStyle != style else { return }
         style = newStyle
         UserDefaults.standard.set(newStyle.rawValue, forKey: Self.styleKey)
-        // Как в Яндексе: смена характера сразу перестраивает играющую волну
-        if isActive { start() }
+        // Как в Яндексе: смена характера сразу перестраивает играющую волну (и ту, что ещё собирается)
+        if isLoading {
+            generation += 1
+            isLoading = false
+            start()
+        } else if isActive {
+            start()
+        }
     }
 
     func start() {
@@ -129,8 +135,8 @@ final class MyWave: ObservableObject {
             let quick = await WaveBuilder.batch(style: style, seeds: Array(seeds.prefix(5)), taste: taste, size: 24)
             await MainActor.run {
                 guard let self = self, self.generation == current else { return }
-                self.isLoading = false
                 guard !quick.isEmpty else {
+                    self.isLoading = false
                     AppRouter.shared.showToast("Не получилось собрать волну — проверьте интернет", icon: "exclamationmark.triangle.fill")
                     return
                 }
@@ -142,7 +148,10 @@ final class MyWave: ObservableObject {
                 self.queuedIDs = Set(quick.map { $0.id })
                 Self.remember(first)
                 AudioPlayerManager.shared.isShuffleEnabled = false
-                AppleSongPlayback.shared.play(first, at: 0, context: Self.context)
+                // Крутилка — пока не найдётся звук первой песни
+                AppleSongPlayback.shared.playFirstAvailable(first, context: Self.context) { _ in
+                    if self.generation == current { self.isLoading = false }
+                }
             }
             guard seeds.count > 5 else { return }
             let more = await WaveBuilder.batch(style: style, seeds: Array(seeds.dropFirst(5)), taste: taste, size: 30)

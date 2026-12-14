@@ -141,7 +141,7 @@ final class RadioPlayer: ObservableObject {
                 self.queuedIDs = Set(first.map { $0.id })
                 self.activeStation = station
                 AudioPlayerManager.shared.isShuffleEnabled = false
-                AppleSongPlayback.shared.play(first, at: 0, context: station.context)
+                AppleSongPlayback.shared.playFirstAvailable(first, context: station.context)
                 AppRouter.shared.showToast("Радио «\(station.title)»", icon: "dot.radiowaves.left.and.right")
             }
         }

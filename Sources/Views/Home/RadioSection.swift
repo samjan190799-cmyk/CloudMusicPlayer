@@ -111,6 +111,8 @@ private struct LiveRadioShelf: View {
     @State private var stations: [LiveStation] = []
     @State private var loadedGenreID: String? = nil
     @State private var failed = false
+    /// Повторить загрузку каталога после сбоя
+    @State private var attempt = 0
 
     private var genres: [LiveGenre] {
         let home = charts.homeRegion
@@ -149,10 +151,21 @@ private struct LiveRadioShelf: View {
                             LiveStationPlaceholder()
                         }
                     } else if stations.isEmpty {
-                        Text(failed ? "Каталог радиостанций не ответил. Проверьте интернет и попробуйте позже." : "В этом жанре пока нет станций")
-                            .font(.appCaption)
-                            .foregroundColor(Palette.textSecondary)
+                        Button {
+                            loadedGenreID = nil
+                            attempt += 1
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(failed ? "Каталог радиостанций не ответил. Проверьте интернет." : "В этом жанре пока нет станций")
+                                    .font(.appCaption)
+                                    .foregroundColor(Palette.textSecondary)
+                                    .multilineTextAlignment(.leading)
+                                Label("Повторить", systemImage: "arrow.clockwise")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
                             .frame(width: 280, height: 150, alignment: .leading)
+                        }
+                        .buttonStyle(PressableButtonStyle())
                     } else {
                         ForEach(stations) { station in
                             Button {
@@ -180,7 +193,7 @@ private struct LiveRadioShelf: View {
         .onAppear {
             charts.refreshHomeRegion()
         }
-        .task(id: genre.id) {
+        .task(id: "\(genre.id)#\(attempt)") {
             let current = genre
             failed = false
             let list = await live.stations(for: current)

@@ -425,7 +425,8 @@ enum Formatters {
 
     /// «1 ч 12 мин» или «12 мин»
     static func longDuration(_ seconds: Double) -> String {
-        let total = Int(seconds)
+        guard seconds.isFinite, seconds > 0 else { return "1 мин" }
+        let total = Int(min(seconds, 1_000_000_000))
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         if hours > 0 {

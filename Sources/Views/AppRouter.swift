@@ -85,6 +85,11 @@ final class AppRouter: ObservableObject {
     }
 
     func showToast(_ message: String, icon: String = "checkmark.circle.fill") {
+        // Сообщения приходят и из фоновых задач — интерфейс меняем только на главном потоке
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.showToast(message, icon: icon) }
+            return
+        }
         toastWorkItem?.cancel()
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
             toast = Toast(message: message, icon: icon)
@@ -95,6 +100,8 @@ final class AppRouter: ObservableObject {
             }
         }
         toastWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: workItem)
+        // Длинное сообщение должно успеть прочитаться
+        let seconds = min(max(1.8, Double(message.count) * 0.055), 5)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: workItem)
     }
 }

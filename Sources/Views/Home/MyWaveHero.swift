@@ -156,7 +156,7 @@ private struct WaveField: View {
 
     var body: some View {
         // В покое — реже кадры: карточка просто «дышит»
-        TimelineView(.animation(minimumInterval: isPlaying ? 1.0 / 30.0 : 1.0 / 15.0, paused: !animate)) { context in
+        TimelineView(.animation(minimumInterval: isPlaying ? 1.0 / 30.0 : 1.0 / 10.0, paused: !animate)) { context in
             Canvas { canvas, size in
                 draw(in: &canvas, size: size, time: context.date.timeIntervalSinceReferenceDate)
             }

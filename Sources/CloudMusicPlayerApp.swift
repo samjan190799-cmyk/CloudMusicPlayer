@@ -41,7 +41,7 @@ struct CloudMusicPlayerApp: App {
     private func setupBackgroundAudio() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.allowAirPlay])
+            try session.setCategory(.playback, mode: .default)
             try session.setActive(true)
             print("AVAudioSession успешно настроен для фонового аудио.")
         } catch {

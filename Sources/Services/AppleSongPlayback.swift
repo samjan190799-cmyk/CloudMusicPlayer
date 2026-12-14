@@ -81,6 +81,8 @@ final class AppleSongPlayback: ObservableObject {
     /// Очередь, которую мы отдали плееру (чтобы дополнять её, пока она не изменилась)
     private var lastQueueIDs: [String] = []
     private var playingTask: Task<Void, Never>? = nil
+    /// Номер последнего запуска списка (чтобы запоздавший поиск не перебил новый)
+    private var startToken = 0
     private var browseTask: Task<Void, Never>? = nil
     private var saveScheduled = false
 
@@ -101,6 +103,8 @@ final class AppleSongPlayback: ObservableObject {
     /// Играть список с песни `index`; если пара на YouTube ещё не найдена — сначала ищем её
     func play(_ songs: [AppleSong], at index: Int, context: String? = nil) {
         guard songs.indices.contains(index) else { return }
+        // Любой новый запуск отменяет ещё не начавшийся `playFirstAvailable`
+        startToken += 1
         let song = songs[index]
         playingList = songs
         playingContext = context
@@ -120,6 +124,52 @@ final class AppleSongPlayback: ObservableObject {
                 } else {
                     AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false, title: song.title), icon: "exclamationmark.triangle.fill")
                 }
+            }
+        }
+    }
+
+    /// Запустить бесконечный список (радио, волна) с первой песни, для которой нашлась пара:
+    /// песня, которой нет на YouTube, не должна обрывать запуск. `completion(true)` — музыка пошла
+    func playFirstAvailable(_ songs: [AppleSong], context: String?, completion: @escaping (Bool) -> Void = { _ in }) {
+        guard !songs.isEmpty else {
+            completion(false)
+            return
+        }
+        if let ready = songs.prefix(3).firstIndex(where: { resolved[$0.id] != nil }) {
+            play(songs, at: ready, context: context)
+            completion(true)
+            return
+        }
+        startToken += 1
+        let token = startToken
+        Task { [weak self] in
+            var reachable = false
+            for (index, song) in songs.prefix(6).enumerated() {
+                guard let self = self else { return }
+                let outcome = await self.resolveDetailed(song)
+                reachable = reachable || outcome.reachable
+                guard outcome.track != nil else { continue }
+                await MainActor.run {
+                    // Пока искали, включили другое (сменили характер волны, другую станцию)
+                    guard self.startToken == token else {
+                        completion(false)
+                        return
+                    }
+                    self.play(songs, at: index, context: context)
+                    completion(true)
+                }
+                return
+            }
+            await MainActor.run {
+                guard self?.startToken == token else {
+                    completion(false)
+                    return
+                }
+                AppRouter.shared.showToast(
+                    reachable ? "Не нашли эти песни на YouTube — попробуйте ещё раз" : "YouTube не ответил — проверьте интернет и нажмите ещё раз",
+                    icon: "exclamationmark.triangle.fill"
+                )
+                completion(false)
             }
         }
     }
@@ -236,6 +286,36 @@ final class AppleSongPlayback: ObservableObject {
             nearEndHandlers.forEach { $0(context) }
         }
         resolvePlayingListInBackground(after: playingList[index])
+    }
+
+    /// Очередь плеера кончилась, а в нашем списке ещё есть песни без пары (фоновый поиск отстал
+    /// или отдыхает после сбоев) — находим следующую по-настоящему и продолжаем, чтобы радио и волна не замолкали
+    @discardableResult
+    func continueAfterQueueEnd(currentTrackID: String) -> Bool {
+        guard let index = playingList.firstIndex(where: { resolved[$0.id]?.id == currentTrackID }) else { return false }
+        let context = playingContext
+        if let context = context, playingList.count - index <= 6 {
+            onNearEnd?(context)
+            nearEndHandlers.forEach { $0(context) }
+        }
+        let candidates = Array(playingList[(index + 1)...].prefix(6))
+        guard !candidates.isEmpty else { return false }
+        print("AppleSongPlayback: очередь кончилась — ищем следующую песню списка (\(candidates.count) на выбор)")
+        Task { [weak self] in
+            for song in candidates {
+                guard let self = self else { return }
+                guard await self.resolve(song) != nil else { continue }
+                await MainActor.run {
+                    // Пока искали, человек мог включить что-то другое
+                    guard self.playingContext == context,
+                          AudioPlayerManager.shared.currentTrack?.id == currentTrackID,
+                          let position = self.playingList.firstIndex(of: song) else { return }
+                    self.play(self.playingList, at: position, context: context)
+                }
+                return
+            }
+        }
+        return true
     }
 
     /// Дописать песни в конец играющего списка (радио)

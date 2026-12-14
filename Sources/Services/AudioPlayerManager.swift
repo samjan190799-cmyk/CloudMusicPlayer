@@ -77,6 +77,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
     // Ретрай при ошибках воспроизведения (макс 2 попытки)
     private var retryCount = 0
     private let maxRetries = 2
+    /// Сколько станций эфира подряд не открылось (без сети «вперёд» иначе крутило бы их по кругу)
+    private var liveFailureStreak = 0
 
     
     private var player: AVPlayer?
@@ -109,6 +111,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
     private var playerItemContext = 0
     private var cancellables = Set<AnyCancellable>()
     private var backgroundTaskIdentifier: UIBackgroundTaskIdentifier = .invalid
+    /// Играло ли что-то, когда началось прерывание (звонок): продолжаем только тогда
+    private var resumeAfterInterruption = false
     
     override init() {
         super.init()
@@ -159,20 +163,59 @@ class AudioPlayerManager: NSObject, ObservableObject {
     
     /// Настройка фонового аудио-сеанса
     private func setupAudioSession() {
+        let audioSession = AVAudioSession.sharedInstance()
+        // Для категории playback AirPlay и Bluetooth (A2DP) доступны и так; опции .allowBluetooth/.allowAirPlay
+        // допустимы только для записи — с ними iOS может отклонить настройку целиком
         do {
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [.allowAirPlay, .allowBluetooth])
-            try audioSession.setActive(true)
-            
-            // Подписка на прерывания (звонки, будильники)
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleAudioInterruption),
-                name: AVAudioSession.interruptionNotification,
-                object: nil
-            )
+            try audioSession.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         } catch {
-            print("Ошибка настройки AVAudioSession: \(error)")
+            print("AudioPlayerManager: longFormAudio недоступен (\(error.localizedDescription)) — обычная настройка")
+            try? audioSession.setCategory(.playback, mode: .default)
+        }
+        do {
+            try audioSession.setActive(true)
+        } catch {
+            print("Ошибка активации AVAudioSession: \(error)")
+        }
+
+        // Подписки — вне зависимости от того, как прошла настройка
+        // Прерывания (звонки, будильники)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
+        // Наушники выдернули / Bluetooth отключился — система ставит плеер на паузу
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleRouteChange),
+            name: AVAudioSession.routeChangeNotification,
+            object: nil
+        )
+        // Аудиосистема перезапустилась — настраиваем сессию заново
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMediaServicesReset),
+            name: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleMediaServicesReset(notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            print("AudioPlayerManager: аудиосистема перезапущена — восстанавливаем сессию")
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+            try? AVAudioSession.sharedInstance().setActive(true)
+            // Старый плеер после сброса не работает: создаём заново и продолжаем трек
+            self.removeTimeObserver()
+            self.player = nil
+            if let track = self.currentTrack, self.playbackState == .playing || self.playbackState == .loading {
+                self.loadAndPlay(track: track)
+            } else if self.currentTrack != nil {
+                self.playbackState = .stopped
+            }
         }
     }
     
@@ -183,20 +226,47 @@ class AudioPlayerManager: NSObject, ObservableObject {
         
         if type == .began {
             DispatchQueue.main.async { [weak self] in
-                self?.player?.pause()
-                self?.playbackState = .paused
-                self?.updateNowPlayingPlaybackState()
+                guard let self = self else { return }
+                // Музыку, поставленную на паузу до звонка, после звонка не включаем
+                self.resumeAfterInterruption = self.playbackState == .playing || self.playbackState == .loading
+                guard self.playbackState == .playing else { return }
+                self.player?.pause()
+                self.playbackState = .paused
+                self.updateNowPlayingPlaybackState()
+                self.updateSharedPlayerState()
             }
         } else if type == .ended {
             guard let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt else { return }
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-            if options.contains(.shouldResume) {
-                DispatchQueue.main.async { [weak self] in
-                    self?.player?.play()
-                    self?.playbackState = .playing
-                    self?.updateNowPlayingPlaybackState()
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let shouldResume = options.contains(.shouldResume) && self.resumeAfterInterruption
+                self.resumeAfterInterruption = false
+                guard shouldResume, self.playbackState == .paused, let track = self.currentTrack else { return }
+                try? AVAudioSession.sharedInstance().setActive(true)
+                if LiveRadio.isLive(track) {
+                    // Эфир за время звонка ушёл вперёд — подключаемся заново
+                    self.loadAndPlay(track: track)
+                    return
                 }
+                self.player?.playImmediately(atRate: self.playbackRate)
+                self.playbackState = .playing
+                self.updateNowPlayingPlaybackState()
+                self.updateSharedPlayerState()
             }
+        }
+    }
+
+    @objc private func handleRouteChange(notification: Notification) {
+        guard let value = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              AVAudioSession.RouteChangeReason(rawValue: value) == .oldDeviceUnavailable else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.playbackState == .playing else { return }
+            print("AudioPlayerManager: 🎧 Наушники отключены — пауза")
+            self.player?.pause()
+            self.playbackState = .paused
+            self.updateNowPlayingPlaybackState()
+            self.updateSharedPlayerState()
         }
     }
     
@@ -255,7 +325,11 @@ class AudioPlayerManager: NSObject, ObservableObject {
             if repeatMode == .all || isLiveRadio {
                 nextIndex = 0
             } else {
-                return // Достигнут конец очереди
+                // Конец очереди; у радио и волны дальше могут быть песни, для которых пара ещё ищется
+                if let current = currentTrack {
+                    AppleSongPlayback.shared.continueAfterQueueEnd(currentTrackID: current.id)
+                }
+                return
             }
         }
         
@@ -567,9 +641,9 @@ class AudioPlayerManager: NSObject, ObservableObject {
             let yandexPath = YandexDiskService.shared.tracks.first(where: { $0.id == track.id })?.path ?? track.id
             YandexDiskService.shared.getDownloadUrl(forPath: yandexPath) { [weak self] downloadUrl in
                 guard let self = self else { return }
-                guard self.currentTrack?.id == track.id else { return }
                 guard let downloadUrl = downloadUrl else {
                     DispatchQueue.main.async {
+                        guard self.currentTrack?.id == track.id else { return }
                         self.playbackState = .stopped
                         self.endBackgroundTask()
                     }
@@ -604,25 +678,24 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 thumbnailUrl: ""
             ))
             YouTubeService.shared.getAudioURL(for: track.id) { [weak self] audioUrl in
-                guard let self = self else { return }
                 if let audioUrl = audioUrl {
-                    self.rememberStreamDuration(of: audioUrl, trackID: track.id)
+                    self?.rememberStreamDuration(of: audioUrl, trackID: track.id)
                 }
-                guard self.currentTrack?.id == track.id else { return }
+                // Ответ может прийти с фонового потока: текущий трек читаем только на главном
+                DispatchQueue.main.async {
+                    guard let self = self, self.currentTrack?.id == track.id else { return }
                 
-                if let audioUrl = audioUrl,
-                   YouTubeService.shared.shouldUseStreamProxy(for: audioUrl, duration: track.duration) {
-                    // Большой файл: играем через локальный прокси
-                    self.playViaStreamProxy(track: track, remoteURL: audioUrl)
-                } else if let audioUrl = audioUrl, YouTubeService.shared.requiresDownloadBeforePlayback(audioUrl) {
-                    // Небольшой файл по ссылке резервного клиента: AVPlayer её не открывает — играем скачанный файл
-                    self.playViaTemporaryFile(track: track, remoteURL: audioUrl)
-                } else if let audioUrl = audioUrl {
-                    self.playYouTubeDirectly(track: track, audioUrl: audioUrl)
-                } else {
-                    print("AudioPlayer: ОШИБКА — не удалось получить аудио URL для трека \(track.id)")
-                    DispatchQueue.main.async {
-                        guard self.currentTrack?.id == track.id else { return }
+                    if let audioUrl = audioUrl,
+                       YouTubeService.shared.shouldUseStreamProxy(for: audioUrl, duration: track.duration) {
+                        // Большой файл: играем через локальный прокси
+                        self.playViaStreamProxy(track: track, remoteURL: audioUrl)
+                    } else if let audioUrl = audioUrl, YouTubeService.shared.requiresDownloadBeforePlayback(audioUrl) {
+                        // Небольшой файл по ссылке резервного клиента: AVPlayer её не открывает — играем скачанный файл
+                        self.playViaTemporaryFile(track: track, remoteURL: audioUrl)
+                    } else if let audioUrl = audioUrl {
+                        self.playYouTubeDirectly(track: track, audioUrl: audioUrl)
+                    } else {
+                        print("AudioPlayer: ОШИБКА — не удалось получить аудио URL для трека \(track.id)")
                         if self.healSessionAndRetry(track) { return }
                         self.playbackState = .stopped
                         self.isBuffering = false
@@ -757,6 +830,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     self?.playbackState = .playing
                     self?.isBuffering = false
                     self?.retryCount = 0 // Сброс счётчика попыток при успехе
+                    self?.liveFailureStreak = 0
                     self?.player?.playImmediately(atRate: self?.playbackRate ?? 1.0) // Моментальный запуск с выбранной скоростью
                     
                     // 📌 Автоматическое возобновление позиции для Аудиокниг и Подкастов
@@ -1248,6 +1322,19 @@ class AudioPlayerManager: NSObject, ObservableObject {
     private func retryPlayback(track: PlayerTrack) {
         guard retryCount < maxRetries else {
             print("AudioPlayerManager: ❌ Исчерпаны все \(maxRetries) попытки для трека: \(track.title)")
+            if LiveRadio.isLive(track) {
+                liveFailureStreak += 1
+                if liveFailureStreak >= 4 {
+                    liveFailureStreak = 0
+                    retryCount = 0
+                    lastFailureDetail = nil
+                    playbackState = .stopped
+                    isBuffering = false
+                    endBackgroundTask()
+                    showPlaybackError("Радиостанции не отвечают — проверьте интернет и нажмите ▶︎ ещё раз.")
+                    return
+                }
+            }
             let detail = lastFailureDetail.map { " (\($0))" } ?? ""
             showPlaybackError("Трек «\(track.title)» недоступен\(detail) — переключаемся на следующий.")
             lastFailureDetail = nil
@@ -1279,6 +1366,12 @@ class AudioPlayerManager: NSObject, ObservableObject {
             if let finished = self.currentTrack {
                 self.clearPlayheadPosition(for: finished.id)
             }
+            // Эфир «закончился» — значит, станция оборвала связь: переподключаемся
+            if let current = self.currentTrack, LiveRadio.isLive(current) {
+                print("AudioPlayerManager: 📻 Эфир прервался — переподключаемся к «\(current.title)»")
+                self.retryPlayback(track: current)
+                return
+            }
             if self.repeatMode == .one {
                 self.seek(to: 0)
                 self.player?.play()
@@ -1294,6 +1387,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 self.playbackState = .paused
                 self.updateNowPlayingPlaybackState()
                 self.updateSharedPlayerState()
+                // Радио, волна, альбом из Apple Music: дальше есть песни, для которых пара ещё не найдена
+                if let current = self.currentTrack {
+                    AppleSongPlayback.shared.continueAfterQueueEnd(currentTrackID: current.id)
+                }
                 return
             }
             self.nextTrack()
