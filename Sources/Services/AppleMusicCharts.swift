@@ -59,12 +59,16 @@ final class AppleMusicChartsModel: ObservableObject {
     /// Выбранный вручную регион (новый ключ: раньше по умолчанию сохранялась Россия)
     private static let regionKey = "appleChartRegionChoice"
     private var homeResolved = false
+    private var homeChecked = false
+    /// Последняя известная страна витрины Apple ID — чтобы сразу при запуске не брать регион телефона
+    private static let storefrontKey = "appleStorefrontCode"
     /// Глобальный «Топ-100: Мир» — запасной id, если список дневных чартов не пришёл
     private static let globalPlaylistID = "pl.d25f5d1181894928af76c85c967f8f31"
 
     private init() {
         let deviceRegion = Locale.current.region?.identifier.lowercased()
-        let home = deviceRegion.map(AppleChartRegion.country) ?? .global
+        let stored = UserDefaults.standard.string(forKey: Self.storefrontKey)
+        let home = (stored ?? deviceRegion).map(AppleChartRegion.country) ?? .global
         homeRegion = home
         let saved = UserDefaults.standard.string(forKey: Self.regionKey).map { AppleChartRegion(code: $0) }
         region = saved ?? home
@@ -108,6 +112,25 @@ final class AppleMusicChartsModel: ObservableObject {
         }
     }
 
+    /// Узнать страну витрины, не загружая чарт (главная: «Эфир», «Моя волна»)
+    func refreshHomeRegion() {
+        guard Self.isAuthorized, !homeChecked, !homeResolved else { return }
+        homeChecked = true
+        Task { [weak self] in
+            guard let code = try? await MusicDataRequest.currentCountryCode, !code.isEmpty else { return }
+            await MainActor.run {
+                guard let self = self else { return }
+                let home = AppleChartRegion.country(code)
+                UserDefaults.standard.set(home.code, forKey: Self.storefrontKey)
+                guard home != self.homeRegion else { return }
+                self.homeRegion = home
+                if UserDefaults.standard.string(forKey: Self.regionKey) == nil, self.songs.isEmpty {
+                    self.region = home
+                }
+            }
+        }
+    }
+
     /// Страна витрины Apple ID — по ней открываем чарт по умолчанию
     private func resolveHomeThenLoad() {
         homeResolved = true
@@ -119,6 +142,7 @@ final class AppleMusicChartsModel: ObservableObject {
                 if let code = code, !code.isEmpty {
                     let home = AppleChartRegion.country(code)
                     self.homeRegion = home
+                    UserDefaults.standard.set(home.code, forKey: Self.storefrontKey)
                     if UserDefaults.standard.string(forKey: Self.regionKey) == nil {
                         self.region = home
                     }

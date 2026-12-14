@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Главная: приветствие, поиск, «Микс дня», быстрые плитки, недавнее, альбомы, плейлисты и новинки
+/// Главная: приветствие, поиск, «Моя волна» (и «Микс дня»), быстрые плитки, недавнее, альбомы, плейлисты и новинки
 struct HomeView: View {
     @ObservedObject private var store = LibraryStore.shared
     @ObservedObject private var playlists = PlaylistManager.shared
@@ -33,7 +33,9 @@ struct HomeView: View {
                         searchPill
                     }
 
-                    dailyMixHero(library: allTracks)
+                    MyWaveHero {
+                        playDailyMix(library: allTracks)
+                    }
 
                     RadioSection()
 
@@ -140,58 +142,16 @@ struct HomeView: View {
 
     // MARK: - Микс дня
 
-    private func dailyMixHero(library: [LocalTrack]) -> some View {
-        let seedKey = history.recentTracks(limit: 1).first?.artworkKey
-            ?? library.first?.artworkKey
-            ?? ArtworkKey(id: "daily-mix", title: "Микс дня", localCoverURL: nil, youTubeID: nil)
-
-        return Button {
-            let favoriteTracks = favorites?.tracks ?? []
-            let mix = Mixes.dailyMix(library: library, favorites: favoriteTracks, history: history)
-            guard !mix.isEmpty else {
-                AppRouter.shared.showToast("Добавьте музыку, чтобы собрать микс", icon: "sparkles")
-                return
-            }
-            HapticManager.shared.triggerImpact(style: .medium)
-            AudioPlayerManager.shared.playInOrder(mix)
-        } label: {
-            ZStack(alignment: .bottomLeading) {
-                ArtworkView(artwork: seedKey, cornerRadius: 28, maxPixel: 900)
-                    .frame(height: 210)
-
-                LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
-                    .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-
-                HStack(alignment: .bottom) {
-                    HStack(spacing: 10) {
-                        Capsule()
-                            .fill(accent)
-                            .frame(width: 5, height: 46)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Микс дня")
-                                .font(.system(size: 26, weight: .heavy, design: .rounded))
-                                .foregroundColor(.white)
-                            Text("Собран из того, что вы любите")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(Color.white.opacity(0.85))
-                        }
-                    }
-                    Spacer()
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundColor(Palette.textPrimary)
-                        .offset(x: 2)
-                        .frame(width: 50, height: 50)
-                        .background(Circle().fill(Color.white))
-                }
-                .padding(18)
-            }
-            .frame(height: 210)
-            .shadow(color: Palette.shadow, radius: 18, x: 0, y: 10)
+    /// «Микс дня» из медиатеки, избранного и истории (кнопка на карточке «Моей волны»)
+    private func playDailyMix(library: [LocalTrack]) {
+        let favoriteTracks = favorites?.tracks ?? []
+        let mix = Mixes.dailyMix(library: library, favorites: favoriteTracks, history: history)
+        guard !mix.isEmpty else {
+            AppRouter.shared.showToast("Добавьте музыку, чтобы собрать микс", icon: "sparkles")
+            return
         }
-        .buttonStyle(PressableButtonStyle(scale: 0.98))
-        .padding(.horizontal, Metrics.screenPadding)
-        .accessibilityLabel("Микс дня. Слушать")
+        HapticManager.shared.triggerImpact(style: .medium)
+        AudioPlayerManager.shared.playInOrder(mix)
     }
 
     // MARK: - Быстрые плитки

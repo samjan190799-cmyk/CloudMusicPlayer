@@ -177,6 +177,9 @@ private struct LiveRadioShelf: View {
                 .foregroundColor(Palette.textTertiary)
                 .padding(.horizontal, Metrics.screenPadding)
         }
+        .onAppear {
+            charts.refreshHomeRegion()
+        }
         .task(id: genre.id) {
             let current = genre
             failed = false

@@ -70,7 +70,8 @@ enum Mixes {
         var mix: [PlayerTrack] = []
 
         func add(_ track: PlayerTrack) {
-            guard !seen.contains(track.id) else { return }
+            // Эфир радио бесконечен — в микс не берём
+            guard !seen.contains(track.id), !LiveRadio.isLive(track) else { return }
             seen.insert(track.id)
             mix.append(track)
         }

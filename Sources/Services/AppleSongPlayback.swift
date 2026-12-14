@@ -67,6 +67,17 @@ final class AppleSongPlayback: ObservableObject {
     @Published private(set) var playingContext: String? = nil
     /// Вызывается, когда до конца списка осталось мало песен (радио подкладывает новые)
     var onNearEnd: ((String) -> Void)? = nil
+    /// Другие бесконечные списки («Моя волна») — каждый проверяет свою метку
+    private var nearEndHandlers: [(String) -> Void] = []
+
+    func addNearEndHandler(_ handler: @escaping (String) -> Void) {
+        nearEndHandlers.append(handler)
+    }
+
+    /// Песня Apple Music, которую сейчас играет трек YouTube из нашего списка
+    func playingSong(forTrackID trackID: String) -> AppleSong? {
+        playingList.first { resolved[$0.id]?.id == trackID }
+    }
     /// Очередь, которую мы отдали плееру (чтобы дополнять её, пока она не изменилась)
     private var lastQueueIDs: [String] = []
     private var playingTask: Task<Void, Never>? = nil
@@ -222,6 +233,7 @@ final class AppleSongPlayback: ObservableObject {
         guard let index = playingList.firstIndex(where: { resolved[$0.id]?.id == youTubeID }) else { return }
         if let context = playingContext, playingList.count - index <= 6 {
             onNearEnd?(context)
+            nearEndHandlers.forEach { $0(context) }
         }
         resolvePlayingListInBackground(after: playingList[index])
     }

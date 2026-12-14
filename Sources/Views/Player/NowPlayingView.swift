@@ -15,6 +15,7 @@ struct NowPlayingView: View {
     @ObservedObject private var appleInfo = NowPlayingAppleInfo.shared
     @ObservedObject private var radio = RadioPlayer.shared
     @ObservedObject private var live = LiveRadio.shared
+    @ObservedObject private var wave = MyWave.shared
     @Environment(\.accent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -297,6 +298,7 @@ struct NowPlayingView: View {
 
     private func sourceTitle(for track: PlayerTrack) -> String {
         if LiveRadio.isLive(track) { return "Прямой эфир" }
+        if wave.isActive { return "Моя волна · \(wave.style.title)" }
         if let station = radio.activeStation, radio.isPlaying(station) {
             return "Радио · \(station.title)"
         }
@@ -321,6 +323,12 @@ struct NowPlayingView: View {
                     showQueue = true
                 }
                 .accessibilityLabel("Другие станции")
+            } else if wave.isActive {
+                // Волна: «не нравится» — следующая песня, и такое будет реже
+                roundButton(systemName: "hand.thumbsdown", isActive: false) {
+                    wave.dislikeCurrent()
+                }
+                .accessibilityLabel("Не нравится")
             } else {
                 roundButton(systemName: "text.book.closed", isActive: false) {
                     AppRouter.shared.showStory(track)
