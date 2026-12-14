@@ -90,6 +90,9 @@ class YouTubeService: ObservableObject {
     private var pendingAudioRequests: [String: [(URL?) -> Void]] = [:]
     // Последняя причина отказа YouTube по videoId (для диагностики и смоук-теста), защищено cacheLock
     private var extractionFailureReasons: [String: String] = [:]
+    /// Быстрый путь (один запрос /player клиента IOS) подряд не сработал — на время возвращаемся к YouTubeKit первым
+    private var fastPathFailures = 0
+    private var fastPathPausedUntil: Date = .distantPast
 
     /// Причина, по которой YouTube не отдал поток (например, «Sign in to confirm you’re not a bot»)
     func lastExtractionFailureReason(for videoId: String) -> String? {
@@ -254,21 +257,22 @@ class YouTubeService: ObservableObject {
         let extraContext: [String: Any]
     }
 
-    /// Клиенты, которым YouTube отдаёт прямые ссылки без шифрования подписи и без PO-токена
+    /// Клиенты, которым YouTube отдаёт прямые ссылки без шифрования подписи и без PO-токена.
+    /// IOS — первым: у ANDROID_VR googlevideo часто отдаёт только первый мегабайт (смоук-тест)
     private static let fallbackPlayerClients: [PlayerClient] = [
-        PlayerClient(
-            name: "ANDROID_VR",
-            id: 28,
-            version: "1.65.10",
-            userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            extraContext: ["androidSdkVersion": 32, "deviceMake": "Oculus", "deviceModel": "Quest 3", "osName": "Android", "osVersion": "12L"]
-        ),
         PlayerClient(
             name: "IOS",
             id: 5,
             version: "20.10.4",
             userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             extraContext: ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"]
+        ),
+        PlayerClient(
+            name: "ANDROID_VR",
+            id: 28,
+            version: "1.65.10",
+            userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            extraContext: ["androidSdkVersion": 32, "deviceMake": "Oculus", "deviceModel": "Quest 3", "osName": "Android", "osVersion": "12L"]
         )
     ]
 
@@ -1130,13 +1134,39 @@ class YouTubeService: ObservableObject {
     /// Сначала YouTubeKit, затем прямой запрос плеера InnerTube.
     /// Порядок важен: ссылки YouTubeKit открываются в AVPlayer, а ссылки резервного клиента
     /// AVFoundation открыть не может (проверено смоук-тестом) — годятся в основном для скачивания.
+    /// Ссылка на звук. Сначала быстрый путь — один запрос /player от клиента IOS (≈0,5–1 с, без расшифровки подписи;
+    /// играет через локальный прокси кусками). YouTubeKit скачивает страницу видео (~1 МБ), делает несколько запросов
+    /// и расшифровывает подпись — 3–5 с на телефоне (на раннере CI — 13 с), поэтому он второй.
+    /// Если быстрый путь трижды подряд не сработал — 30 минут YouTubeKit идёт первым
     private func resolveStreamURL(for videoId: String) async -> URL? {
+        let started = Date()
+        func elapsed() -> String { String(format: "%.1f", Date().timeIntervalSince(started)) }
+
+        let fastFirst = cacheLock.withLock { Date() >= fastPathPausedUntil }
+        if fastFirst {
+            if let url = await fetchAudioURLViaInnerTubePlayer(videoId: videoId) {
+                cacheLock.withLock { fastPathFailures = 0 }
+                print("YouTubeService: ⏱ ссылка за \(elapsed()) с (быстрый путь): \(videoId)")
+                return url
+            }
+            cacheLock.withLock {
+                fastPathFailures += 1
+                if fastPathFailures >= 3 {
+                    fastPathFailures = 0
+                    fastPathPausedUntil = Date().addingTimeInterval(1800)
+                    print("YouTubeService: быстрый путь не срабатывает — 30 минут сначала YouTubeKit")
+                }
+            }
+        }
         if let url = await extractAudioURL(for: videoId, timeout: 20) {
-            print("YouTubeService: ✅ Аудио URL через YouTubeKit: \(videoId)")
+            print("YouTubeService: ✅ Аудио URL через YouTubeKit: \(videoId) (⏱ \(elapsed()) с)")
             return url
         }
-        // Официальные клипы лейблов YouTubeKit часто не отдаёт (extractError)
-        return await fetchAudioURLViaInnerTubePlayer(videoId: videoId)
+        // Официальные клипы лейблов YouTubeKit часто не отдаёт (extractError) — пробуем /player, если ещё не пробовали
+        guard !fastFirst else { return nil }
+        let url = await fetchAudioURLViaInnerTubePlayer(videoId: videoId)
+        if url != nil { print("YouTubeService: ⏱ ссылка за \(elapsed()) с (резервный клиент): \(videoId)") }
+        return url
     }
 
     /// Ищет ту же песню в каталоге YouTube Music (совпадение по длительности) и берёт её поток

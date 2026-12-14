@@ -123,6 +123,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
     private var backgroundTaskIdentifier: UIBackgroundTaskIdentifier = .invalid
     /// Играло ли что-то, когда началось прерывание (звонок): продолжаем только тогда
     private var resumeAfterInterruption = false
+    /// Когда начали загружать текущий трек — для замера «через сколько пошёл звук»
+    private var loadStartedAt: (trackID: String, date: Date)?
     
     override init() {
         super.init()
@@ -289,6 +291,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
     
     /// Воспроизведение конкретного трека
     func play(track: PlayerTrack, in queue: [PlayerTrack]) {
+        loadStartedAt = (track.id, Date())
         self.playlist = queue
         if isShuffleEnabled {
             generateShuffledPlaylist(keeping: track)
@@ -749,12 +752,11 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     guard let self = self, self.currentTrack?.id == track.id else { return }
                 
                     if let audioUrl = audioUrl,
-                       YouTubeService.shared.shouldUseStreamProxy(for: audioUrl, duration: track.duration) {
-                        // Большой файл: играем через локальный прокси
+                       YouTubeService.shared.shouldUseStreamProxy(for: audioUrl, duration: track.duration)
+                        || YouTubeService.shared.requiresDownloadBeforePlayback(audioUrl) {
+                        // Большой файл или ссылка быстрого пути (клиент IOS: целиком googlevideo её не отдаёт) —
+                        // играем через локальный прокси кусками: звук идёт сразу, не дожидаясь скачивания файла
                         self.playViaStreamProxy(track: track, remoteURL: audioUrl)
-                    } else if let audioUrl = audioUrl, YouTubeService.shared.requiresDownloadBeforePlayback(audioUrl) {
-                        // Небольшой файл по ссылке резервного клиента: AVPlayer её не открывает — играем скачанный файл
-                        self.playViaTemporaryFile(track: track, remoteURL: audioUrl)
                     } else if let audioUrl = audioUrl {
                         self.playYouTubeDirectly(track: track, audioUrl: audioUrl)
                     } else {
@@ -943,6 +945,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     self?.liveFailureStreak = 0
                     // Текущий трек пошёл — через пару секунд открываем следующий заранее
                     self?.scheduleWarmUp(after: 2)
+                    if let started = self?.loadStartedAt, started.trackID == track.id {
+                        print("AudioPlayer: ⏱ «\(track.title)» заиграла через \(String(format: "%.1f", Date().timeIntervalSince(started.date))) с после нажатия")
+                        self?.loadStartedAt = nil
+                    }
                     self?.player?.playImmediately(atRate: self?.playbackRate ?? 1.0) // Моментальный запуск с выбранной скоростью
                     
                     // 📌 Автоматическое возобновление позиции для Аудиокниг и Подкастов
@@ -1372,18 +1378,22 @@ class AudioPlayerManager: NSObject, ObservableObject {
     /// Элемент плеера для ссылки YouTube тем же способом, что и при обычном запуске:
     /// большой файл — через локальный прокси, ссылка резервного клиента — скачанный файл, иначе напрямую
     private static func makeYouTubeItem(remoteURL: URL, track: PlayerTrack) async -> AVPlayerItem? {
-        if YouTubeService.shared.shouldUseStreamProxy(for: remoteURL, duration: track.duration) {
-            guard let localURL = await StreamProxy.shared.localURL(for: remoteURL) else { return nil }
+        if YouTubeService.shared.shouldUseStreamProxy(for: remoteURL, duration: track.duration)
+            || YouTubeService.shared.requiresDownloadBeforePlayback(remoteURL) {
+            guard let localURL = await StreamProxy.shared.localURL(for: remoteURL) else {
+                // Прокси не поднялся — ссылку быстрого пути можно только скачать целиком
+                if YouTubeService.shared.requiresDownloadBeforePlayback(remoteURL),
+                   let fileURL = await downloadToTemporaryFile(remoteURL, trackId: track.id) {
+                    return AVPlayerItem(url: fileURL)
+                }
+                return nil
+            }
             let asset = AVURLAsset(url: localURL)
             _ = try? await asset.load(.isPlayable)
             let item = AVPlayerItem(asset: asset)
             item.preferredForwardBufferDuration = 30.0
             item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
             return item
-        }
-        if YouTubeService.shared.requiresDownloadBeforePlayback(remoteURL) {
-            guard let fileURL = await downloadToTemporaryFile(remoteURL, trackId: track.id) else { return nil }
-            return AVPlayerItem(url: fileURL)
         }
         let asset = AVURLAsset(url: remoteURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
         // Открываем поток заранее: заголовки файла уже прочитаны к моменту переключения

@@ -114,12 +114,14 @@ final class AppleSongPlayback: ObservableObject {
         }
         guard !resolving.contains(song.id) else { return }
         resolving.insert(song.id)
+        let started = Date()
         Task { [weak self] in
             let outcome = await self?.resolveDetailed(song)
             await MainActor.run {
                 guard let self = self else { return }
                 self.resolving.remove(song.id)
                 if outcome?.track != nil {
+                    print("AppleSongPlayback: ⏱ звук для «\(song.title)» найден на YouTube за \(String(format: "%.1f", Date().timeIntervalSince(started))) с")
                     self.startPlayback(from: song)
                 } else {
                     AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false, title: song.title), icon: "exclamationmark.triangle.fill")
@@ -435,8 +437,25 @@ final class AppleSongPlayback: ObservableObject {
         browseTask?.cancel()
         guard !Self.isBackgroundPaused else { return }
         let pending = Array(songs.filter { resolved[$0.id] == nil }.prefix(limit))
-        guard !pending.isEmpty else { return }
-        browseTask = resolveTask(for: pending, afterBatch: nil)
+        let resolving = pending.isEmpty ? nil : resolveTask(for: pending, afterBatch: nil)
+        // Первые две песни включают чаще всего (и «Слушать») — ссылку на звук для них тоже готовим заранее
+        let first = Array(songs.prefix(2))
+        browseTask = Task { [weak self] in
+            if let resolving = resolving {
+                await withTaskCancellationHandler {
+                    await resolving.value
+                } onCancel: {
+                    resolving.cancel()
+                }
+            }
+            for song in first {
+                guard !Task.isCancelled, let self = self else { return }
+                guard let videoID = await MainActor.run(body: { self.resolved[song.id]?.id }) else { continue }
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    YouTubeService.shared.getAudioURL(for: videoID) { _ in continuation.resume() }
+                }
+            }
+        }
     }
 
     private func resolvePlayingListInBackground(after song: AppleSong) {

@@ -131,8 +131,46 @@ class CacheManager: NSObject, ObservableObject {
         } else if source == .youtube {
             YouTubeService.shared.getAudioURL(for: trackId) { [weak self] audioUrl in
                 guard let audioUrl = audioUrl else { return }
+                // Ссылку быстрого пути (клиент IOS) googlevideo целиком не отдаёт — кэшируем кусками
+                if YouTubeService.shared.requiresDownloadBeforePlayback(audioUrl) {
+                    self?.cacheInChunks(trackId: trackId, title: title, url: audioUrl)
+                    return
+                }
                 let request = URLRequest(url: audioUrl)
                 self?.startDownload(trackId: trackId, title: title, source: source, size: size, request: request)
+            }
+        }
+    }
+
+    /// Треки, которые сейчас кэшируются кусками (Range)
+    private var chunkCaching: Set<String> = []
+
+    private func cacheInChunks(trackId: String, title: String, url: URL) {
+        DispatchQueue.main.async {
+            guard self.downloadTasks[trackId] == nil, self.chunkCaching.insert(trackId).inserted,
+                  !self.cachedTrackIds.contains(trackId) else { return }
+            let partial = FileManager.default.temporaryDirectory.appendingPathComponent("cache-\(trackId.uuidCompatible).part")
+            Task { [weak self] in
+                let success = await RangedDownloader.download(from: url, to: partial)
+                guard let self = self else { return }
+                defer { DispatchQueue.main.async { self.chunkCaching.remove(trackId) } }
+                guard success else {
+                    try? FileManager.default.removeItem(at: partial)
+                    return
+                }
+                let fileExtension = AudioFileSniffer.fileExtension(for: partial)
+                let destination = self.cacheURL.appendingPathComponent("\(trackId.uuidCompatible).\(fileExtension)")
+                try? FileManager.default.removeItem(at: destination)
+                guard (try? FileManager.default.moveItem(at: partial, to: destination)) != nil else { return }
+                let size = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0
+                let item = CacheMetadata(id: trackId, title: title, relativePath: destination.lastPathComponent,
+                                         size: size, lastAccessed: Date())
+                DispatchQueue.main.async {
+                    self.metadata[trackId] = item
+                    self.cachedTrackIds.insert(trackId)
+                    self.saveMetadata()
+                    self.cleanOldCacheIfNeeded()
+                }
             }
         }
     }

@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import MediaToolbox
+import YouTubeKit
 
 // Смоук-тест YouTube-части CloudMusicPlayer на реальной сети.
 // Прогоняет НАСТОЯЩИЙ YouTubeService приложения: поиск, пагинацию, чарты, извлечение аудиопотока
@@ -1124,9 +1125,30 @@ func probeWarmStart(_ remote: URL) async {
 
 section("Мгновенный старт следующего трека")
 if let url = await audioURL(for: "dQw4w9WgXcQ") {
-    await probeWarmStart(url)
+    // Как в приложении: ссылку быстрого пути плеер открывает через локальный прокси
+    let playable = service.requiresDownloadBeforePlayback(url) ? await StreamProxy.shared.localURL(for: url) : url
+    if let playable = playable {
+        await probeWarmStart(playable)
+    } else {
+        warn("Прокси не открыл ссылку — замер старта пропущен")
+    }
 } else {
     warn("Ссылка не получена — замер старта пропущен")
+}
+
+// Скорость получения ссылки: быстрый путь (/player клиента IOS) против YouTubeKit (страница видео + расшифровка)
+section("Скорость получения ссылки")
+do {
+    let fastStart = Date()
+    let fast = await service.fallbackAudioURL(for: "dQw4w9WgXcQ")
+    let fastTime = Date().timeIntervalSince(fastStart)
+    let kitStart = Date()
+    let kitStreams = try? await YouTube(videoID: "dQw4w9WgXcQ").streams
+    let kitTime = Date().timeIntervalSince(kitStart)
+    print(String(format: "   быстрый путь: %.2f с (%@), YouTubeKit: %.2f с (%@)",
+                 fastTime, fast == nil ? "нет ссылки" : "есть ссылка",
+                 kitTime, (kitStreams?.isEmpty ?? true) ? "нет потоков" : "\(kitStreams?.count ?? 0) потоков"))
+    if fast == nil { warn("Быстрый путь не дал ссылку на раннере — в приложении сработает YouTubeKit") }
 }
 
 // MARK: - 6. Объединение одновременных запросов
