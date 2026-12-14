@@ -664,6 +664,40 @@ for (artist, title) in [("Eminem", "Lose Yourself"), ("Imagine Dragons", "Believ
         let stamped = synced.components(separatedBy: .newlines).filter { $0.hasPrefix("[") }.count
         print("   «\(artist) — \(title)»: HTTP \(status), записей \(records.count), строк с таймкодами \(stamped)")
         check(status == 200 && !records.isEmpty, "LRCLIB находит «\(artist) — \(title)»", "HTTP \(status), записей \(records.count)")
+        // Версии одной песни: у каждой своя длительность и свои таймкоды
+        let versions = records.compactMap { record -> String? in
+            guard let length = record["duration"] as? Double else { return nil }
+            let hasSync = !((record["syncedLyrics"] as? String) ?? "").isEmpty
+            return "\(Int(length)) с\(hasSync ? "⏱" : "")"
+        }
+        print("   версии: " + versions.prefix(12).joined(separator: ", "))
+        // Точный запрос по длительности (/api/get), как в приложении: должен вернуть ту же версию (±2 с)
+        if let syncedRecord = records.first(where: { !(($0["syncedLyrics"] as? String) ?? "").isEmpty }),
+           let length = syncedRecord["duration"] as? Double {
+            var exact = URLComponents(string: "https://lrclib.net/api/get")!
+            exact.queryItems = [
+                URLQueryItem(name: "track_name", value: title),
+                URLQueryItem(name: "artist_name", value: artist),
+                URLQueryItem(name: "duration", value: String(Int(length.rounded())))
+            ]
+            var exactRequest = URLRequest(url: exact.url!)
+            exactRequest.timeoutInterval = 15
+            exactRequest.setValue("CloudPlayer iOS (lyrics via LRCLIB)", forHTTPHeaderField: "User-Agent")
+            if let exactResult = try? await URLSession.shared.data(for: exactRequest),
+               let record = try? JSONSerialization.jsonObject(with: exactResult.0) as? [String: Any] {
+                let exactStatus = (exactResult.1 as? HTTPURLResponse)?.statusCode ?? -1
+                let got = record["duration"] as? Double ?? -1
+                let firstStamp = ((record["syncedLyrics"] as? String) ?? "").components(separatedBy: .newlines).first ?? ""
+                print("   /api/get без альбома, длительность \(Int(length)) с: HTTP \(exactStatus), версия \(Int(got)) с, первая строка «\(firstStamp.prefix(60))»")
+                if exactStatus == 200 && abs(got - length) <= 3 {
+                    check(true, "LRCLIB: точный запрос по длительности работает (\(artist))")
+                } else {
+                    warn("LRCLIB /api/get без альбома не нашёл версию \(Int(length)) с (HTTP \(exactStatus)) — в приложении сработает запасной поиск")
+                }
+            } else {
+                warn("LRCLIB /api/get не ответил JSON — в приложении сработает запасной поиск")
+            }
+        }
     } else {
         check(false, "LRCLIB отвечает на поиск «\(artist) — \(title)»", "сетевая ошибка или не JSON")
     }

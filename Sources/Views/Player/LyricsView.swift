@@ -1,6 +1,8 @@
 import SwiftUI
 
-/// Текст песни: строки с таймкодами подсвечиваются и прокручиваются в такт, нажатие — перемотка
+/// Текст песни: строки с таймкодами подсвечиваются и прокручиваются в такт, нажатие — перемотка.
+/// Если запись отличается от версии текста (клип со вступлением), сдвиг подстраивается кнопками
+/// или удержанием строки, которую сейчас поют; сдвиг запоминается для этого трека.
 struct LyricsView: View {
     let palette: ArtworkPalette
 
@@ -16,8 +18,17 @@ struct LyricsView: View {
 
     @State private var state: LoadState = .loading
     @State private var currentIndex: Int? = nil
+    @State private var loadedTrackID: String? = nil
+    /// Сдвиг текста относительно записи, с: строка с меткой t звучит в момент t + offset
+    @State private var offset: Double = 0
 
-    private let ticker = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+    private let ticker = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
+
+    /// Перезагрузка при смене трека и когда пришли подписи Apple Music (по ним текст находится точнее)
+    private var requestKey: String {
+        guard let id = player.currentTrack?.id else { return "" }
+        return id + "|" + (appleInfo.cached(for: id)?.title ?? "")
+    }
 
     var body: some View {
         ZStack {
@@ -33,7 +44,7 @@ struct LyricsView: View {
                     .padding(.vertical, 10)
             }
         }
-        .task(id: player.currentTrack?.id) {
+        .task(id: requestKey) {
             await load()
         }
         .onReceive(ticker) { _ in
@@ -101,6 +112,7 @@ struct LyricsView: View {
             Spacer()
         case .loaded(let lyrics):
             if !lyrics.synced.isEmpty {
+                syncBar(lyrics)
                 syncedView(lyrics.synced)
             } else if let plain = lyrics.plain, !plain.isEmpty {
                 ScrollView {
@@ -123,11 +135,77 @@ struct LyricsView: View {
         }
     }
 
+    // MARK: Подстройка сдвига
+
+    private var offsetLabel: String {
+        if abs(offset) < 0.01 { return "Текст в такт" }
+        let value = String(format: "%.2f", abs(offset)).replacingOccurrences(of: ".", with: ",")
+        return offset > 0 ? "Текст позже на \(value) с" : "Текст раньше на \(value) с"
+    }
+
+    private func syncBar(_ lyrics: Lyrics) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                syncButton("Раньше", systemImage: "minus") { setOffset(offset - 0.25) }
+                Button {
+                    setOffset(0)
+                } label: {
+                    Text(offsetLabel)
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 32)
+                }
+                .accessibilityLabel("\(offsetLabel). Нажмите, чтобы сбросить")
+                syncButton("Позже", systemImage: "plus") { setOffset(offset + 0.25) }
+            }
+            if let hint = versionHint(lyrics) {
+                Text(hint)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(Color.white.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 4)
+    }
+
+    private func syncButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(.white)
+                .frame(width: 44, height: 32)
+                .background(Capsule().fill(Color.white.opacity(0.16)))
+        }
+        .accessibilityLabel("Текст \(title.lowercased()) на четверть секунды")
+    }
+
+    /// Запись и текст разной длины — значит, это другая версия (клип, live): подскажем, как подстроить
+    private func versionHint(_ lyrics: Lyrics) -> String? {
+        guard let length = lyrics.duration, player.duration > 0, abs(length - player.duration) > 3 else { return nil }
+        return "Текст от версии \(Formatters.time(length)), а звучит \(Formatters.time(player.duration)). "
+            + "Удерживайте строку, которую сейчас поют, — текст подстроится."
+    }
+
+    private func setOffset(_ value: Double) {
+        let rounded = (value * 20).rounded() / 20
+        offset = min(max(rounded, -60), 60)
+        HapticManager.shared.triggerSelection()
+        if let id = player.currentTrack?.id {
+            LyricsOffsets.set(offset, for: id)
+        }
+        updateCurrentLine()
+    }
+
+    // MARK: Строки
+
     private func syncedView(_ lines: [LyricLine]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    Color.clear.frame(height: 120)
+                    Color.clear.frame(height: 100)
                     ForEach(lines) { line in
                         let isCurrent = line.id == currentIndex
                         let isPast = (currentIndex ?? -1) > line.id
@@ -139,10 +217,16 @@ struct LyricsView: View {
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 HapticManager.shared.triggerImpact(style: .light)
-                                player.seek(to: max(line.time - 0.2, 0))
+                                player.seek(to: max(line.time + offset - 0.1, 0))
+                            }
+                            .onLongPressGesture(minimumDuration: 0.4) {
+                                // «Эту строку поют сейчас» — точная подстройка под звучащую запись
+                                HapticManager.shared.triggerNotification(type: .success)
+                                setOffset(player.preciseTime - line.time)
+                                AppRouter.shared.showToast("Текст подстроен под запись", icon: "text.badge.checkmark")
                             }
                             .id(line.id)
-                            .animation(.easeOut(duration: 0.25), value: isCurrent)
+                            .animation(.easeOut(duration: 0.2), value: isCurrent)
                     }
                     Color.clear.frame(height: 240)
                 }
@@ -151,7 +235,7 @@ struct LyricsView: View {
             .scrollIndicators(.hidden)
             .onChange(of: currentIndex) { index in
                 guard let index = index else { return }
-                withAnimation(.easeInOut(duration: 0.45)) {
+                withAnimation(.easeInOut(duration: 0.4)) {
                     proxy.scrollTo(index, anchor: UnitPoint(x: 0.5, y: 0.35))
                 }
             }
@@ -170,8 +254,21 @@ struct LyricsView: View {
             state = .notFound
             return
         }
-        state = .loading
-        currentIndex = nil
+        // Повторная загрузка того же трека (пришли подписи Apple Music) — без мигания крутилки
+        if loadedTrackID != track.id {
+            state = .loading
+            currentIndex = nil
+            offset = LyricsOffsets.value(for: track.id)
+        }
+
+        // Версию текста выбираем по НАСТОЯЩЕЙ длине звучащей записи — она известна, когда поток открылся
+        var waited = 0
+        while (player.playbackState == .loading || player.duration <= 0), waited < 40 {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled || player.currentTrack?.id != track.id { return }
+            waited += 1
+        }
+
         let apple = appleInfo.cached(for: track.id)
         let display = track.display
         let found = await LyricsService.shared.lyrics(
@@ -180,10 +277,13 @@ struct LyricsView: View {
             album: apple?.album,
             duration: player.duration
         )
-        guard player.currentTrack?.id == track.id else { return }
+        guard !Task.isCancelled, player.currentTrack?.id == track.id else { return }
+        loadedTrackID = track.id
         if let found = found {
             state = .loaded(found)
             updateCurrentLine()
+        } else if case .loaded = state {
+            // Текст уже показан — оставляем
         } else {
             state = .notFound
         }
@@ -191,9 +291,31 @@ struct LyricsView: View {
 
     private func updateCurrentLine() {
         guard case .loaded(let lyrics) = state, !lyrics.synced.isEmpty else { return }
-        let index = lyrics.lineIndex(at: player.preciseTime)
+        let index = lyrics.lineIndex(at: player.preciseTime - offset)
         if index != currentIndex {
             currentIndex = index
         }
+    }
+}
+
+/// Сдвиг текста для каждого трека (у одной песни на YouTube бывают версии с вступлением)
+enum LyricsOffsets {
+    private static let key = "lyricsOffsets"
+
+    static func value(for trackID: String) -> Double {
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: Double])?[trackID] ?? 0
+    }
+
+    static func set(_ value: Double, for trackID: String) {
+        var all = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
+        if abs(value) < 0.01 {
+            all.removeValue(forKey: trackID)
+        } else {
+            all[trackID] = value
+        }
+        if all.count > 500 {
+            all = Dictionary(uniqueKeysWithValues: all.prefix(400).map { ($0.key, $0.value) })
+        }
+        UserDefaults.standard.set(all, forKey: key)
     }
 }

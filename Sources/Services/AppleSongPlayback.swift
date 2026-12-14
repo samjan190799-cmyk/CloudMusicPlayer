@@ -509,18 +509,29 @@ final class AppleSongPlayback: ObservableObject {
         return trimmed.isEmpty ? artist : trimmed
     }
 
-    /// Совпадают и название, и исполнитель
+    /// Совпадают и название, и исполнитель. Из нескольких таких — ближайшая по длительности:
+    /// «(Extended Mix)», «(Live)» и клипы со вступлением иначе проходили бы как та же песня,
+    /// и звук (а с ним и таймкоды текста) расходился бы с альбомной версией
     private static func strictMatch(_ candidates: [YouTubeTrack], for song: AppleSong) -> YouTubeTrack? {
         let wantedTitle = AppleMusicCatalog.normalized(cleanTitle(song.title))
         let wantedArtist = AppleMusicCatalog.normalized(primaryArtist(song.artist))
         guard !wantedTitle.isEmpty else { return nil }
-        return candidates.first { track in
+        let matches = candidates.filter { track in
             let title = AppleMusicCatalog.normalized(cleanTitle(track.display.title))
             let artist = AppleMusicCatalog.normalized(track.display.artist + " " + track.uploader + " " + track.title)
             let titleOK = !title.isEmpty && (title == wantedTitle || title.hasPrefix(wantedTitle) || wantedTitle.hasPrefix(title)
                 || AppleMusicCatalog.normalized(track.title).contains(wantedTitle))
             return titleOK && (wantedArtist.isEmpty || artist.contains(wantedArtist))
         }
+        guard song.durationSeconds > 0 else { return matches.first }
+        func gap(_ track: YouTubeTrack) -> Int {
+            track.duration > 0 ? abs(track.duration - song.durationSeconds) : 15
+        }
+        // Почти та же длина — та же запись; иначе первая по выдаче, если она не сильно длиннее/короче
+        if let same = matches.filter({ gap($0) <= 4 }).min(by: { gap($0) < gap($1) }) {
+            return same
+        }
+        return matches.first { gap($0) <= 25 } ?? matches.first
     }
 
     /// Совпадает название (с точностью до «feat.» и ремастеров) и исполнитель; иначе — первый результат

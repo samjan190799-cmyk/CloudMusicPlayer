@@ -12,19 +12,24 @@ struct Lyrics: Equatable, Codable {
     let synced: [LyricLine]
     let plain: String?
     let instrumental: Bool
+    /// Длительность записи, под которую расставлены таймкоды (у старого кэша — неизвестна)
+    var duration: Double? = nil
 
     var hasContent: Bool {
         instrumental || !synced.isEmpty || !(plain ?? "").isEmpty
     }
 
-    /// Индекс строки, которая звучит в момент `time`
+    /// Строку подсвечиваем чуть заранее — глаз успевает перейти к ней ровно к началу пения
+    static let lead: Double = 0.12
+
+    /// Индекс строки, которая звучит в момент `time` (время песни в таймкодах текста)
     func lineIndex(at time: Double) -> Int? {
-        guard !synced.isEmpty, time >= synced[0].time - 0.3 else { return nil }
+        guard !synced.isEmpty, time >= synced[0].time - Self.lead else { return nil }
         var low = 0
         var high = synced.count - 1
         while low < high {
             let mid = (low + high + 1) / 2
-            if synced[mid].time <= time + 0.3 {
+            if synced[mid].time <= time + Self.lead {
                 low = mid
             } else {
                 high = mid - 1
@@ -54,13 +59,14 @@ actor LyricsService {
         return url
     }
 
-    /// Текст для песни; `duration` помогает выбрать нужную версию
+    /// Текст для песни; `duration` — настоящая длина звучащей записи: по ней выбираем версию текста,
+    /// таймкоды которой совпадут со звуком (альбомная, клип с вступлением, live — у всех разные)
     func lyrics(title: String, artist: String, album: String?, duration: Double) async -> Lyrics? {
         let key = Self.key(title: title, artist: artist)
         guard !key.isEmpty else { return nil }
-        if let cached = memory[key] { return cached }
-        if let missed = misses[key], Date().timeIntervalSince(missed) < 600 { return nil }
-        if let stored = Self.loadFromDisk(key) {
+        if let cached = memory[key], Self.fits(cached, duration: duration) { return cached }
+        if let missed = misses[key], Date().timeIntervalSince(missed) < 600, memory[key] == nil { return nil }
+        if memory[key] == nil, let stored = Self.loadFromDisk(key), Self.fits(stored, duration: duration) {
             memory[key] = stored
             return stored
         }
@@ -77,8 +83,20 @@ actor LyricsService {
             Self.saveToDisk(result, key: key)
             return result
         }
+        // Другой версии не нашлось — лучше уже известный текст, чем ничего
+        if let known = memory[key] ?? Self.loadFromDisk(key) {
+            memory[key] = known
+            return known
+        }
         misses[key] = Date()
         return nil
+    }
+
+    /// Сохранённый текст подходит к записи, если таймкоды расставлены под ту же длину (±3 с)
+    private static func fits(_ lyrics: Lyrics, duration: Double) -> Bool {
+        guard duration > 0, !lyrics.synced.isEmpty else { return true }
+        guard let length = lyrics.duration else { return false }
+        return abs(length - duration) <= 3
     }
 
     // MARK: Запросы
@@ -96,16 +114,50 @@ actor LyricsService {
         let cleanTitle = AppleSongPlayback.cleanTitle(title)
         let mainArtist = AppleSongPlayback.primaryArtist(artist)
 
+        // 0. Точное совпадение по «подписи» записи: название, исполнитель и длительность (±2 с)
+        if duration > 0, duration.isFinite, let exact = await getExact(title: cleanTitle, artist: mainArtist, album: album, duration: duration),
+           !(exact.syncedLyrics ?? "").isEmpty {
+            return lyrics(from: exact)
+        }
         // 1. Поиск по названию и исполнителю, 2. общий поиск строкой
         var candidates = await search([
             URLQueryItem(name: "track_name", value: cleanTitle),
             URLQueryItem(name: "artist_name", value: mainArtist)
         ])
-        if candidates.isEmpty {
-            candidates = await search([URLQueryItem(name: "q", value: "\(mainArtist) \(cleanTitle)")])
+        if candidates.isEmpty || pick(candidates, duration: duration).map({ distance($0, duration) > 3 }) ?? true {
+            candidates += await search([URLQueryItem(name: "q", value: "\(mainArtist) \(cleanTitle)")])
         }
         guard let best = pick(candidates, duration: duration) else { return nil }
+        print("Lyrics: «\(mainArtist) — \(cleanTitle)» запись \(Int(duration.isFinite ? duration : 0)) с, текст под \(best.duration.map { "\(Int($0)) с" } ?? "?")\((best.syncedLyrics ?? "").isEmpty ? " (без таймкодов)" : "")")
         return lyrics(from: best)
+    }
+
+    private static func getExact(title: String, artist: String, album: String?, duration: Double) async -> Record? {
+        guard var components = URLComponents(string: base + "/get") else { return nil }
+        var query = [
+            URLQueryItem(name: "track_name", value: title),
+            URLQueryItem(name: "artist_name", value: artist),
+            URLQueryItem(name: "duration", value: String(Int(duration.rounded())))
+        ]
+        if let album = album, !album.isEmpty {
+            query.append(URLQueryItem(name: "album_name", value: album))
+        }
+        components.queryItems = query
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        guard let result = try? await URLSession.shared.data(for: request),
+              (result.1 as? HTTPURLResponse)?.statusCode == 200,
+              let record = try? JSONDecoder().decode(Record.self, from: result.0) else { return nil }
+        // Подстраховка: сервер сам сверяет длительность, но проверим
+        guard let length = record.duration, abs(length - duration) <= 3 else { return nil }
+        return record
+    }
+
+    private static func distance(_ record: Record, _ duration: Double) -> Double {
+        guard duration > 0, let length = record.duration else { return 30 }
+        return abs(length - duration)
     }
 
     private static func search(_ query: [URLQueryItem]) async -> [Record] {
@@ -120,24 +172,30 @@ actor LyricsService {
         return (try? JSONDecoder().decode([Record].self, from: result.0)) ?? []
     }
 
-    /// Ближайшая по длительности запись; с таймкодами — в приоритете
+    /// Версия текста под звучащую запись: с таймкодами и ближайшая по длительности.
+    /// Раньше бралась первая с таймкодами в пределах 8 с (или вообще любая) — отсюда рассинхрон
     private static func pick(_ records: [Record], duration: Double) -> Record? {
         let usable = records.filter { ($0.instrumental ?? false) || !($0.syncedLyrics ?? "").isEmpty || !($0.plainLyrics ?? "").isEmpty }
         guard !usable.isEmpty else { return nil }
-        func distance(_ record: Record) -> Double {
-            guard duration > 0, let length = record.duration else { return 30 }
-            return abs(length - duration)
+        let synced = usable.filter { !($0.syncedLyrics ?? "").isEmpty }
+            .sorted { distance($0, duration) < distance($1, duration) }
+        if let best = synced.first, duration <= 0 || distance(best, duration) <= 8 {
+            return best
         }
-        let close = usable.filter { distance($0) <= 8 }
-        let pool = close.isEmpty ? usable : close
-        return pool.first { !($0.syncedLyrics ?? "").isEmpty } ?? pool.min { distance($0) < distance($1) }
+        // Таймкоды есть только у другой версии — всё равно берём ближайшую (сдвиг можно подстроить)
+        let closest = usable.min { distance($0, duration) < distance($1, duration) }
+        if let best = synced.first, let closest = closest, distance(best, duration) <= distance(closest, duration) + 5 {
+            return best
+        }
+        return closest
     }
 
     private static func lyrics(from record: Record) -> Lyrics {
         Lyrics(
             synced: parseLRC(record.syncedLyrics ?? ""),
             plain: record.plainLyrics,
-            instrumental: record.instrumental ?? false
+            instrumental: record.instrumental ?? false,
+            duration: record.duration
         )
     }
 
