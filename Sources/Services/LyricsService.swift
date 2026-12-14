@@ -117,7 +117,7 @@ actor LyricsService {
 
         // 0. Точное совпадение по «подписи» записи: название, исполнитель и длительность (±2 с)
         if duration > 0, duration.isFinite, let exact = await getExact(title: cleanTitle, artist: mainArtist, album: album, duration: duration),
-           !(exact.syncedLyrics ?? "").isEmpty, sameSong(exact, title: cleanTitle, artist: mainArtist, duration: duration) {
+           !(exact.syncedLyrics ?? "").isEmpty, sameSong(exact, title: title, artist: artist, duration: duration) {
             return lyrics(from: exact)
         }
         // 1. Поиск по названию и исполнителю, 2. общий поиск строкой.
@@ -125,10 +125,10 @@ actor LyricsService {
         var candidates = await search([
             URLQueryItem(name: "track_name", value: cleanTitle),
             URLQueryItem(name: "artist_name", value: mainArtist)
-        ]).filter { sameSong($0, title: cleanTitle, artist: mainArtist, duration: duration) }
+        ]).filter { sameSong($0, title: title, artist: artist, duration: duration) }
         if candidates.isEmpty || pick(candidates, duration: duration).map({ distance($0, duration) > 3 }) ?? true {
             candidates += await search([URLQueryItem(name: "q", value: "\(mainArtist) \(cleanTitle)")])
-                .filter { sameSong($0, title: cleanTitle, artist: mainArtist, duration: duration) }
+                .filter { sameSong($0, title: title, artist: artist, duration: duration) }
         }
         guard let best = pick(candidates, duration: duration) else {
             print("Lyrics: «\(mainArtist) — \(cleanTitle)» — в LRCLIB нет текста именно этой песни")
@@ -162,11 +162,22 @@ actor LyricsService {
     }
 
     /// Это та же песня: название совпадает (без «feat.», скобок и «- Remastered»), и совпадает исполнитель
-    /// или длина записи (до 3 с — исполнитель может быть записан иначе: «Miyagi» / «Мияги»)
+    /// или длина записи (до 3 с — исполнитель может быть записан иначе: «Miyagi» / «Мияги»).
+    /// У одного исполнителя бывают разные песни с одним названием («Нутро» 2016 и «Нутро (feat. Ollane & TumaniYO)»):
+    /// длина отличается > 25 с — другая песня; > 8 с и в тексте нет приглашённых исполнителей — тоже другая
     private static func sameSong(_ record: Record, title: String, artist: String, duration: Double) -> Bool {
         let wanted = titleVariants(title)
         let got = titleVariants(record.trackName ?? "")
         guard !wanted.isEmpty, !wanted.isDisjoint(with: got) else { return false }
+        if duration > 0, let length = record.duration {
+            let gap = abs(length - duration)
+            if gap > 25 { return false }
+            let featured = featuredArtists(title: title, artist: artist)
+            if gap > 8, !featured.isEmpty {
+                let recordText = AppleMusicCatalog.normalized((record.artistName ?? "") + " " + (record.trackName ?? ""))
+                if !featured.contains(where: { recordText.contains($0) }) { return false }
+            }
+        }
         let wantedArtist = AppleMusicCatalog.normalized(AppleSongPlayback.primaryArtist(artist))
         let gotArtist = AppleMusicCatalog.normalized(record.artistName ?? "")
         if !wantedArtist.isEmpty, !gotArtist.isEmpty,
@@ -174,6 +185,27 @@ actor LyricsService {
             return true
         }
         return distance(record, duration) <= 3
+    }
+
+    /// Приглашённые исполнители: из «(feat. A & B)» в названии и из «X, A & B» в исполнителе (без главного)
+    private static func featuredArtists(title: String, artist: String) -> [String] {
+        var names: [String] = []
+        let lower = title.lowercased()
+        for marker in ["feat.", "feat ", "ft.", "ft ", "featuring "] {
+            guard let range = lower.range(of: marker) else { continue }
+            var tail = String(title[range.upperBound...])
+            if let close = tail.firstIndex(where: { $0 == ")" || $0 == "]" }) {
+                tail = String(tail[..<close])
+            }
+            names += tail.components(separatedBy: CharacterSet(charactersIn: ",&"))
+            break
+        }
+        let parts = artist.components(separatedBy: CharacterSet(charactersIn: ",&"))
+        if parts.count > 1 { names += parts.dropFirst() }
+        let main = AppleMusicCatalog.normalized(AppleSongPlayback.primaryArtist(artist))
+        return names
+            .map { AppleMusicCatalog.normalized($0.replacingOccurrences(of: " and ", with: " ")) }
+            .filter { $0.count >= 2 && $0 != main }
     }
 
     /// «Bohemian Rhapsody - Remastered 2011 (Live)» → {«bohemianrhapsodyremastered2011», «bohemianrhapsody»}
