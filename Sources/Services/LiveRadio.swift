@@ -53,6 +53,26 @@ struct LiveStation: Codable, Identifiable, Hashable {
     }
 }
 
+extension LiveStation {
+    /// «Радио Кавказ Хит» (Карачаево-Черкесия): в каталоге Radio Browser её нет,
+    /// поток — с официального сайта kavkazhit.com (смоук-тест проверяет, что он играет)
+    static let kavkazHit = LiveStation(
+        id: "builtin-kavkazhit",
+        name: "Радио Кавказ Хит",
+        streamURL: "https://kavkazhit.hostingradio.ru:8017/kavkazhit96.mp3",
+        favicon: nil,
+        tags: "caucasus,pop,hits",
+        country: "Russia",
+        countryCode: "RU",
+        codec: "MP3",
+        bitrate: 96,
+        votes: 0
+    )
+
+    /// Станция добавлена вручную (её нет в каталоге — прослушивания туда не отправляем)
+    var isBuiltIn: Bool { id.hasPrefix("builtin-") }
+}
+
 /// Песня, которая звучала в эфире (журнал «Что играло»)
 struct LivePlayedSong: Codable, Identifiable, Hashable {
     let id: UUID
@@ -73,6 +93,8 @@ struct LiveGenre: Identifiable, Hashable {
     var names: [String] = []
     /// Эти станции — первыми (например, «Кавказ Хит» в жанре «Кавказ»)
     var featured: [String] = []
+    /// Станции, которых нет в каталоге Radio Browser, — добавлены вручную (поток с официального сайта)
+    var builtIn: [LiveStation] = []
 
     /// «Мои станции» — любимые, без запроса к каталогу
     static let favorites = LiveGenre(id: "favorites", title: "★ Мои станции", tag: nil, countryCode: nil)
@@ -86,7 +108,8 @@ struct LiveGenre: Identifiable, Hashable {
         LiveGenre(id: "ru", title: "Русское", tag: nil, countryCode: "RU"),
         // Кавказская музыка: по названию станции — тега «кавказ» в каталоге нет
         LiveGenre(id: "caucasus", title: "Кавказ", tag: nil, countryCode: nil,
-                  names: ["Кавказ", "Kavkaz", "Caucasus"], featured: ["кавказ хит", "kavkaz hit"]),
+                  names: ["Кавказ", "Kavkaz", "Caucasus"], featured: ["кавказ хит", "kavkaz hit"],
+                  builtIn: [LiveStation.kavkazHit]),
         LiveGenre(id: "pop", title: "Поп", tag: "pop", countryCode: nil),
         LiveGenre(id: "rock", title: "Рок", tag: "rock", countryCode: nil),
         LiveGenre(id: "hiphop", title: "Хип-хоп", tag: "hip hop", countryCode: nil),
@@ -283,8 +306,10 @@ final class LiveRadio: NSObject, ObservableObject {
         if let country = genre.countryCode { query.append(URLQueryItem(name: "countrycode", value: country)) }
 
         var records: [[String: Any]] = []
+        // Каталог не ответил — хотя бы встроенные станции жанра
+        let fallback = cached?.stations ?? genre.builtIn
         if genre.names.isEmpty {
-            guard let found = await Self.request(path: "/json/stations/search", query: query) else { return cached?.stations ?? [] }
+            guard let found = await Self.request(path: "/json/stations/search", query: query) else { return fallback }
             records = found
         } else {
             // Жанр по названию станции: несколько написаний, результаты вместе
@@ -295,10 +320,10 @@ final class LiveRadio: NSObject, ObservableObject {
                     records += found
                 }
             }
-            guard answered else { return cached?.stations ?? [] }
+            guard answered else { return fallback }
         }
-        var seenNames = Set<String>()
-        var stations = records.compactMap(Self.parse).filter { station in
+        var seenNames = Set(genre.builtIn.map { $0.name.lowercased() })
+        var stations = genre.builtIn + records.compactMap(Self.parse).filter { station in
             // AVPlayer играет MP3/AAC и HLS; одинаковые станции (зеркала) — один раз
             let codec = station.codec.uppercased()
             let playable = codec.contains("MP3") || codec.contains("AAC") || station.streamURL.contains(".m3u8")
@@ -383,7 +408,8 @@ final class LiveRadio: NSObject, ObservableObject {
         HapticManager.shared.triggerImpact(style: .medium)
         AudioPlayerManager.shared.isShuffleEnabled = false
         TrackActions.playOrToggle(station.playerTrack, in: list.map { $0.playerTrack })
-        // Каталог считает прослушивания — так он поднимает живые станции
+        // Каталог считает прослушивания — так он поднимает живые станции (встроенных в нём нет)
+        guard !station.isBuiltIn else { return }
         Task.detached(priority: .utility) {
             await Self.countClick(stationID: station.id)
         }

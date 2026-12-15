@@ -1458,69 +1458,15 @@ do {
         check(true, "Эфир «Кавказ»: станции найдены")
     }
     if let hit = hit {
-        print("   «Кавказ Хит» найдена: \(hit.name) — \(hit.url)")
-        liveCandidates.insert(hit, at: 0)
-    } else {
-        warn("«Кавказ Хит» в каталоге Radio Browser не найдена — в жанре «Кавказ» будут другие кавказские станции")
+        print("   «Кавказ Хит» есть и в каталоге: \(hit.name) — \(hit.url)")
     }
 }
 
-// Разведка: адрес потока «Кавказ Хит» с сайта станции и страниц агрегаторов + каталог без фильтра кодеков
+// «Радио Кавказ Хит» встроена в приложение (LiveStation.kavkazHit, поток с kavkazhit.com) — поток должен играть
 do {
-    if var components = URLComponents(string: "https://de1.api.radio-browser.info/json/stations/search") {
-        components.queryItems = [URLQueryItem(name: "name", value: "Кавказ"), URLQueryItem(name: "limit", value: "50")]
-        var request = URLRequest(url: components.url!)
-        request.setValue("CloudPlayer-iOS/1.0", forHTTPHeaderField: "User-Agent")
-        if let result = try? await URLSession.shared.data(for: request),
-           let records = try? JSONSerialization.jsonObject(with: result.0) as? [[String: Any]] {
-            let all = records.map { "\($0["name"] as? String ?? "?") [\($0["codec"] as? String ?? "?"), \(($0["lastcheckok"] as? Int) == 1 ? "ok" : "broken")]" }
-            print("   каталог «Кавказ» без фильтра: " + all.joined(separator: "; "))
-        }
-    }
-    let pages = [
-        "https://kavkazhit.com/",
-        "https://www.kavkazhit.com/",
-        "https://thenonstopradio.com/radio/%D1%80%D0%B0%D0%B4%D0%B8%D0%BE-%D0%BA%D0%B0%D0%B2%D0%BA%D0%B0%D0%B7-%D1%85%D0%B8%D1%82",
-        "https://radiostay.com/station/133777"
-    ]
-    var candidates: [String] = []
-    let pattern = try? NSRegularExpression(pattern: #"https?:(?:\\?/){2}[^\s"'<>()]+"#)
-    for page in pages {
-        guard let url = URL(string: page) else { continue }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 15
-        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
-        guard let result = try? await URLSession.shared.data(for: request) else {
-            print("   страница не открылась: \(page)")
-            continue
-        }
-        let status = (result.1 as? HTTPURLResponse)?.statusCode ?? -1
-        let html = String(decoding: result.0, as: UTF8.self)
-        let matches = pattern?.matches(in: html, range: NSRange(html.startIndex..., in: html)) ?? []
-        let links = matches.compactMap { Range($0.range, in: html).map { String(html[$0]).replacingOccurrences(of: "\\/", with: "/") } }
-        let streamish = links.filter { link in
-            let lower = link.lowercased()
-            let media = ["stream", "/live", ".mp3", ".aac", ".m3u8", "icecast", "listen", ":8000", ":8080", "radio.", "/radio", "hls", ".pls", ".m3u"]
-            let skip = [".png", ".jpg", ".jpeg", ".svg", ".css", ".js", ".woff", "google", "facebook", "vk.com", "instagram", "youtube", "apple.com", "ok.ru", "twitter"]
-            return media.contains { lower.contains($0) } && !skip.contains { lower.contains($0) }
-        }
-        print("   \(page) → HTTP \(status), ссылок похожих на поток: \(Set(streamish).count)")
-        for link in Set(streamish) where !candidates.contains(link) { candidates.append(link) }
-    }
-    print("   кандидаты потока «Кавказ Хит»: " + (candidates.isEmpty ? "нет" : candidates.prefix(15).joined(separator: " | ")))
-    for candidate in candidates.prefix(5) {
-        guard let url = URL(string: candidate) else { continue }
-        let item = AVPlayerItem(url: url)
-        let probe = AVPlayer(playerItem: item)
-        probe.volume = 0
-        probe.play()
-        _ = await waitUntil(timeout: 10) { item.status != .unknown }
-        let start = probe.currentTime().seconds
-        _ = await waitUntil(timeout: 4) { false }
-        let advanced = probe.currentTime().seconds - start
-        probe.pause()
-        print("   проба \(candidate): статус \(item.status == .readyToPlay ? "готов" : "нет") , прошло \(String(format: "%.1f", advanced)) с")
-    }
+    let kavkazHit: RadioStream = ("Радио Кавказ Хит", "https://kavkazhit.hostingradio.ru:8017/kavkazhit96.mp3", "MP3")
+    let plays = await probeLiveStream(kavkazHit)
+    check(plays, "Эфир: «Радио Кавказ Хит» (встроенная станция) играет", kavkazHit.url)
 }
 
 var livePlayed = 0
