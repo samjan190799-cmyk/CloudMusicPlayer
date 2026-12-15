@@ -1427,6 +1427,44 @@ for (title, tag, country) in [("Рок", "rock", nil), ("Русское", nil, "
     print("   примеры: " + streams.prefix(5).map { "\($0.name) [\($0.codec)]" }.joined(separator: ", "))
     liveCandidates.append(contentsOf: streams.prefix(3))
 }
+// Жанр «Кавказ» ищет по названию станции (как LiveRadio в приложении)
+do {
+    var caucasus: [RadioStream] = []
+    var seen = Set<String>()
+    for name in ["Кавказ", "Kavkaz", "Caucasus"] {
+        guard let mirror = ["https://de1.api.radio-browser.info", "https://de2.api.radio-browser.info"].first,
+              var components = URLComponents(string: mirror + "/json/stations/search") else { continue }
+        components.queryItems = [
+            URLQueryItem(name: "name", value: name),
+            URLQueryItem(name: "order", value: "clickcount"),
+            URLQueryItem(name: "reverse", value: "true"),
+            URLQueryItem(name: "hidebroken", value: "true"),
+            URLQueryItem(name: "limit", value: "80")
+        ]
+        var request = URLRequest(url: components.url!)
+        request.timeoutInterval = 10
+        request.setValue("CloudPlayer-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        guard let result = try? await URLSession.shared.data(for: request),
+              let records = try? JSONSerialization.jsonObject(with: result.0) as? [[String: Any]] else { continue }
+        for stream in playableStreams(records) where seen.insert(stream.name.lowercased()).inserted {
+            caucasus.append(stream)
+        }
+    }
+    let hit = caucasus.first { $0.name.lowercased().contains("кавказ хит") || $0.name.lowercased().contains("kavkaz hit") }
+    print("   «Кавказ»: \(caucasus.count) станций — " + caucasus.prefix(10).map { "\($0.name) [\($0.codec)]" }.joined(separator: ", "))
+    if caucasus.isEmpty {
+        warn("Эфир «Кавказ»: по названию ничего не нашлось")
+    } else {
+        check(true, "Эфир «Кавказ»: станции найдены")
+    }
+    if let hit = hit {
+        print("   «Кавказ Хит» найдена: \(hit.name) — \(hit.url)")
+        liveCandidates.insert(hit, at: 0)
+    } else {
+        warn("«Кавказ Хит» в каталоге Radio Browser не найдена — в жанре «Кавказ» будут другие кавказские станции")
+    }
+}
+
 var livePlayed = 0
 var liveTried = 0
 for stream in liveCandidates.prefix(6) {

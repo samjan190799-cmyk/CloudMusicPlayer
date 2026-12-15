@@ -69,6 +69,10 @@ struct LiveGenre: Identifiable, Hashable {
     let title: String
     let tag: String?
     let countryCode: String?
+    /// Поиск по названию станции (несколько написаний: кириллица и латиница)
+    var names: [String] = []
+    /// Эти станции — первыми (например, «Кавказ Хит» в жанре «Кавказ»)
+    var featured: [String] = []
 
     /// «Мои станции» — любимые, без запроса к каталогу
     static let favorites = LiveGenre(id: "favorites", title: "★ Мои станции", tag: nil, countryCode: nil)
@@ -80,6 +84,9 @@ struct LiveGenre: Identifiable, Hashable {
 
     static let fixed: [LiveGenre] = [
         LiveGenre(id: "ru", title: "Русское", tag: nil, countryCode: "RU"),
+        // Кавказская музыка: по названию станции — тега «кавказ» в каталоге нет
+        LiveGenre(id: "caucasus", title: "Кавказ", tag: nil, countryCode: nil,
+                  names: ["Кавказ", "Kavkaz", "Caucasus"], featured: ["кавказ хит", "kavkaz hit"]),
         LiveGenre(id: "pop", title: "Поп", tag: "pop", countryCode: nil),
         LiveGenre(id: "rock", title: "Рок", tag: "rock", countryCode: nil),
         LiveGenre(id: "hiphop", title: "Хип-хоп", tag: "hip hop", countryCode: nil),
@@ -275,13 +282,35 @@ final class LiveRadio: NSObject, ObservableObject {
         if let tag = genre.tag { query.append(URLQueryItem(name: "tag", value: tag)) }
         if let country = genre.countryCode { query.append(URLQueryItem(name: "countrycode", value: country)) }
 
-        guard let records = await Self.request(path: "/json/stations/search", query: query) else { return cached?.stations ?? [] }
+        var records: [[String: Any]] = []
+        if genre.names.isEmpty {
+            guard let found = await Self.request(path: "/json/stations/search", query: query) else { return cached?.stations ?? [] }
+            records = found
+        } else {
+            // Жанр по названию станции: несколько написаний, результаты вместе
+            var answered = false
+            for name in genre.names {
+                if let found = await Self.request(path: "/json/stations/search", query: query + [URLQueryItem(name: "name", value: name)]) {
+                    answered = true
+                    records += found
+                }
+            }
+            guard answered else { return cached?.stations ?? [] }
+        }
         var seenNames = Set<String>()
-        let stations = records.compactMap(Self.parse).filter { station in
+        var stations = records.compactMap(Self.parse).filter { station in
             // AVPlayer играет MP3/AAC и HLS; одинаковые станции (зеркала) — один раз
             let codec = station.codec.uppercased()
             let playable = codec.contains("MP3") || codec.contains("AAC") || station.streamURL.contains(".m3u8")
             return playable && seenNames.insert(station.name.lowercased()).inserted
+        }
+        if !genre.featured.isEmpty {
+            // Названные станции — в начало (порядок по популярности внутри сохраняется)
+            let isFeatured: (LiveStation) -> Bool = { station in
+                let name = station.name.lowercased()
+                return genre.featured.contains { name.contains($0) }
+            }
+            stations = stations.filter(isFeatured) + stations.filter { !isFeatured($0) }
         }
         let top = Array(stations.prefix(40))
         if !top.isEmpty {
