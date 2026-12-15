@@ -13,6 +13,8 @@ struct RadioStation: Identifiable, Hashable {
         /// Музыка страны: чарт жанра в её витрине + редакционные плейлисты Apple по запросу
         /// (у Apple Music нет жанра «русская поп-музыка», а чарт поп-музыки России — почти весь русский)
         case regional(genre: String, storefront: String, playlists: String)
+        /// Жанр, которого нет среди жанров Apple Music (тех-хаус, техно): песни из плейлистов Apple по запросу
+        case playlists(String)
     }
 
     let id: String
@@ -25,7 +27,7 @@ struct RadioStation: Identifiable, Hashable {
 
     var caption: String {
         switch kind {
-        case .genre, .regional: return "Радио по жанру"
+        case .genre, .regional, .playlists: return "Радио по жанру"
         case .mood: return "Радио под настроение"
         }
     }
@@ -48,6 +50,10 @@ struct RadioStation: Identifiable, Hashable {
         RadioStation(id: "m" + id, title: title, kind: .mood(term), colors: [rgb(a), rgb(b)])
     }
 
+    private static func playlistGenre(_ id: String, _ title: String, _ term: String, _ a: UInt32, _ b: UInt32) -> RadioStation {
+        RadioStation(id: "p" + id, title: title, kind: .playlists(term), colors: [rgb(a), rgb(b)])
+    }
+
     private static func regional(_ id: String, _ title: String, genre: String, storefront: String, playlists: String, _ a: UInt32, _ b: UInt32) -> RadioStation {
         RadioStation(id: "r" + id, title: title, kind: .regional(genre: genre, storefront: storefront, playlists: playlists), colors: [rgb(a), rgb(b)])
     }
@@ -61,6 +67,8 @@ struct RadioStation: Identifiable, Hashable {
         genre("21", "Рок", 0xE07A5F, 0xB5523B),
         genre("7", "Электроника", 0x4FC3D9, 0x3D7FD6),
         genre("17", "Дэнс", 0xF2B05E, 0xEB7F4F),
+        playlistGenre("techhouse", "Тех-хаус", "Tech House", 0x5EE0C8, 0x3A6FD8),
+        playlistGenre("techno", "Техно", "Techno", 0x4B4B6B, 0x1F1F33),
         genre("15", "R&B", 0xC08AE0, 0x8A5CC7),
         genre("20", "Альтернатива", 0x7FB59C, 0x4E8A75),
         genre("1153", "Метал", 0x6F7685, 0x3E4350),
@@ -213,7 +221,7 @@ final class RadioPlayer: ObservableObject {
         switch station.kind {
         case .genre(let id):
             return await genreSongs(id)
-        case .mood(let term):
+        case .mood(let term), .playlists(let term):
             return await moodSongs(term)
         case .regional(let genre, let front, let term):
             // Чарт жанра в витрине страны + редакционные плейлисты, без повторов

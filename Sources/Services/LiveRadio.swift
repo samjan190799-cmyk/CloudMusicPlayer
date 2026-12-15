@@ -95,6 +95,8 @@ struct LiveGenre: Identifiable, Hashable {
     var featured: [String] = []
     /// Станции, которых нет в каталоге Radio Browser, — добавлены вручную (поток с официального сайта)
     var builtIn: [LiveStation] = []
+    /// Другие написания тега (у станций бывает «tech house» и «techhouse») — результаты вместе
+    var altTags: [String] = []
 
     /// «Мои станции» — любимые, без запроса к каталогу
     static let favorites = LiveGenre(id: "favorites", title: "★ Мои станции", tag: nil, countryCode: nil)
@@ -115,6 +117,8 @@ struct LiveGenre: Identifiable, Hashable {
         LiveGenre(id: "hiphop", title: "Хип-хоп", tag: "hip hop", countryCode: nil),
         LiveGenre(id: "electronic", title: "Электроника", tag: "electronic", countryCode: nil),
         LiveGenre(id: "house", title: "Хаус", tag: "house", countryCode: nil),
+        LiveGenre(id: "techhouse", title: "Тех-хаус", tag: "tech house", countryCode: nil, altTags: ["techhouse", "tech-house"]),
+        LiveGenre(id: "techno", title: "Техно", tag: "techno", countryCode: nil, altTags: ["minimal techno"]),
         LiveGenre(id: "dance", title: "Дэнс", tag: "dance", countryCode: nil),
         LiveGenre(id: "lofi", title: "Lo-fi", tag: "lofi", countryCode: nil),
         LiveGenre(id: "chillout", title: "Чилаут", tag: "chillout", countryCode: nil),
@@ -308,7 +312,22 @@ final class LiveRadio: NSObject, ObservableObject {
         var records: [[String: Any]] = []
         // Каталог не ответил — хотя бы встроенные станции жанра
         let fallback = cached?.stations ?? genre.builtIn
-        if genre.names.isEmpty {
+        if !genre.altTags.isEmpty {
+            // Тег в нескольких написаниях: основной запрос + варианты, результаты вместе
+            var answered = false
+            if let found = await Self.request(path: "/json/stations/search", query: query) {
+                answered = true
+                records += found
+            }
+            let base = query.filter { $0.name != "tag" }
+            for tag in genre.altTags {
+                if let found = await Self.request(path: "/json/stations/search", query: base + [URLQueryItem(name: "tag", value: tag)]) {
+                    answered = true
+                    records += found
+                }
+            }
+            guard answered else { return fallback }
+        } else if genre.names.isEmpty {
             guard let found = await Self.request(path: "/json/stations/search", query: query) else { return fallback }
             records = found
         } else {

@@ -1415,11 +1415,11 @@ func probeLiveStream(_ stream: RadioStream) async -> Bool {
 
 section("Эфирное радио (Radio Browser)")
 var liveCandidates: [RadioStream] = []
-for (title, tag, country) in [("Рок", "rock", nil), ("Русское", nil, "RU"), ("Армения", nil, "AM")] as [(String, String?, String?)] {
+for (title, tag, country) in [("Рок", "rock", nil), ("Русское", nil, "RU"), ("Армения", nil, "AM"), ("Техно", "techno", nil), ("Тех-хаус", "tech house", nil)] as [(String, String?, String?)] {
     let response = await radioBrowserStations(tag: tag, country: country)
     let streams = playableStreams(response?.records ?? [])
     let detail = "\(streams.count) станций MP3/AAC, зеркало: \(response?.mirror ?? "ни одно не ответило")"
-    if country == "AM" {
+    if country == "AM" || tag == "tech house" {
         if streams.count < 3 { warn("Эфир «\(title)»: мало станций — \(detail)") } else { print("   «\(title)»: \(detail)") }
     } else {
         check(streams.count >= 5, "Эфир «\(title)»: станции найдены", detail)
