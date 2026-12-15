@@ -29,6 +29,8 @@ struct CloudMusicPlayerApp: App {
             switch phase {
             case .active:
                 ArtistFollows.shared.checkIfNeeded()
+                // Локальный прокси звука мог «уснуть» вместе с приложением
+                StreamProxy.shared.wake()
             case .background:
                 ArtistFollows.scheduleBackgroundRefresh()
             default:

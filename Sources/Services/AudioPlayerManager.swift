@@ -125,6 +125,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
     private var resumeAfterInterruption = false
     /// Когда начали загружать текущий трек — для замера «через сколько пошёл звук»
     private var loadStartedAt: (trackID: String, date: Date)?
+    /// Поток оборвался посреди песни — после переподключения продолжаем с того же места, а не сначала
+    private var retryResumePosition: (trackID: String, seconds: Double)?
     
     override init() {
         super.init()
@@ -259,6 +261,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 self.resumeAfterInterruption = false
                 guard shouldResume, self.playbackState == .paused, let track = self.currentTrack else { return }
                 try? AVAudioSession.sharedInstance().setActive(true)
+                StreamProxy.shared.wake()
                 if LiveRadio.isLive(track) {
                     // Эфир за время звонка ушёл вперёд — подключаемся заново
                     self.loadAndPlay(track: track)
@@ -322,6 +325,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
             playbackState = .paused
             updateNowPlayingPlaybackState()
         } else if playbackState == .paused {
+            // После долгой паузы с выключенным экраном iOS могла закрыть сокет локального прокси —
+            // поднимаем его на том же порту (плеер пока играет из буфера)
+            StreamProxy.shared.wake()
+            try? AVAudioSession.sharedInstance().setActive(true)
             player?.playImmediately(atRate: playbackRate)
             playbackState = .playing
             updateNowPlayingPlaybackState()
@@ -644,6 +651,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
             loadPlaceholder(track)
             return
         }
+        if retryResumePosition?.trackID != track.id { retryResumePosition = nil }
         cancelCrossfade()
         startBackgroundTask()
         playbackState = .loading
@@ -951,8 +959,13 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     }
                     self?.player?.playImmediately(atRate: self?.playbackRate ?? 1.0) // Моментальный запуск с выбранной скоростью
                     
-                    // 📌 Автоматическое возобновление позиции для Аудиокниг и Подкастов
-                    if let savedPos = self?.getSavedPlayheadPosition(for: track), savedPos > 5 {
+                    // После переподключения — с того места, где оборвалось
+                    if let resume = self?.retryResumePosition, resume.trackID == track.id {
+                        self?.retryResumePosition = nil
+                        print("AudioPlayerManager: ↩️ Продолжаем «\(track.title)» с \(Int(resume.seconds)) с")
+                        self?.seek(to: resume.seconds)
+                    } else if let savedPos = self?.getSavedPlayheadPosition(for: track), savedPos > 5 {
+                        // 📌 Автоматическое возобновление позиции для Аудиокниг и Подкастов
                         print("AudioPlayerManager: 📌 Возобновление с сохраненной позиции: \(savedPos) сек")
                         self?.seek(to: savedPos)
                     }
@@ -1754,6 +1767,11 @@ class AudioPlayerManager: NSObject, ObservableObject {
         
         retryCount += 1
         print("AudioPlayerManager: 🔄 Повторная попытка \(retryCount)/\(maxRetries) для трека: \(track.title)")
+        // Обрыв посреди песни — запомним место (эфир не перематывается)
+        if !LiveRadio.isLive(track), currentTrack?.id == track.id, currentTime > 3 {
+            retryResumePosition = (track.id, currentTime)
+        }
+        StreamProxy.shared.wake()
         playbackState = .loading
         isBuffering = true
         

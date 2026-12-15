@@ -27,6 +27,9 @@ final class StreamProxy {
     // Всё ниже изменяется только на `queue`
     private var listener: NWListener?
     private var port: NWEndpoint.Port?
+    /// Порт, на котором сервер работал: после «сна» приложения поднимаемся на нём же,
+    /// чтобы ссылки уже открытых треков (127.0.0.1:порт/…) продолжали работать
+    private var lastPort: NWEndpoint.Port?
     private var isStarting = false
     private var waiters: [CheckedContinuation<NWEndpoint.Port?, Never>] = []
     private var sources: [String: Source] = [:]
@@ -111,12 +114,28 @@ final class StreamProxy {
 
     // MARK: - Запуск сервера
 
+    /// Проверить, что сервер жив, и поднять заново, если iOS закрыла сокет, пока приложение «спало»
+    /// (пауза с выключенным экраном). Вызывать при возобновлении и при возвращении в приложение
+    func wake() {
+        Task { _ = await ensureRunning() }
+    }
+
     private func ensureRunning() async -> NWEndpoint.Port? {
         await withCheckedContinuation { continuation in
             queue.async {
-                if let port = self.port, self.listener != nil {
-                    continuation.resume(returning: port)
-                    return
+                if let port = self.port, let listener = self.listener {
+                    if case .ready = listener.state {
+                        continuation.resume(returning: port)
+                        return
+                    }
+                    // Сокет умер (приложение усыпляли) — перезапускаем
+                    if !self.isStarting {
+                        print("StreamProxy: сервер не отвечает после паузы — поднимаем заново на порту \(port)")
+                        listener.stateUpdateHandler = nil
+                        listener.cancel()
+                        self.listener = nil
+                        self.port = nil
+                    }
                 }
                 self.waiters.append(continuation)
                 if !self.isStarting {
@@ -133,8 +152,11 @@ final class StreamProxy {
         // Только интерфейс loopback: сервер недоступен ни из сети, ни из других устройств
         let parameters = NWParameters.tcp
         parameters.requiredInterfaceType = .loopback
+        parameters.allowLocalEndpointReuse = true
 
-        guard let listener = try? NWListener(using: parameters) else {
+        // Сначала прежний порт (открытые треки ссылаются на него), занят — любой свободный
+        let candidate = lastPort.flatMap { try? NWListener(using: parameters, on: $0) }
+        guard let listener = candidate ?? (try? NWListener(using: parameters)) else {
             finishStart(port: nil)
             return
         }
@@ -161,6 +183,7 @@ final class StreamProxy {
     private func finishStart(port: NWEndpoint.Port?) {
         isStarting = false
         self.port = port
+        if let port = port { lastPort = port }
         if port == nil {
             listener?.cancel()
             listener = nil
