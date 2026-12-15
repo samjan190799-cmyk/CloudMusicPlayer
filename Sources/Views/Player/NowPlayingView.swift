@@ -26,6 +26,11 @@ struct NowPlayingView: View {
     @State private var showQueue = false
     @State private var showLyrics = false
     @State private var showPlayedLive = false
+    /// Страница исполнителя, открытая из плеера
+    @State private var artistDestination: ArtistDestination? = nil
+    @State private var artistChoices: [String] = []
+    @State private var showArtistChoice = false
+    @State private var openingArtist = false
 
     /// Палитра экрана — из обложки (или спокойная нейтральная, если динамический цвет выключен)
     private var palette: ArtworkPalette {
@@ -62,6 +67,14 @@ struct NowPlayingView: View {
         }
         .sheet(isPresented: $showPlayedLive) {
             LivePlayedView()
+        }
+        .sheet(item: $artistDestination) { destination in
+            ArtistSheet(destination: destination)
+        }
+        .confirmationDialog("Чья страница?", isPresented: $showArtistChoice, titleVisibility: .visible) {
+            ForEach(artistChoices, id: \.self) { name in
+                Button(name) { openArtist(name) }
+            }
         }
         .sheet(isPresented: $showQueue) {
             QueueView()
@@ -352,10 +365,7 @@ struct NowPlayingView: View {
                     .foregroundColor(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                Text(display.artist)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(Color.white.opacity(0.78))
-                    .lineLimit(1)
+                artistButton(track: track, artist: display.artist)
             }
             .frame(maxWidth: .infinity)
             .multilineTextAlignment(.center)
@@ -415,6 +425,80 @@ struct NowPlayingView: View {
             .foregroundColor(Color.white.opacity(0.75))
             .accessibilityElement(children: .combine)
         }
+    }
+
+    // MARK: Исполнитель → его страница
+
+    /// Имя исполнителя — кнопка: открывает его страницу (у нескольких — сначала выбор)
+    @ViewBuilder
+    private func artistButton(track: PlayerTrack, artist: String) -> some View {
+        let label = Text(artist)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundColor(Color.white.opacity(0.78))
+            .lineLimit(1)
+        // У эфира и аудиокниг вместо исполнителя — станция и автор книги
+        if LiveRadio.isLive(track) || track.sourceName == "Аудиокниги" || artist.isEmpty {
+            label
+        } else {
+            Button {
+                let names = ArtistResolver.names(in: artist)
+                HapticManager.shared.triggerSelection()
+                if names.count > 1 {
+                    artistChoices = names
+                    showArtistChoice = true
+                } else if let name = names.first {
+                    openArtist(name)
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    label
+                    if openingArtist {
+                        ProgressView()
+                            .scaleEffect(0.6)
+                            .tint(.white)
+                    } else {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(Color.white.opacity(0.55))
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Исполнитель \(artist). Открыть страницу")
+        }
+    }
+
+    private func openArtist(_ name: String) {
+        guard !openingArtist, let track = player.currentTrack else { return }
+        openingArtist = true
+        let songID = currentAppleSongID(for: track)
+        Task {
+            let destination = await ArtistResolver.resolve(name: name, appleSongID: songID)
+            await MainActor.run {
+                openingArtist = false
+                if let destination = destination {
+                    artistDestination = destination
+                } else {
+                    AppRouter.shared.showToast("Не нашли страницу «\(name)»", icon: "exclamationmark.triangle.fill")
+                }
+            }
+        }
+    }
+
+    /// id песни Apple Music для текущего трека — тогда исполнители берутся точно, без поиска по имени
+    private func currentAppleSongID(for track: PlayerTrack) -> String? {
+        if AppleSongPlayback.isPlaceholder(track.id) {
+            return String(track.id.dropFirst(AppleSongPlayback.placeholderPrefix.count))
+        }
+        if let song = AppleSongPlayback.shared.playingSong(forTrackID: track.id) {
+            return song.id
+        }
+        // Подписи Apple Music у трека YouTube: в ссылке на песню есть её id (…?i=123)
+        if let link = appleInfo.cached(for: track.id)?.url,
+           let id = URLComponents(string: link)?.queryItems?.first(where: { $0.name == "i" })?.value {
+            return id
+        }
+        return nil
     }
 
     private func roundButton(systemName: String, isActive: Bool, action: @escaping () -> Void) -> some View {
