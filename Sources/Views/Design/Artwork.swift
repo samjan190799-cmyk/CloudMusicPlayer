@@ -238,6 +238,11 @@ final class ThumbnailCache {
         cache.object(forKey: key as NSString)
     }
 
+    /// Освободить память (уход в фон на паузе, нехватка памяти); картинки загрузятся заново
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+
     func set(_ key: String, image: UIImage) {
         let pixels = image.size.width * image.size.height * image.scale * image.scale
         cache.setObject(image, forKey: key as NSString, cost: Int(pixels * 4))

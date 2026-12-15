@@ -7,6 +7,8 @@ struct CloudMusicPlayerApp: App {
     @Environment(\.scenePhase) private var scenePhase
     
     init() {
+        // Отчёты iOS о сбоях и выгрузках приложения — в «Журнал воспроизведения»
+        AppDiagnostics.shared.start()
         setupBackgroundAudio()
         // Подписки на исполнителей: фоновая проверка релизов и нажатия на уведомления
         ArtistFollows.registerBackgroundTask()

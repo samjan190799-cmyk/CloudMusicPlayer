@@ -336,6 +336,17 @@ final class AppleSongPlayback: ObservableObject {
     }
 
     /// Пара уже найдена — готовый трек YouTube вместо заглушки
+    /// Песня Apple Music за заглушкой (для сохранения очереди между запусками)
+    func placeholderSong(for trackID: String) -> AppleSong? {
+        placeholderLock.withLock { placeholderSongs[trackID] }
+    }
+
+    /// Вернуть заглушку после перезапуска приложения (очередь восстановлена из файла)
+    func registerPlaceholder(_ song: AppleSong) {
+        let id = Self.placeholderPrefix + song.id
+        placeholderLock.withLock { placeholderSongs[id] = song }
+    }
+
     func resolvedTrack(forPlaceholder trackID: String) -> PlayerTrack? {
         guard let song = placeholderLock.withLock({ placeholderSongs[trackID] }),
               let track = resolved[song.id] else { return nil }

@@ -127,12 +127,18 @@ class AudioPlayerManager: NSObject, ObservableObject {
     private var loadStartedAt: (trackID: String, date: Date)?
     /// Поток оборвался посреди песни — после переподключения продолжаем с того же места, а не сначала
     private var retryResumePosition: (trackID: String, seconds: Double)?
+    /// Трек, восстановленный после перезапуска приложения: в историю второй раз не пишется
+    private(set) var restoredTrackID: String?
+    private var sessionCancellables = Set<AnyCancellable>()
     
     override init() {
         super.init()
         setupAudioSession()
         setupRemoteCommandCenter()
         setupWidgetSupport()
+        // iOS могла выгрузить приложение на паузе — возвращаем очередь и место в треке
+        restoreSession()
+        observeSession()
     }
     
     deinit {
@@ -325,6 +331,12 @@ class AudioPlayerManager: NSObject, ObservableObject {
             playbackState = .paused
             updateNowPlayingPlaybackState()
         } else if playbackState == .paused {
+            // Приложение запущено заново (iOS выгрузила его на паузе): трек ещё не открыт —
+            // открываем и продолжаем с сохранённого места
+            guard player != nil else {
+                resumeRestoredSession(track)
+                return
+            }
             // После долгой паузы с выключенным экраном iOS могла закрыть сокет локального прокси —
             // поднимаем его на том же порту (плеер пока играет из буфера)
             StreamProxy.shared.wake()
@@ -332,6 +344,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
             player?.playImmediately(atRate: playbackRate)
             playbackState = .playing
             updateNowPlayingPlaybackState()
+            // Следующий трек могли выгрузить на паузе в фоне (экономия памяти) — готовим снова
+            if warmNext == nil { scheduleWarmUp(after: 2) }
         }
         updateSharedPlayerState()
     }
@@ -408,7 +422,14 @@ class AudioPlayerManager: NSObject, ObservableObject {
     /// Перемотка на указанное время (в секундах)
     func seek(to time: Double) {
         cancelCrossfade()
-        guard let player = player else { return }
+        guard let player = player else {
+            // Восстановленный трек ещё не открыт — запоминаем место, с него и начнём
+            if let track = currentTrack, playbackState == .paused, time.isFinite {
+                currentTime = max(time, 0)
+                savePosition(currentTime, for: track)
+            }
+            return
+        }
         // Перемотка 1:1: плеер ищет место в файле YouTube правильно, хоть метки в нём и удвоены
         let cmTime = CMTime(seconds: time, preferredTimescale: 1000)
         playbackState = .loading
@@ -646,6 +667,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
     
     private func loadAndPlay(track: PlayerTrack) {
+        restoredTrackID = nil
         // Песня Apple Music, для которой пара на YouTube ещё не найдена: находим и играем её
         if AppleSongPlayback.isPlaceholder(track.id) {
             loadPlaceholder(track)
@@ -2126,6 +2148,184 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
 }
 
+
+// MARK: - Сохранение сеанса: очередь, трек и место (переживают выгрузку приложения)
+
+extension AudioPlayerManager {
+    /// Вернуть то, что играло до выгрузки приложения: трек на паузе, очередь, режимы
+    fileprivate func restoreSession() {
+        guard currentTrack == nil, let session = PlaybackSessionStore.load() else { return }
+        // Заглушки Apple Music без данных песни не восстановить — пропускаем их
+        let saved = session.tracks.filter { !AppleSongPlayback.isPlaceholder($0.id) || $0.appleSong != nil }
+        let tracks = saved.map { $0.playerTrack }
+        guard let current = tracks.first(where: { $0.id == session.currentID }) else { return }
+
+        isShuffleEnabled = session.shuffle
+        repeatMode = RepeatMode(sessionValue: session.repeatMode)
+        if session.shuffle {
+            let byID = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let original = (session.originalOrder ?? []).compactMap { byID[$0] }
+            playlist = original.isEmpty ? tracks : original
+            shuffledPlaylist = tracks
+        } else {
+            playlist = tracks
+            shuffledPlaylist = []
+        }
+
+        restoredTrackID = current.id
+        currentTrack = current
+        currentTrackIndex = getPlaylist().firstIndex(of: current) ?? 0
+        let isLive = LiveRadio.isLive(current)
+        let length = session.duration > 0 ? session.duration : (current.duration ?? 0)
+        var position = PlaybackSessionStore.position(for: current.id) ?? 0
+        // Эфир — с текущего момента; дослушанный трек — с начала
+        if isLive || (length > 0 && position > length - 5) { position = 0 }
+        duration = isLive ? 0 : length
+        currentTime = position
+        playbackState = .paused
+        print("AudioPlayerManager: ↩️ Восстановлено после перезапуска: «\(current.title)» с \(Int(position)) с, в очереди \(tracks.count)")
+
+        // Песни Apple Music без найденного звука — вернуть их данные (после запуска: без обращения к другим синглтонам в init)
+        let songs = saved.compactMap { $0.appleSong }
+        DispatchQueue.main.async { [weak self] in
+            songs.forEach { AppleSongPlayback.shared.registerPlaceholder($0) }
+            self?.updateSharedPlayerState()
+        }
+    }
+
+    /// ▶︎ на восстановленном треке: открываем его и продолжаем с сохранённого места
+    fileprivate func resumeRestoredSession(_ track: PlayerTrack) {
+        let position = currentTime
+        if position > 3, !LiveRadio.isLive(track), !AppleSongPlayback.isPlaceholder(track.id) {
+            retryResumePosition = (track.id, position)
+        }
+        print("AudioPlayerManager: ▶︎ Продолжаем восстановленный трек «\(track.title)» с \(Int(position)) с")
+        loadAndPlay(track: track)
+    }
+
+    /// Следим за очередью, треком и местом — сохраняем при изменениях, на паузе и при уходе в фон
+    fileprivate func observeSession() {
+        let queue = $playlist.map { _ in Void() }.eraseToAnyPublisher()
+        let shuffledQueue = $shuffledPlaylist.map { _ in Void() }.eraseToAnyPublisher()
+        let track = $currentTrack.map { $0?.id }.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher()
+        let shuffle = $isShuffleEnabled.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher()
+        let repeating = $repeatMode.map { _ in Void() }.eraseToAnyPublisher()
+        Publishers.MergeMany([queue, shuffledQueue, track, shuffle, repeating])
+            .debounce(for: .seconds(1.5), scheduler: DispatchQueue.main)
+            .sink { [weak self] in self?.saveSession() }
+            .store(in: &sessionCancellables)
+
+        // Место в треке — раз в 5 с, пока играет
+        $currentTime
+            .throttle(for: .seconds(5), scheduler: DispatchQueue.main, latest: true)
+            .sink { [weak self] seconds in
+                guard let self = self, let track = self.currentTrack, self.playbackState == .playing else { return }
+                self.savePosition(seconds, for: track)
+            }
+            .store(in: &sessionCancellables)
+
+        // Пауза — сохраняем сразу: в фоне приложение вскоре усыпят и могут выгрузить
+        $playbackState
+            .removeDuplicates()
+            .filter { $0 == .paused }
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.saveSessionNow() }
+            }
+            .store(in: &sessionCancellables)
+
+        let center = NotificationCenter.default
+        _ = center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.didEnterBackground()
+        }
+        _ = center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.saveSessionNow()
+        }
+        _ = center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.releaseMemory(dropCovers: true)
+        }
+    }
+
+    fileprivate func savePosition(_ seconds: Double, for track: PlayerTrack) {
+        guard seconds.isFinite, !LiveRadio.isLive(track), !AppleSongPlayback.isPlaceholder(track.id) else { return }
+        PlaybackSessionStore.savePosition(trackID: track.id, seconds: seconds)
+    }
+
+    fileprivate func saveSessionNow() {
+        if let track = currentTrack { savePosition(currentTime, for: track) }
+        saveSession()
+    }
+
+    /// Очередь и текущий трек — в файл (очень длинные списки — окном вокруг текущего трека)
+    fileprivate func saveSession() {
+        guard let current = currentTrack else { return }
+        let active = getPlaylist()
+        var window = [current]
+        if let index = active.firstIndex(of: current) {
+            let lower = max(0, index - 300)
+            let upper = min(active.count, index + 1700)
+            window = Array(active[lower..<upper])
+        }
+        let apple = AppleSongPlayback.shared
+        let tracks = window.map { track in
+            PlaybackSession.Track(
+                track,
+                appleSong: AppleSongPlayback.isPlaceholder(track.id) ? apple.placeholderSong(for: track.id) : nil
+            )
+        }
+        var original: [String]? = nil
+        if isShuffleEnabled {
+            let included = Set(window.map { $0.id })
+            original = playlist.map { $0.id }.filter { included.contains($0) }
+        }
+        let session = PlaybackSession(
+            tracks: tracks,
+            originalOrder: original,
+            currentID: current.id,
+            duration: duration.isFinite ? duration : 0,
+            shuffle: isShuffleEnabled,
+            repeatMode: repeatMode.sessionValue,
+            savedAt: Date()
+        )
+        PlaybackSessionStore.save(session)
+    }
+
+    /// Ушли в фон: сохраняем всё; если ничего не играет — освобождаем память,
+    /// чтобы iOS реже выгружала приложение, пока оно стоит на паузе
+    fileprivate func didEnterBackground() {
+        saveSessionNow()
+        if playbackState != .playing {
+            releaseMemory(dropCovers: true)
+        }
+    }
+
+    fileprivate func releaseMemory(dropCovers: Bool) {
+        if playbackState != .playing, crossfade == nil {
+            // Заранее открытый следующий трек держит буфер звука — на паузе он не нужен
+            dropWarm()
+        }
+        if dropCovers {
+            ThumbnailCache.shared.removeAll()
+        }
+    }
+}
+
+extension RepeatMode {
+    var sessionValue: String {
+        switch self {
+        case .none: return "none"
+        case .all: return "all"
+        case .one: return "one"
+        }
+    }
+
+    init(sessionValue: String) {
+        switch sessionValue {
+        case "all": self = .all
+        case "one": self = .one
+        default: self = .none
+        }
+    }
+}
 
 // MARK: - Конвертация в формат трека плейлиста
 extension PlayerTrack {
