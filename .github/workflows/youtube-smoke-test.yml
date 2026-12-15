@@ -20,6 +20,7 @@ on:
       - "Sources/Services/YouTubeChannels.swift"
       - "Sources/Services/LiveRadio.swift"
       - "Sources/Services/AudioLevelMeter.swift"
+      - "Sources/Services/Equalizer.swift"
       - "Tools/YouTubeSmokeTest/**"
       - ".github/workflows/youtube-smoke-test.yml"
   schedule:

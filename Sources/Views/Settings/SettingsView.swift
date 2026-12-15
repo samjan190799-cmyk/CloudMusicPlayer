@@ -7,6 +7,7 @@ struct SettingsView: View {
     @ObservedObject private var telegram = TelegramService.shared
     @ObservedObject private var downloads = DownloadManager.shared
     @ObservedObject private var history = ListeningHistory.shared
+    @ObservedObject private var equalizer = Equalizer.shared
 
     @AppStorage(AccentTheme.storageKey) private var accentRaw = AccentTheme.coral.rawValue
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
@@ -206,6 +207,17 @@ struct SettingsView: View {
                     subtitle: "Тихие треки чуть громче, громкие тише — без скачков между песнями (со следующего трека)"
                 )
             }
+            SettingsDivider()
+            NavigationLink {
+                EqualizerView()
+            } label: {
+                SettingsNavigationRow(
+                    title: "Эквалайзер",
+                    subtitle: equalizer.summary,
+                    icon: "slider.vertical.3"
+                )
+            }
+            .buttonStyle(.plain)
             SettingsDivider()
             Toggle(isOn: $autoDownloadFavorites) {
                 SettingsLabel(

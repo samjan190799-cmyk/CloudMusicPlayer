@@ -16,6 +16,7 @@ struct NowPlayingView: View {
     @ObservedObject private var radio = RadioPlayer.shared
     @ObservedObject private var live = LiveRadio.shared
     @ObservedObject private var wave = MyWave.shared
+    @ObservedObject private var equalizer = Equalizer.shared
     @Environment(\.accent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -26,6 +27,7 @@ struct NowPlayingView: View {
     @State private var showQueue = false
     @State private var showLyrics = false
     @State private var showPlayedLive = false
+    @State private var showEqualizer = false
     /// Страница исполнителя, открытая из плеера
     @State private var artistDestination: ArtistDestination? = nil
     @State private var artistChoices: [String] = []
@@ -67,6 +69,12 @@ struct NowPlayingView: View {
         }
         .sheet(isPresented: $showPlayedLive) {
             LivePlayedView()
+        }
+        .sheet(isPresented: $showEqualizer) {
+            NavigationStack {
+                EqualizerView(showsDoneButton: true)
+            }
+            .themed()
         }
         .sheet(item: $artistDestination) { destination in
             ArtistSheet(destination: destination)
@@ -257,6 +265,12 @@ struct NowPlayingView: View {
             liveMenu
         } else {
             trackMenu(for: track)
+        }
+        Divider()
+        Button {
+            showEqualizer = true
+        } label: {
+            Label(equalizer.isEnabled ? "Эквалайзер: \(equalizer.presetTitle)" : "Эквалайзер", systemImage: "slider.vertical.3")
         }
     }
 

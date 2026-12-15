@@ -4,7 +4,8 @@ import MediaToolbox
 
 /// Обработка звука трека через MTAudioProcessingTap (после микшера):
 /// 1. громкость того, что сейчас звучит, — для «живой» полосы в плеере;
-/// 2. «Одинаковая громкость»: тихие треки чуть поднимаются, громкие приглушаются (как Sound Check).
+/// 2. «Одинаковая громкость»: тихие треки чуть поднимаются, громкие приглушаются (как Sound Check);
+/// 3. эквалайзер (`EqualizerDSP`, настройки — `Equalizer`): меняется на лету, без перезапуска трека.
 ///    Громкость трека меряется по ходу (средний уровень без тишины) и запоминается по id —
 ///    при следующем прослушивании нужное усиление стоит с первой секунды.
 /// Значения полоса читает из TimelineView — без @Published, чтобы интерфейс не перерисовывался лишний раз.
@@ -182,6 +183,8 @@ final class AudioLevelMeter {
 private final class TapContext {
     let trackID: String
     let normalize: Bool
+    /// Эквалайзер этого трека (только поток звука — без замка)
+    private let equalizer = EqualizerDSP()
 
     private let lock = NSLock()
     /// Этот трек сейчас «главный» для полосы (при плавном переходе звучат два)
@@ -283,8 +286,27 @@ private final class TapContext {
         let drives = drivesMeter
         lock.unlock()
 
-        // 4. Применяем усиление (с мягким ограничителем, если поднимаем тихий трек)
-        let needsWork = abs(startGain - 1) > 0.001 || abs(endGain - 1) > 0.001
+        // 4. Эквалайзер (у каждого канала своя память фильтров; звук бывает и чередующимся, и по каналам)
+        let equalizerGain = equalizer.beginBlock(frames: frames, sampleRate: sampleRate)
+        if equalizerGain != nil {
+            var channel = 0
+            for buffer in buffers {
+                guard let data = buffer.mData else { continue }
+                let values = data.assumingMemoryBound(to: Float.self)
+                let channels = max(Int(buffer.mNumberChannels), 1)
+                let bufferFrames = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size / channels
+                for offset in 0..<channels {
+                    equalizer.process(values + offset, frames: bufferFrames, stride: channels, channel: channel + offset)
+                }
+                channel += channels
+            }
+        }
+        // При подъёме полос эквалайзер чуть снижает общую громкость — входит в общее усиление
+        let startScale = startGain * (equalizerGain?.start ?? 1)
+        let endScale = endGain * (equalizerGain?.end ?? 1)
+
+        // 5. Применяем усиление (с мягким ограничителем, если поднимаем тихий трек или работает эквалайзер)
+        let needsWork = equalizerGain != nil || abs(startScale - 1) > 0.001 || abs(endScale - 1) > 0.001
         var outEnergy: Double = 0
         var outCount = 0
         for buffer in buffers {
@@ -293,8 +315,8 @@ private final class TapContext {
             let total = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
             guard total > 0 else { continue }
             if needsWork {
-                let delta = (endGain - startGain) / Float(total)
-                var current = startGain
+                let delta = (endScale - startScale) / Float(total)
+                var current = startScale
                 for index in 0..<total {
                     var sample = values[index] * current
                     let magnitude = abs(sample)

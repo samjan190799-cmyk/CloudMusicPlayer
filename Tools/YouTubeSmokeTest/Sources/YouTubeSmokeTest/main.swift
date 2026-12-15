@@ -1316,6 +1316,81 @@ func probeNormalization() async {
 section("Одинаковая громкость (обработка звука)")
 await probeNormalization()
 
+// MARK: - 7b. Эквалайзер: фильтры приложения (EqualizerDSP) на синусе
+
+/// Во сколько дБ эквалайзер меняет синус частоты `frequency` (вместе с общим снижением громкости).
+/// Кусками по 1024 отсчёта, как в обработке звука; меряем последние 0,5 с из 2,5 (полосы уже доехали)
+func equalizerResponse(gains: [Float], frequency: Float, enabled: Bool = true, sampleRate: Double = 44_100) -> Float {
+    let parameters = EqualizerParameters()
+    parameters.set(enabled: enabled, gains: gains)
+    let dsp = EqualizerDSP(parameters: parameters)
+    let block = 1024
+    var buffer = [Float](repeating: 0, count: block * 2)
+    var phase: Double = 0
+    let step = 2 * Double.pi * Double(frequency) / sampleRate
+    let blocks = Int(sampleRate * 2.5) / block
+    let measureFrom = blocks - Int(sampleRate * 0.5) / block
+    var inEnergy: Double = 0
+    var outEnergy: Double = 0
+    for index in 0..<blocks {
+        // Стерео, чередующиеся отсчёты (L R L R …)
+        for frame in 0..<block {
+            let value = 0.25 * Float(sin(phase))
+            buffer[frame * 2] = value
+            buffer[frame * 2 + 1] = value
+            phase += step
+        }
+        if index >= measureFrom {
+            for value in buffer { inEnergy += Double(value * value) }
+        }
+        let gain = dsp.beginBlock(frames: block, sampleRate: sampleRate)
+        buffer.withUnsafeMutableBufferPointer { pointer in
+            guard let base = pointer.baseAddress else { return }
+            dsp.process(base, frames: block, stride: 2, channel: 0)
+            dsp.process(base + 1, frames: block, stride: 2, channel: 1)
+        }
+        if index >= measureFrom {
+            let scale = gain?.end ?? 1
+            for value in buffer { outEnergy += Double(value * scale * value * scale) }
+        }
+    }
+    return Float(10 * log10(max(outEnergy, 1e-20) / max(inEnergy, 1e-20)))
+}
+
+@MainActor
+func probeEqualizer() async {
+    func text(_ value: Float) -> String { String(format: "%+.1f дБ", value) }
+    let bass = EQPreset.preset(id: "bass")?.gains ?? EQBands.flat
+    let treble = EQPreset.preset(id: "treble")?.gains ?? EQBands.flat
+    var single = EQBands.flat
+    single[5] = 6 // 1 кГц +6
+
+    let flat = equalizerResponse(gains: EQBands.flat, frequency: 1000)
+    let off = equalizerResponse(gains: bass, frequency: 64, enabled: false)
+    let singleAt1k = equalizerResponse(gains: single, frequency: 1000)
+    let singleAt125 = equalizerResponse(gains: single, frequency: 125)
+    let bassAt64 = equalizerResponse(gains: bass, frequency: 64)
+    let bassAt4k = equalizerResponse(gains: bass, frequency: 4000)
+    let trebleAt8k = equalizerResponse(gains: treble, frequency: 8000)
+    let trebleAt100 = equalizerResponse(gains: treble, frequency: 100)
+    let lowRateTop = equalizerResponse(gains: treble, frequency: 9000, sampleRate: 22_050)
+    print("   ровно: \(text(flat)), выкл: \(text(off)); 1K +6: на 1 кГц \(text(singleAt1k)), на 125 Гц \(text(singleAt125))")
+    print("   «Больше басов»: 64 Гц \(text(bassAt64)), 4 кГц \(text(bassAt4k)); «Больше высоких»: 8 кГц \(text(trebleAt8k)), 100 Гц \(text(trebleAt100)); поток 22 кГц: \(text(lowRateTop))")
+    check(abs(flat) < 0.1, "Эквалайзер «Ровно» звук не меняет", text(flat))
+    check(abs(off) < 0.1, "Выключенный эквалайзер звук не меняет", text(off))
+    // +6 на своей частоте и −3 общего снижения (половина самого сильного подъёма)
+    check(abs(singleAt1k - 3) < 0.4, "Полоса 1K +6 дБ даёт +6 на 1 кГц (с общим −3 против хрипа)", text(singleAt1k))
+    check(abs(singleAt125 + 3) < 0.5, "Полоса 1K не трогает басы (125 Гц — только общее −3)", text(singleAt125))
+    check(bassAt64 > 3, "«Больше басов» поднимает басы", text(bassAt64))
+    check(abs(bassAt4k + 3) < 0.7, "«Больше басов» не трогает верх (4 кГц — только общее −3)", text(bassAt4k))
+    check(trebleAt8k > 1.5, "«Больше высоких» поднимает верх", text(trebleAt8k))
+    check(abs(trebleAt100 + 2.75) < 0.7, "«Больше высоких» не трогает басы", text(trebleAt100))
+    check(lowRateTop.isFinite && abs(lowRateTop) < 12, "Эквалайзер устойчив на потоке 22 кГц (полоса 16K у предела частоты)", text(lowRateTop))
+}
+
+section("Эквалайзер (обработка звука)")
+await probeEqualizer()
+
 // MARK: - 8. Эфирное радио: каталог Radio Browser и живой поток (как LiveRadio в приложении)
 
 typealias RadioStream = (name: String, url: String, codec: String)
