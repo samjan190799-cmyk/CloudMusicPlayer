@@ -1887,6 +1887,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nowPlayingInfo
+        updateRemoteCommands(for: track)
         if LiveRadio.isLive(track) {
             LiveRadio.shared.updateLockScreen()
         }
@@ -2011,9 +2012,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
             return .success
         }
         
-        // Skip Forward (30 сек для аудиокниг и подкастов)
+        // Skip Forward (30 сек для аудиокниг и подкастов). Включается только у длинных записей:
+        // пока он включён, iOS показывает на экране блокировки «+30/−15» вместо «⏮ ⏭»
         commandCenter.skipForwardCommand.preferredIntervals = [30]
-        commandCenter.skipForwardCommand.isEnabled = true
+        commandCenter.skipForwardCommand.isEnabled = false
         commandCenter.skipForwardCommand.addTarget { [weak self] _ in
             self?.skipForward30()
             return .success
@@ -2021,7 +2023,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         
         // Skip Backward (15 сек для аудиокниг и подкастов)
         commandCenter.skipBackwardCommand.preferredIntervals = [15]
-        commandCenter.skipBackwardCommand.isEnabled = true
+        commandCenter.skipBackwardCommand.isEnabled = false
         commandCenter.skipBackwardCommand.addTarget { [weak self] _ in
             self?.skipBackward15()
             return .success
@@ -2036,6 +2038,20 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
     }
     
+    /// Кнопки экрана блокировки под текущий трек: песни и эфир — «⏮ ⏯ ⏭» (у песен — ползунок перемотки),
+    /// аудиокниги и записи длиннее 20 минут — «−15 ⏯ +30»
+    private func updateRemoteCommands(for track: PlayerTrack) {
+        let commandCenter = MPRemoteCommandCenter.shared()
+        let longForm = isLongForm(track, duration: duration)
+        let live = LiveRadio.isLive(track)
+        commandCenter.skipForwardCommand.isEnabled = longForm && !live
+        commandCenter.skipBackwardCommand.isEnabled = longForm && !live
+        commandCenter.nextTrackCommand.isEnabled = true
+        commandCenter.previousTrackCommand.isEnabled = true
+        // Прямой эфир перематывать некуда
+        commandCenter.changePlaybackPositionCommand.isEnabled = !live
+    }
+
     // MARK: - Widget Support
     
     /// Регистрирует Darwin-уведомление для получения команд от Widget Extension.
