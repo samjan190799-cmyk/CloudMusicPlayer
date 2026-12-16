@@ -230,7 +230,7 @@ struct LibraryView: View {
             EmptyStateView(
                 icon: "music.note.house.fill",
                 title: "Медиатека пуста",
-                message: "Импортируйте файлы, скачайте треки из облака или найдите музыку в поиске — всё появится здесь.",
+                message: "Импортируйте файлы, скачайте треки или найдите музыку в поиске — всё появится здесь.",
                 actionTitle: "Импортировать файлы"
             ) {
                 showImporter = true

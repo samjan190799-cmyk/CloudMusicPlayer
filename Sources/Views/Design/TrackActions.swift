@@ -26,8 +26,6 @@ enum TrackActions {
             return false
         }
         return youTubeTrack(for: track) != nil
-            || googleTrack(for: track) != nil
-            || yandexTrack(for: track) != nil
     }
 
     /// Скачивает всё, что ещё не сохранено. Возвращает число запущенных загрузок.
@@ -54,10 +52,6 @@ enum TrackActions {
         let downloads = DownloadManager.shared
         if let youTube = youTubeTrack(for: track) {
             downloads.downloadYouTubeTrack(youTube)
-        } else if let google = googleTrack(for: track) {
-            downloads.downloadGoogleTrack(google)
-        } else if let yandex = yandexTrack(for: track) {
-            downloads.downloadYandexTrack(yandex)
         } else {
             return false
         }
@@ -77,15 +71,5 @@ enum TrackActions {
             duration: Int(track.duration ?? 0),
             thumbnailUrl: "https://img.youtube.com/vi/\(track.id)/hqdefault.jpg"
         )
-    }
-
-    private static func googleTrack(for track: PlayerTrack) -> GoogleTrack? {
-        guard track.googleFileId != nil || track.sourceName.contains("Google") else { return nil }
-        return GoogleDriveService.shared.tracks.first(where: { $0.id == track.id })
-    }
-
-    private static func yandexTrack(for track: PlayerTrack) -> YandexTrack? {
-        guard track.sourceName.contains("Яндекс") || track.sourceName.contains("Yandex") else { return nil }
-        return YandexDiskService.shared.tracks.first(where: { $0.id == track.id })
     }
 }

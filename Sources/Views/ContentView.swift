@@ -117,7 +117,7 @@ struct ContentView: View {
             AssistantView()
         case .library:
             LibraryView()
-        case .cloud:
+        case .files:
             CloudHubView()
         }
     }

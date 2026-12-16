@@ -115,20 +115,11 @@ class CacheManager: NSObject, ObservableObject {
     }
     
     /// Запуск кэширования трека в фоновом режиме
-    func cacheTrack(trackId: String, title: String, source: TrackSource, size: Int64, googleFileId: String?, yandexPath: String?) {
+    func cacheTrack(trackId: String, title: String, source: TrackSource, size: Int64) {
         guard !isCached(trackId: trackId) else { return }
         guard downloadTasks[trackId] == nil else { return }
         
-        if source == .google {
-            guard let request = GoogleDriveService.shared.makeDownloadRequest(forFileId: trackId) else { return }
-            startDownload(trackId: trackId, title: title, source: source, size: size, request: request)
-        } else if source == .yandex, let path = yandexPath {
-            YandexDiskService.shared.getDownloadUrl(forPath: path) { [weak self] downloadUrl in
-                guard let downloadUrl = downloadUrl else { return }
-                let request = URLRequest(url: downloadUrl)
-                self?.startDownload(trackId: trackId, title: title, source: source, size: size, request: request)
-            }
-        } else if source == .youtube {
+        if source == .youtube {
             YouTubeService.shared.getAudioURL(for: trackId) { [weak self] audioUrl in
                 guard let audioUrl = audioUrl else { return }
                 // Ссылку быстрого пути (клиент IOS) googlevideo целиком не отдаёт — кэшируем кусками

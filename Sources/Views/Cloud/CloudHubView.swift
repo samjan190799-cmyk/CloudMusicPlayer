@@ -1,10 +1,7 @@
 import SwiftUI
 
-/// Вкладка «Облако»: подключённые источники, музыка на iPhone и загрузки
+/// Вкладка «Файлы»: музыка на iPhone (импорт из «Файлов», приложение «Музыка») и загрузки
 struct CloudHubView: View {
-    @ObservedObject private var google = GoogleDriveService.shared
-    @ObservedObject private var yandex = YandexDiskService.shared
-    @ObservedObject private var telegram = TelegramService.shared
     @ObservedObject private var downloads = DownloadManager.shared
     @ObservedObject private var scanner = DeviceMediaScanner.shared
 
@@ -15,49 +12,6 @@ struct CloudHubView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Metrics.sectionSpacing) {
                     header
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionHeader(title: "Облачные хранилища")
-                        VStack(spacing: 10) {
-                            NavigationLink {
-                                CloudDriveView(provider: .google)
-                            } label: {
-                                SourceCard(
-                                    title: "Google Диск",
-                                    subtitle: google.isAuthenticated ? Formatters.tracks(google.tracks.count) : "Не подключён",
-                                    icon: "externaldrive.fill",
-                                    colors: [Color(red: 0.45, green: 0.68, blue: 0.98), Color(red: 0.40, green: 0.78, blue: 0.58)],
-                                    isConnected: google.isAuthenticated
-                                )
-                            }
-                            NavigationLink {
-                                CloudDriveView(provider: .yandex)
-                            } label: {
-                                SourceCard(
-                                    title: "Яндекс Диск",
-                                    subtitle: yandex.isAuthenticated ? Formatters.tracks(yandex.tracks.count) : "Не подключён",
-                                    icon: "y.circle.fill",
-                                    colors: [Color(red: 1.0, green: 0.82, blue: 0.40), Color(red: 0.97, green: 0.50, blue: 0.44)],
-                                    isConnected: yandex.isAuthenticated
-                                )
-                            }
-                            NavigationLink {
-                                TelegramSourceView()
-                            } label: {
-                                SourceCard(
-                                    title: "Telegram",
-                                    subtitle: telegram.isAuthenticated
-                                        ? "\(telegram.botUsername) · \(Formatters.tracks(telegram.tracks.count))"
-                                        : "Не подключён",
-                                    icon: "paperplane.fill",
-                                    colors: [Color(red: 0.48, green: 0.78, blue: 0.98), Color(red: 0.36, green: 0.58, blue: 0.94)],
-                                    isConnected: telegram.isAuthenticated
-                                )
-                            }
-                        }
-                        .buttonStyle(PressableButtonStyle(scale: 0.98))
-                        .padding(.horizontal, Metrics.screenPadding)
-                    }
 
                     VStack(alignment: .leading, spacing: 12) {
                         SectionHeader(title: "На этом iPhone")
@@ -133,10 +87,10 @@ struct CloudHubView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Облако")
+                Text("Файлы")
                     .font(.appLargeTitle)
                     .foregroundColor(Palette.textPrimary)
-                Text("Вся ваша музыка в одном месте")
+                Text("Музыка с iPhone и скачанное")
                     .font(.appSubheadline)
                     .foregroundColor(Palette.textSecondary)
             }

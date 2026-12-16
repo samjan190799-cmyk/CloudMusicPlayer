@@ -2,9 +2,6 @@ import SwiftUI
 
 /// Настройки: оформление, воспроизведение, подключения, ИИ и хранилище
 struct SettingsView: View {
-    @ObservedObject private var google = GoogleDriveService.shared
-    @ObservedObject private var yandex = YandexDiskService.shared
-    @ObservedObject private var telegram = TelegramService.shared
     @ObservedObject private var downloads = DownloadManager.shared
     @ObservedObject private var history = ListeningHistory.shared
     @ObservedObject private var equalizer = Equalizer.shared
@@ -33,7 +30,6 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 26) {
                     appearanceSection
                     playbackSection
-                    connectionsSection
                     AppleMusicSettingsSection()
                     aiSection
                     storageSection
@@ -251,46 +247,6 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Подключения
-
-    private var connectionsSection: some View {
-        SettingsGroup(title: "Подключения") {
-            NavigationLink {
-                ConnectionDetailView(provider: .google)
-            } label: {
-                SettingsNavigationRow(
-                    title: "Google Диск",
-                    subtitle: google.isAuthenticated ? "Подключён" : "Не подключён",
-                    icon: "externaldrive.fill",
-                    isConnected: google.isAuthenticated
-                )
-            }
-            SettingsDivider()
-            NavigationLink {
-                ConnectionDetailView(provider: .yandex)
-            } label: {
-                SettingsNavigationRow(
-                    title: "Яндекс Диск",
-                    subtitle: yandex.isAuthenticated ? "Подключён" : "Не подключён",
-                    icon: "y.circle.fill",
-                    isConnected: yandex.isAuthenticated
-                )
-            }
-            SettingsDivider()
-            NavigationLink {
-                ConnectionDetailView(provider: .telegram)
-            } label: {
-                SettingsNavigationRow(
-                    title: "Telegram",
-                    subtitle: telegram.isAuthenticated ? telegram.botUsername : "Не подключён",
-                    icon: "paperplane.fill",
-                    isConnected: telegram.isAuthenticated
-                )
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
     // MARK: - ИИ
 
     private var aiSection: some View {
@@ -357,7 +313,7 @@ struct SettingsView: View {
             Text("CloudPlayer \(appVersion)")
                 .font(.appHeadline)
                 .foregroundColor(Palette.textPrimary)
-            Text("Ваша музыка из облака, YouTube и «Файлов» — без подписок")
+            Text("Ваша музыка из YouTube, Apple Music и «Файлов» — без подписок")
                 .font(.appCaption)
                 .foregroundColor(Palette.textTertiary)
                 .multilineTextAlignment(.center)

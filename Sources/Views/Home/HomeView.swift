@@ -275,9 +275,6 @@ struct HomeView: View {
             OnboardingRow(icon: "magnifyingglass", title: "Найдите музыку", subtitle: "Песни, альбомы, исполнители и каналы YouTube") {
                 AppRouter.shared.select(.search)
             }
-            OnboardingRow(icon: "cloud.fill", title: "Подключите облако", subtitle: "Google Диск, Яндекс Диск или Telegram") {
-                AppRouter.shared.select(.cloud)
-            }
             OnboardingRow(icon: "square.and.arrow.down.fill", title: "Импортируйте файлы", subtitle: "MP3, M4A, FLAC и другие из приложения «Файлы»") {
                 showImporter = true
             }

@@ -42,7 +42,7 @@ struct DownloadsView: View {
                     EmptyStateView(
                         icon: "arrow.down.circle",
                         title: "Нет скачанной музыки",
-                        message: "Скачивайте треки из поиска и облака — они будут играть без интернета.",
+                        message: "Скачивайте треки из поиска — они будут играть без интернета.",
                         actionTitle: "Перейти к поиску"
                     ) {
                         AppRouter.shared.select(.search)

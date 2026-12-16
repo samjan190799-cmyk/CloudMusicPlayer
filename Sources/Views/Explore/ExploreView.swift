@@ -21,14 +21,11 @@ enum BrowseCategory: String, CaseIterable, Identifiable {
     }
 }
 
-/// Поиск по всему (медиатека, плейлисты, облако, YouTube) и обзор чартов, жанров, подкастов и аудиокниг
+/// Поиск по всему (медиатека, плейлисты, YouTube) и обзор чартов, жанров, подкастов и аудиокниг
 struct ExploreView: View {
     @ObservedObject private var service = YouTubeService.shared
     @ObservedObject private var store = LibraryStore.shared
     @ObservedObject private var playlists = PlaylistManager.shared
-    @ObservedObject private var google = GoogleDriveService.shared
-    @ObservedObject private var yandex = YandexDiskService.shared
-    @ObservedObject private var telegram = TelegramService.shared
     @ObservedObject private var status = PlaybackStatus.shared
 
     @StateObject private var musicSearch = MusicSearchModel()
@@ -313,12 +310,6 @@ struct ExploreView: View {
     private var searchResults: some View {
         let localMatches = matchingLibraryTracks()
         let playlistMatches = playlists.playlists.filter { $0.name.localizedCaseInsensitiveContains(trimmedQuery) }
-        let googleMatches = google.tracks.filter { $0.name.localizedCaseInsensitiveContains(trimmedQuery) }.prefix(5)
-        let yandexMatches = yandex.tracks.filter { $0.name.localizedCaseInsensitiveContains(trimmedQuery) }.prefix(5)
-        let telegramMatches = telegram.tracks.filter {
-            $0.name.localizedCaseInsensitiveContains(trimmedQuery)
-                || ($0.performer?.localizedCaseInsensitiveContains(trimmedQuery) ?? false)
-        }.prefix(5)
 
         return VStack(alignment: .leading, spacing: 26) {
             if scope == .all && !localMatches.isEmpty {
@@ -362,38 +353,6 @@ struct ExploreView: View {
                             }
                         }
                         .padding(.horizontal, Metrics.screenPadding)
-                    }
-                }
-            }
-
-            if scope == .all && (!googleMatches.isEmpty || !yandexMatches.isEmpty || !telegramMatches.isEmpty) {
-                resultsBlock(title: "В облаке") {
-                    ForEach(Array(googleMatches), id: \.id) { track in
-                        cloudResultRow(CloudTracks.playerTrack(track), source: "Google Диск") {
-                            let queue = googleMatches.map { CloudTracks.playerTrack($0) }
-                            play(CloudTracks.playerTrack(track), in: queue)
-                        }
-                    }
-                    ForEach(Array(yandexMatches), id: \.id) { track in
-                        cloudResultRow(CloudTracks.playerTrack(track), source: "Яндекс Диск") {
-                            let queue = yandexMatches.map { CloudTracks.playerTrack($0) }
-                            play(CloudTracks.playerTrack(track), in: queue)
-                        }
-                    }
-                    ForEach(Array(telegramMatches), id: \.id) { track in
-                        let display = CloudTracks.display(track)
-                        Button {
-                            CloudTracks.playTelegram(track)
-                        } label: {
-                            TrackRow(
-                                artwork: CloudTracks.artworkKey(track),
-                                title: display.title,
-                                subtitle: "Telegram · \(display.artist)",
-                                isCurrent: status.isCurrent("tg_\(track.id)"),
-                                isPlaying: status.isPlayingTrack("tg_\(track.id)")
-                            )
-                        }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -681,28 +640,6 @@ struct ExploreView: View {
             }
             .padding(.horizontal, Metrics.screenPadding)
         }
-    }
-
-    private func cloudResultRow(_ track: PlayerTrack, source: String, onPlay: @escaping () -> Void) -> some View {
-        Button(action: onPlay) {
-            TrackRow(
-                artwork: track.artworkKey,
-                title: track.display.title,
-                subtitle: "\(source) · \(track.display.artist)",
-                isCurrent: status.isCurrent(track.id),
-                isPlaying: status.isPlayingTrack(track.id)
-            ) {
-                Menu {
-                    TrackMenuItems(
-                        track: track,
-                        onDownload: TrackActions.canDownload(track) ? { _ = TrackActions.download(track) } : nil
-                    )
-                } label: {
-                    MoreMenuLabel()
-                }
-            }
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Общие куски

@@ -25,7 +25,7 @@ struct PlayerTrack: Identifiable, Equatable {
     let id: String
     let title: String
     let artist: String
-    let sourceName: String // "Медиатека", "Google Drive", "Яндекс Диск"
+    let sourceName: String // "Медиатека", "YouTube Music", "Apple Music" (раньше ещё облака: Google Drive, Яндекс Диск — убраны)
     let localURL: URL?
     let remoteURL: URL?
     let googleFileId: String? // Для получения авторизованного запроса
@@ -707,53 +707,15 @@ class AudioPlayerManager: NSObject, ObservableObject {
         else if let cachedURL = CacheManager.shared.getCachedURL(for: track.id) {
             playerItem = AVPlayerItem(url: cachedURL)
         }
-        // 3. Google Drive онлайн стриминг (требуется заголовок OAuth)
-        else if let fileId = track.googleFileId, let token = GoogleDriveService.shared.getAccessToken() {
-            let urlString = "https://www.googleapis.com/drive/v3/files/\(fileId)?alt=media"
-            if let url = URL(string: urlString) {
-                let headers = ["Authorization": "Bearer \(token)"]
-                // AVURLAssetHTTPHeaderFieldsKey - недокументированный, но стабильный способ
-                let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-                playerItem = AVPlayerItem(asset: asset)
-                
-                // Запуск автоматического кэширования в фоне
-                triggerCaching(for: track)
-            }
-        }
         // 4а. Живое радио: бесконечный поток — без кэширования
         else if LiveRadio.isLive(track), let streamURL = track.remoteURL {
             playerItem = AVPlayerItem(url: streamURL)
         }
-        // 4. Яндекс Диск онлайн стриминг (если предоставлен прямой URL)
+        // 4. Прямая ссылка на файл (если у трека она есть)
         else if let remoteURL = track.remoteURL {
             playerItem = AVPlayerItem(url: remoteURL)
-            // Запуск автоматического кэширования в фоне
-            triggerCaching(for: track)
         }
-        // 5. Запрос ссылки на ходу для Яндекса
-        else if track.sourceName.contains("Яндекс") || track.sourceName == "Yandex" {
-            // ID трека Яндекса — это resource_id, а API скачивания ожидает путь к файлу
-            let yandexPath = YandexDiskService.shared.tracks.first(where: { $0.id == track.id })?.path ?? track.id
-            YandexDiskService.shared.getDownloadUrl(forPath: yandexPath) { [weak self] downloadUrl in
-                guard let self = self else { return }
-                guard let downloadUrl = downloadUrl else {
-                    DispatchQueue.main.async {
-                        guard self.currentTrack?.id == track.id else { return }
-                        self.playbackState = .stopped
-                        self.endBackgroundTask()
-                    }
-                    return
-                }
-                DispatchQueue.main.async {
-                    guard self.currentTrack?.id == track.id else { return }
-                    let item = AVPlayerItem(url: downloadUrl)
-                    self.setupPlayer(with: item, track: track)
-                    self.triggerCaching(for: track)
-                }
-            }
-            return
-        }
-        // 6. Стриминг с YouTube и Аудиокниг (быстрое получение ссылки через YouTubeService + кеш)
+        // 5. Стриминг с YouTube и Аудиокниг (быстрое получение ссылки через YouTubeService + кеш)
         else if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
             if let warm = takeWarm(for: track) {
                 print("AudioPlayer: ⚡ Следующий трек уже загружен заранее — включаем сразу: \(track.id)")
@@ -804,6 +766,12 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         guard let item = playerItem else {
             playbackState = .stopped
+            loadingWatchdog?.cancel()
+            isBuffering = false
+            // Песня из Google Диска, Яндекс Диска или Telegram-бота: подключения к облакам убраны
+            if Self.isRemovedCloudTrack(track) {
+                showPlaybackError("«\(track.title)» была в облаке, а облака в приложении убраны. Найдите песню в поиске и добавьте заново.")
+            }
             endBackgroundTask()
             return
         }
@@ -854,39 +822,14 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
     }
 
+    /// Песня, которую раньше брали из облака (Google Диск, Яндекс Диск, Telegram-бот)
+    static func isRemovedCloudTrack(_ track: PlayerTrack) -> Bool {
+        let name = track.sourceName
+        return track.googleFileId != nil || name.contains("Google") || name.contains("Яндекс") || name.contains("Yandex") || name.contains("Telegram")
+    }
+
     private func triggerCaching(for track: PlayerTrack) {
-        if track.googleFileId != nil {
-            if let driveTrack = GoogleDriveService.shared.tracks.first(where: { $0.id == track.id }) {
-                CacheManager.shared.cacheTrack(
-                    trackId: track.id,
-                    title: track.title,
-                    source: .google,
-                    size: driveTrack.sizeInBytes,
-                    googleFileId: track.googleFileId,
-                    yandexPath: nil
-                )
-            }
-        } else if track.sourceName.contains("Яндекс") || track.sourceName.contains("Yandex") {
-            if let yandexTrack = YandexDiskService.shared.tracks.first(where: { $0.id == track.id }) {
-                CacheManager.shared.cacheTrack(
-                    trackId: track.id,
-                    title: track.title,
-                    source: .yandex,
-                    size: yandexTrack.size ?? 0,
-                    googleFileId: nil,
-                    yandexPath: yandexTrack.path
-                )
-            } else {
-                CacheManager.shared.cacheTrack(
-                    trackId: track.id,
-                    title: track.title,
-                    source: .yandex,
-                    size: 0,
-                    googleFileId: nil,
-                    yandexPath: track.id
-                )
-            }
-        } else if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
+        if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
             // Длинные записи (миксы, аудиокниги) не кэшируем: файл огромный, кэш ограничен 100 МБ и
             // сразу вычистит его, а вторая полная загрузка того же потока мешает самому воспроизведению
             let seconds = track.duration ?? 0
@@ -895,9 +838,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 trackId: track.id,
                 title: track.title,
                 source: .youtube,
-                size: 0,
-                googleFileId: nil,
-                yandexPath: nil
+                size: 0
             )
         }
     }

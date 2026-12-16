@@ -286,36 +286,6 @@ class DownloadManager: NSObject, ObservableObject {
         return .notDownloaded
     }
     
-    /// Запуск загрузки трека с Google Диска
-    func downloadGoogleTrack(_ track: GoogleTrack) {
-        let trackId = track.id
-        guard activeDownloads[trackId] == nil else { return }
-        
-        guard let request = GoogleDriveService.shared.makeDownloadRequest(forFileId: trackId) else {
-            print("Не удалось создать запрос для Google Drive")
-            return
-        }
-        
-        startDownload(trackId: trackId, title: track.name, source: .google, request: request, size: track.sizeInBytes)
-    }
-    
-    /// Запуск загрузки трека с Яндекс Диска
-    func downloadYandexTrack(_ track: YandexTrack) {
-        let trackId = track.id
-        guard activeDownloads[trackId] == nil else { return }
-        
-        // Яндекс Диск требует сначала получить URL на скачивание, затем выполнить GET
-        YandexDiskService.shared.getDownloadUrl(forPath: track.path) { [weak self] downloadUrl in
-            guard let downloadUrl = downloadUrl else {
-                print("Не удалось получить ссылку для скачивания с Яндекса")
-                return
-            }
-            
-            let request = URLRequest(url: downloadUrl)
-            self?.startDownload(trackId: trackId, title: track.name, source: .yandex, request: request, size: track.size ?? 0)
-        }
-    }
-    
     /// Запуск загрузки трека с YouTube
     func downloadYouTubeTrack(_ track: YouTubeTrack) {
         if Thread.isMainThread {

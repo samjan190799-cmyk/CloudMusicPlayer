@@ -235,14 +235,6 @@ class PlaylistManager: ObservableObject {
                     thumbnailUrl: "https://img.youtube.com/vi/\(track.id)/hqdefault.jpg"
                 )
                 DownloadManager.shared.downloadYouTubeTrack(ytTrack)
-            } else if track.sourceName.contains("Google") {
-                if let googleTrack = GoogleDriveService.shared.tracks.first(where: { $0.id == track.id }) {
-                    DownloadManager.shared.downloadGoogleTrack(googleTrack)
-                }
-            } else if track.sourceName.contains("Яндекс") || track.sourceName.contains("Yandex") {
-                if let yandexTrack = YandexDiskService.shared.tracks.first(where: { $0.id == track.id }) {
-                    DownloadManager.shared.downloadYandexTrack(yandexTrack)
-                }
             }
         }
     }
