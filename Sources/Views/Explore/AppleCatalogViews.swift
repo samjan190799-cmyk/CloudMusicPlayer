@@ -549,6 +549,8 @@ struct AppleArtistView: View {
     @State private var showAllSongs = false
     /// Все песни исполнителя (со всех альбомов и синглов); пока грузятся — популярные
     @State private var allSongs: [AppleSong]? = nil
+    /// Похожие исполнители — в самом низу страницы
+    @State private var similar: [AppleArtistItem] = []
 
     private var pagePalette: ArtworkPalette? {
         palette ?? ArtworkColor.initialPalette(for: headerKey)
@@ -619,6 +621,13 @@ struct AppleArtistView: View {
                 } else {
                     ApplePageLoading()
                 }
+
+                // В самом низу — похожие исполнители
+                if detail != nil, !similar.isEmpty {
+                    AppleCarousel(title: "Похожие артисты", items: similar) { artist in
+                        AppleArtistCircle(artist: artist)
+                    }
+                }
             }
             .padding(.bottom, 24)
         }
@@ -628,6 +637,10 @@ struct AppleArtistView: View {
         .appNavigationBar(title: "")
         .task {
             if detail == nil { await load() }
+        }
+        .task(id: seed.id) {
+            // Параллельно со страницей: не ждёт загрузки всей дискографии
+            similar = await AppleCatalog.similarArtists(of: seed.id)
         }
     }
 

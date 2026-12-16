@@ -456,6 +456,14 @@ struct TopResultCard: View {
     }
 }
 
+extension MusicSection {
+    /// «Похожие исполнители» (YouTube Music: «Fans might also like»)
+    var isSimilarArtists: Bool {
+        let name = title.lowercased()
+        return ["похож", "similar", "fans might", "may also like", "также слуша", "может понравиться"].contains { name.contains($0) }
+    }
+}
+
 /// Карусели страницы («Альбомы», «Синглы», «Похожие исполнители»…)
 struct MusicSectionsView: View {
     let sections: [MusicSection]
@@ -1215,8 +1223,11 @@ struct MusicArtistView: View {
 
         channelLink
 
-        if !page.sections.isEmpty {
-            MusicSectionsView(sections: page.sections)
+        let similarSections = page.sections.filter { $0.isSimilarArtists }
+        let mainSections = page.sections.filter { !$0.isSimilarArtists }
+
+        if !mainSections.isEmpty {
+            MusicSectionsView(sections: mainSections)
         }
 
         if !page.description.isEmpty {
@@ -1225,6 +1236,11 @@ struct MusicArtistView: View {
                 .foregroundColor(Palette.textSecondary)
                 .lineLimit(8)
                 .padding(.horizontal, Metrics.screenPadding)
+        }
+
+        // В самом низу — похожие исполнители
+        if !similarSections.isEmpty {
+            MusicSectionsView(sections: similarSections)
         }
 
         if page.tracks.isEmpty && page.sections.isEmpty {

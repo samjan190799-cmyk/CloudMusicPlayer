@@ -213,6 +213,29 @@ enum AppleCatalog {
         )
     }
 
+    /// Похожие исполнители (блок «Похожие артисты» на странице исполнителя в Apple Music)
+    static func similarArtists(of artistID: String) async -> [AppleArtistItem] {
+        let front = (try? await MusicDataRequest.currentCountryCode)
+            ?? UserDefaults.standard.string(forKey: "appleStorefrontCode") ?? "us"
+        guard let url = URL(string: "https://api.music.apple.com/v1/catalog/\(front)/artists/\(artistID)?views=similar-artists"),
+              let response = try? await MusicDataRequest(urlRequest: URLRequest(url: url)).response(),
+              let json = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any] else { return [] }
+        let views = ((json["data"] as? [[String: Any]])?.first?["views"] as? [String: Any]) ?? [:]
+        let items = (views["similar-artists"] as? [String: Any])?["data"] as? [[String: Any]] ?? []
+        var seen = Set<String>([artistID])
+        var result: [AppleArtistItem] = []
+        for item in items {
+            guard let id = item["id"] as? String,
+                  let attributes = item["attributes"] as? [String: Any],
+                  let name = attributes["name"] as? String,
+                  seen.insert(id).inserted else { continue }
+            // Ссылка на обложку уже с «{w}x{h}» вместо размеров
+            let template = (attributes["artwork"] as? [String: Any])?["url"] as? String
+            result.append(AppleArtistItem(id: id, name: name, artworkTemplate: template))
+        }
+        return Array(result.prefix(15))
+    }
+
     /// Все песни исполнителя: треки всех его альбомов и синглов (Apple Music API не отдаёт «все песни» одним списком).
     /// Сначала популярные (в порядке Apple), дальше — альбомы от новых к старым; одна и та же песня
     /// с сингла и с альбома — один раз
