@@ -1535,6 +1535,74 @@ do {
     if let hit = hit {
         print("   «Кавказ Хит» есть и в каталоге: \(hit.name) — \(hit.url)")
     }
+    // Кавказский шансон: такие станции жанр «Кавказ» ставит сразу после «Кавказ Хит»
+    let chansonWords = ["шансон", "chanson", "shanson", "душа кавказа"]
+    let chanson = caucasus.filter { stream in chansonWords.contains { stream.name.lowercased().contains($0) } }
+    print("   кавказский шансон в «Кавказ»: " + (chanson.isEmpty ? "нет" : chanson.map { "\($0.name) — \($0.url)" }.joined(separator: " | ")))
+    var chansonPlays = 0
+    for stream in chanson.prefix(3) {
+        if await probeLiveStream(stream) { chansonPlays += 1 }
+    }
+    if chanson.isEmpty {
+        warn("Эфир «Кавказ»: станций кавказского шансона в каталоге не нашлось")
+    } else {
+        check(chansonPlays >= 1, "Эфир «Кавказ»: кавказский шансон играет", "играет \(chansonPlays) из \(min(chanson.count, 3))")
+    }
+}
+
+// Разведка: кавказский шансон под другими названиями (Дагестан, Чечня, Осетия…) — по названию и тегам
+func radioBrowserSearch(_ items: [URLQueryItem]) async -> [[String: Any]] {
+    guard var components = URLComponents(string: "https://de1.api.radio-browser.info/json/stations/search") else { return [] }
+    components.queryItems = items + [
+        URLQueryItem(name: "order", value: "clickcount"),
+        URLQueryItem(name: "reverse", value: "true"),
+        URLQueryItem(name: "hidebroken", value: "true"),
+        URLQueryItem(name: "limit", value: "150")
+    ]
+    guard let url = components.url else { return [] }
+    var request = URLRequest(url: url)
+    request.timeoutInterval = 10
+    request.setValue("CloudPlayer-iOS/1.0", forHTTPHeaderField: "User-Agent")
+    guard let result = try? await URLSession.shared.data(for: request),
+          let records = try? JSONSerialization.jsonObject(with: result.0) as? [[String: Any]] else { return [] }
+    return records
+}
+
+do {
+    let regions = ["кавказ", "kavkaz", "caucas", "дагест", "dagest", "чечен", "chechen", "грозн", "groz", "ингуш", "ingush",
+                   "осет", "osset", "alania", "алания", "абхаз", "abkhaz", "кабард", "kabard", "адыг", "adyg", "карача",
+                   "karach", "балкар", "balkar", "черкес", "cherkes", "circass", "махачкал", "makhach", "нальчик", "nalchik",
+                   "владикав", "vladikav", "армян", "armen", "ереван", "yerevan", "грузин", "georgian", "тбилис", "tbilis",
+                   "азер", "azer", "баку", "baku"]
+    var found: [String: (url: String, codec: String, tags: String)] = [:]
+    let queries: [(String, String)] = [("name", "шансон"), ("name", "chanson"), ("name", "shanson"),
+                                       ("tag", "кавказ"), ("tag", "kavkaz"), ("tag", "caucas"), ("tag", "шансон"), ("tag", "chanson")]
+    for (field, value) in queries {
+        let records = await radioBrowserSearch([URLQueryItem(name: field, value: value)])
+        for record in records {
+            let name = (record["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let tags = record["tags"] as? String ?? ""
+            let text = (name + " " + tags).lowercased()
+            guard !name.isEmpty, regions.contains(where: { text.contains($0) }) else { continue }
+            let resolved = (record["url_resolved"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (record["url"] as? String ?? "")
+            found[name] = (resolved, (record["codec"] as? String ?? "?").uppercased(), tags)
+        }
+        print("   поиск \(field)=«\(value)»: \(records.count) станций")
+    }
+    let listed = found.sorted { $0.key < $1.key }
+    print("   кандидаты кавказского шансона: \(listed.count)")
+    for entry in listed.prefix(40) {
+        print("     • \(entry.key) [\(entry.value.codec)] {\(entry.value.tags.prefix(80))} \(entry.value.url)")
+    }
+    let chansonLike = listed.filter { entry in
+        let text = (entry.key + " " + entry.value.tags).lowercased()
+        let codec = entry.value.codec
+        return ["шансон", "chanson", "shanson"].contains(where: { text.contains($0) })
+            && (codec.contains("MP3") || codec.contains("AAC") || entry.value.url.contains(".m3u8"))
+    }
+    for entry in chansonLike.prefix(5) {
+        _ = await probeLiveStream((entry.key, entry.value.url, entry.value.codec))
+    }
 }
 
 // «Радио Кавказ Хит» встроена в приложение (LiveStation.kavkazHit, поток с kavkazhit.com) — поток должен играть

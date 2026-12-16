@@ -108,9 +108,11 @@ struct LiveGenre: Identifiable, Hashable {
 
     static let fixed: [LiveGenre] = [
         LiveGenre(id: "ru", title: "Русское", tag: nil, countryCode: "RU"),
-        // Кавказская музыка: по названию станции — тега «кавказ» в каталоге нет
+        // Кавказская музыка: по названию станции — тега «кавказ» в каталоге нет.
+        // Первыми — «Кавказ Хит», за ней кавказский шансон («Душа Кавказа»: кавказская эстрада и шансон)
         LiveGenre(id: "caucasus", title: "Кавказ", tag: nil, countryCode: nil,
-                  names: ["Кавказ", "Kavkaz", "Caucasus"], featured: ["кавказ хит", "kavkaz hit"],
+                  names: ["Кавказ", "Kavkaz", "Caucasus"],
+                  featured: ["кавказ хит", "kavkaz hit", "шансон", "chanson", "shanson", "душа кавказа"],
                   builtIn: [LiveStation.kavkazHit]),
         LiveGenre(id: "pop", title: "Поп", tag: "pop", countryCode: nil),
         LiveGenre(id: "rock", title: "Рок", tag: "rock", countryCode: nil),
