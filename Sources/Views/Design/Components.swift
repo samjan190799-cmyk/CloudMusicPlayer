@@ -228,6 +228,12 @@ struct TrackMenuItems: View {
             Label("История трека", systemImage: "text.book.closed")
         }
 
+        Button {
+            SongSharing.share(track)
+        } label: {
+            Label("Поделиться", systemImage: "square.and.arrow.up")
+        }
+
         if let onDownload = onDownload {
             Button(action: onDownload) {
                 Label("Скачать", systemImage: "arrow.down.circle")

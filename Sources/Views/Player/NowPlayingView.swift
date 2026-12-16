@@ -288,6 +288,13 @@ struct NowPlayingView: View {
         } label: {
             Label("Что играло", systemImage: "clock.arrow.circlepath")
         }
+        if let track = player.currentTrack {
+            Button {
+                SongSharing.share(track)
+            } label: {
+                Label(live.nowPlaying == nil ? "Поделиться станцией" : "Поделиться эфиром", systemImage: "square.and.arrow.up")
+            }
+        }
         Button {
             showQueue = true
         } label: {
@@ -323,6 +330,12 @@ struct NowPlayingView: View {
             AppRouter.shared.showStory(track)
         } label: {
             Label("История трека", systemImage: "text.book.closed")
+        }
+
+        Button {
+            SongSharing.share(track)
+        } label: {
+            Label("Поделиться песней", systemImage: "square.and.arrow.up")
         }
 
         Button {

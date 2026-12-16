@@ -107,6 +107,11 @@ struct AppleSongMenu: View {
                 Label("Добавить в плейлист", systemImage: "text.badge.plus")
             }
             Button {
+                SongSharing.share(song)
+            } label: {
+                Label("Поделиться", systemImage: "square.and.arrow.up")
+            }
+            Button {
                 playback.download(song)
             } label: {
                 Label("Скачать", systemImage: "arrow.down.circle")
