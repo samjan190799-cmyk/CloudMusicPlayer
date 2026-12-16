@@ -84,6 +84,8 @@ struct RadioStation: Identifiable, Hashable {
     static let moods: [RadioStation] = [
         mood("chill", "Спокойное", "Chill", 0x8FC1D4, 0x6A9AC4),
         mood("workout", "Бодрое", "Workout", 0xF0845C, 0xE2525C),
+        // «Бодрое» ищет плейлисты «Workout», «Тренировка» — «Gym» (залы, кардио): песни не повторяются
+        mood("gym", "Тренировка", "Gym", 0x8CD94F, 0x2FA85C),
         mood("party", "Вечеринка", "Party", 0xC77DF0, 0xF07DB0),
         mood("focus", "Для работы", "Focus", 0x9DB4A0, 0x6C8E7B),
         mood("drive", "В дорогу", "Road Trip", 0xF2C14E, 0xE88B4D),
