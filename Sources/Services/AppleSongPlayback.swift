@@ -552,8 +552,13 @@ final class AppleSongPlayback: ObservableObject {
         let primaryArtist = Self.primaryArtist(song.artist)
         let clean = Self.cleanTitle(song.title)
         var queries: [String] = []
-        for query in ["\(primaryArtist) \(clean)", "\(song.artist) \(song.title)", "\(clean) \(song.artist)"]
-        where !queries.contains(query) {
+        var variants = ["\(primaryArtist) \(clean)"]
+        // Apple Music пишет исполнителя кириллицей или армянскими буквами, а на YouTube он числится латиницей
+        if let latin = NameMatching.latinName(primaryArtist) {
+            variants.append("\(latin) \(clean)")
+        }
+        variants += ["\(song.artist) \(song.title)", "\(clean) \(song.artist)"]
+        for query in variants where !queries.contains(query) {
             queries.append(query)
         }
         if !thorough {
@@ -589,7 +594,8 @@ final class AppleSongPlayback: ObservableObject {
         }
 
         // 2. Видео YouTube Music (клипы, если песни в каталоге нет)
-        if best == nil, let videos = await YouTubeMusicAPI.search(query: queries[0], scope: .videos) {
+        for query in queries.prefix(2) where best == nil {
+            guard let videos = await YouTubeMusicAPI.search(query: query, scope: .videos) else { continue }
             reachable = true
             let top = videos.items.prefix(6).map { $0.youTubeTrack }
             if let strict = Self.strictMatch(top, for: song) {
@@ -601,7 +607,8 @@ final class AppleSongPlayback: ObservableObject {
 
         // 3. Обычный YouTube: у малоизвестных исполнителей песня бывает только там.
         //    Отсюда берём только с совпадающим названием — первый попавшийся ролик может оказаться чужим
-        if best == nil, let videos = await YouTubeChannelAPI.searchVideos(query: queries[0]) {
+        for query in queries.prefix(2) where best == nil {
+            guard let videos = await YouTubeChannelAPI.searchVideos(query: query) else { continue }
             reachable = true
             let top = Array(videos.prefix(8))
             best = Self.strictMatch(top, for: song) ?? Self.bestMatch(top, for: song, requireTitle: true)
@@ -644,10 +651,18 @@ final class AppleSongPlayback: ObservableObject {
         guard !wantedTitle.isEmpty else { return nil }
         let matches = candidates.filter { track in
             let title = AppleMusicCatalog.normalized(cleanTitle(track.display.title))
-            let artist = AppleMusicCatalog.normalized(track.display.artist + " " + track.uploader + " " + track.title)
-            let titleOK = !title.isEmpty && (title == wantedTitle || title.hasPrefix(wantedTitle) || wantedTitle.hasPrefix(title)
+            let artistText = track.display.artist + " " + track.uploader + " " + track.title
+            let artist = AppleMusicCatalog.normalized(artistText)
+            var titleOK = !title.isEmpty && (title == wantedTitle || title.hasPrefix(wantedTitle) || wantedTitle.hasPrefix(title)
                 || AppleMusicCatalog.normalized(track.title).contains(wantedTitle))
-            return titleOK && (wantedArtist.isEmpty || artist.contains(wantedArtist))
+            // Название латиницей на одной стороне и кириллицей/армянским на другой
+            if !titleOK {
+                titleOK = NameMatching.alike(cleanTitle(track.display.title), cleanTitle(song.title))
+            }
+            guard titleOK else { return false }
+            // «Арам Асатрян» (Apple Music) и «Aram Asatryan» (YouTube) — один исполнитель
+            return wantedArtist.isEmpty || artist.contains(wantedArtist)
+                || NameMatching.contains(artistText, primaryArtist(song.artist))
         }
         guard song.durationSeconds > 0 else { return matches.first }
         func gap(_ track: YouTubeTrack) -> Int {
@@ -669,10 +684,13 @@ final class AppleSongPlayback: ObservableObject {
             let title = AppleMusicCatalog.normalized(cleanTitle(track.display.title))
             guard !title.isEmpty, !wantedTitle.isEmpty else { return false }
             return title == wantedTitle || title.hasPrefix(wantedTitle) || wantedTitle.hasPrefix(title)
+                || NameMatching.alike(cleanTitle(track.display.title), cleanTitle(song.title))
         }
         func artistMatches(_ track: YouTubeTrack) -> Bool {
-            let artist = AppleMusicCatalog.normalized(track.display.artist + " " + track.uploader)
+            let artistText = track.display.artist + " " + track.uploader
+            let artist = AppleMusicCatalog.normalized(artistText)
             return wantedArtist.isEmpty || artist.contains(wantedArtist)
+                || NameMatching.contains(artistText, primaryArtist(song.artist))
         }
         func durationClose(_ track: YouTubeTrack) -> Bool {
             song.durationSeconds == 0 || track.duration == 0 || abs(track.duration - song.durationSeconds) <= 20

@@ -650,6 +650,47 @@ do {
     check(!(web?.isEmpty ?? true), "Обычный поиск YouTube находит видео", "пусто — возможно, изменилась разметка")
 }
 
+section("Подбор пары: исполнитель кириллицей / армянскими буквами (транслит)")
+// Apple Music пишет «Арам Асатрян», на YouTube — «Aram Asatryan»: раньше такая песня давала «нет на YouTube»
+do {
+    check(NameMatching.alike("Арам Асатрян", "Aram Asatryan"), "Имя кириллицей = имя латиницей (Арам Асатрян / Aram Asatryan)")
+    check(NameMatching.alike("Արամ Ասատրյան", "Aram Asatryan"), "Имя армянскими буквами = имя латиницей")
+    check(NameMatching.alike("Вардери Партез", "Varderi Partez"), "Название кириллицей = название латиницей")
+    check(NameMatching.alike("Хачатрян", "Khachatryan") && NameMatching.alike("Александр", "Aleksandr"), "Разные написания «х», «ц», «кс» сводятся к одному")
+    check(!NameMatching.alike("Арам Асатрян", "Karen Asatryan"), "Другой исполнитель с той же фамилией не совпадает")
+    check(NameMatching.contains("Aram Asatryan - Topic Varderi Partez", "Арам Асатрян"), "Исполнитель находится в подписи ролика")
+    check(!NameMatching.contains("Karen Asatryan Varderi Partez", "Арам Асатрян"), "Чужой исполнитель в подписи ролика не подходит")
+    check(NameMatching.latinName("Арам Асатрян") == "Aram Asatryan" && NameMatching.latinName("Aram Asatryan") == nil,
+          "Запрос латиницей строится только для не-латинских имён", NameMatching.latinName("Арам Асатрян") ?? "nil")
+
+    // Живой поиск, как в приложении: песня (песни YouTube Music), клип (видео YouTube Music), обычный YouTube
+    let wantedArtist = "Арам Асатрян"
+    let wantedTitle = "Varderi Partez"
+    var candidates: [YouTubeTrack] = []
+    for query in ["\(wantedArtist) \(wantedTitle)", "\(NameMatching.latinName(wantedArtist) ?? wantedArtist) \(wantedTitle)"] {
+        let songs = await service.searchMusicSongs(query: query)?.tracks.prefix(6) ?? []
+        let videos = await YouTubeMusicAPI.search(query: query, scope: .videos)?.items.prefix(6).map { $0.youTubeTrack } ?? []
+        let web = await YouTubeChannelAPI.searchVideos(query: query)?.prefix(8) ?? []
+        print("   «\(query)»: песни \(songs.count), клипы \(videos.count), обычный YouTube \(web.count)")
+        for track in (Array(songs) + videos + Array(web)).prefix(10) {
+            print("     • \(track.title) — \(track.uploader) (\(track.duration) с)")
+        }
+        candidates += Array(songs) + videos + Array(web)
+    }
+    // Как strictMatch в приложении: название и исполнитель совпадают с точностью до транслита
+    let hit = candidates.first { track in
+        let title = track.title.components(separatedBy: " (").first ?? track.title
+        return NameMatching.alike(title, wantedTitle) && NameMatching.contains(track.uploader + " " + track.title, wantedArtist)
+    }
+    if let hit = hit {
+        check(true, "Пара для «\(wantedArtist) — \(wantedTitle)» находится", "\(hit.title) — \(hit.uploader), \(hit.duration) с")
+    } else if candidates.isEmpty {
+        warn("Поиск пары для «\(wantedArtist) — \(wantedTitle)»: YouTube ничего не вернул (сеть или лимит раннера)")
+    } else {
+        check(false, "Пара для «\(wantedArtist) — \(wantedTitle)» находится", "в выдаче есть \(candidates.count) роликов, но ни один не подошёл по названию и исполнителю")
+    }
+}
+
 section("Тексты песен: LRCLIB")
 // Тот же запрос, что делает LyricsService в приложении
 for (artist, title) in [("Eminem", "Lose Yourself"), ("Imagine Dragons", "Believer")] {
