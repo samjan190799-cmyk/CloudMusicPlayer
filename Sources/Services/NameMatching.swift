@@ -82,10 +82,56 @@ enum NameMatching {
         var result = ""
         var last: Character? = nil
         for character in text where !"aeiouy".contains(character) {
-            if character != last { result.append(character) }
-            last = character
+            // Звонкие и глухие парные согласные пишут по-разному (восточный и западный армянский: Vardi / Varti,
+            // Partez / Bardez), для сравнения это один звук
+            let sound: Character
+            switch character {
+            case "b": sound = "p"
+            case "d": sound = "t"
+            case "g": sound = "k"
+            default: sound = character
+            }
+            if sound != last { result.append(sound) }
+            last = sound
         }
         return result
+    }
+
+    /// Слова, по которым часть названия — пометка о версии, а не название («Remix», «feat.», «Live»…)
+    private static let versionWords: Set<String> = [
+        "feat", "ft", "featuring", "remix", "live", "version", "mix", "edit", "acoustic", "instrumental", "radio",
+        "extended", "original", "cover", "demo", "deluxe", "bonus", "official", "video", "audio", "lyrics", "lyric",
+        "karaoke", "slowed", "reverb", "sped", "boosted", "remake", "reprise", "ремикс", "версия", "клип", "караоке", "минус"
+    ]
+
+    private static func isVersionNote(_ part: String) -> Bool {
+        let words = part.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        return words.contains { versionWords.contains($0) || $0.hasPrefix("remaster") }
+    }
+
+    /// Названия песни в подписи: основное и то, что в скобках или после «/», «|», « - »
+    /// («Varteri Bardez / Yes Tsarav Em» — два названия одной песни). Пометки о версии отбрасываются
+    static func titleParts(_ title: String) -> [String] {
+        var text = title
+        for separator in ["(", ")", "[", "]", "{", "}", "/", "|", " - ", " – ", " — "] {
+            text = text.replacingOccurrences(of: separator, with: "\u{1F}")
+        }
+        let parts = text.components(separatedBy: "\u{1F}")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard let main = parts.first else { return [] }
+        return [main] + parts.dropFirst().filter { !isVersionNote($0) }
+    }
+
+    /// Название то же: совпадает любая пара частей (основная или в скобках) с точностью до транслита и написания
+    static func titlesAlike(_ candidate: String, _ wanted: String) -> Bool {
+        let wantedParts = titleParts(wanted)
+        for part in titleParts(candidate) {
+            for other in wantedParts where alike(part, other) {
+                return true
+            }
+        }
+        return false
     }
 
     /// Одно и то же имя/название с точностью до транслита (равны или одно начинается с другого).

@@ -580,12 +580,14 @@ final class AppleSongPlayback: ObservableObject {
             }
             guard let tracks = result?.tracks else { continue }
             reachable = true
-            let top = Array(tracks.prefix(6))
+            // У исполнителя с десятками песен нужная бывает ниже шестой строки выдачи
+            let top = Array(tracks.prefix(10))
             if let strict = Self.strictMatch(top, for: song) {
                 best = strict
                 break
             }
-            if loose.isEmpty { loose = top }
+            // «Примерный» запасной вариант (только по длине) — по-прежнему из первых шести
+            if loose.isEmpty { loose = Array(top.prefix(6)) }
         }
 
         // В фоне на этом останавливаемся: точной пары нет — найдём по нажатию
@@ -655,9 +657,10 @@ final class AppleSongPlayback: ObservableObject {
             let artist = AppleMusicCatalog.normalized(artistText)
             var titleOK = !title.isEmpty && (title == wantedTitle || title.hasPrefix(wantedTitle) || wantedTitle.hasPrefix(title)
                 || AppleMusicCatalog.normalized(track.title).contains(wantedTitle))
-            // Название латиницей на одной стороне и кириллицей/армянским на другой
+            // Название иначе написано (кириллица/латиница, «Varderi Partez» и «Varteri Bardez / Yes Tsarav Em»)
             if !titleOK {
-                titleOK = NameMatching.alike(cleanTitle(track.display.title), cleanTitle(song.title))
+                titleOK = NameMatching.titlesAlike(track.display.title, song.title)
+                    || NameMatching.titlesAlike(track.title, song.title)
             }
             guard titleOK else { return false }
             // «Арам Асатрян» (Apple Music) и «Aram Asatryan» (YouTube) — один исполнитель
@@ -684,7 +687,7 @@ final class AppleSongPlayback: ObservableObject {
             let title = AppleMusicCatalog.normalized(cleanTitle(track.display.title))
             guard !title.isEmpty, !wantedTitle.isEmpty else { return false }
             return title == wantedTitle || title.hasPrefix(wantedTitle) || wantedTitle.hasPrefix(title)
-                || NameMatching.alike(cleanTitle(track.display.title), cleanTitle(song.title))
+                || NameMatching.titlesAlike(track.display.title, song.title)
         }
         func artistMatches(_ track: YouTubeTrack) -> Bool {
             let artistText = track.display.artist + " " + track.uploader

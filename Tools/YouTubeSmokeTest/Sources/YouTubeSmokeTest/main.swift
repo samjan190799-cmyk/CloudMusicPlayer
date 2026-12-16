@@ -657,6 +657,10 @@ do {
     check(NameMatching.alike("Արամ Ասատրյան", "Aram Asatryan"), "Имя армянскими буквами = имя латиницей")
     check(NameMatching.alike("Вардери Партез", "Varderi Partez"), "Название кириллицей = название латиницей")
     check(NameMatching.alike("Хачатрян", "Khachatryan") && NameMatching.alike("Александр", "Aleksandr"), "Разные написания «х», «ц», «кс» сводятся к одному")
+    check(NameMatching.titlesAlike("Varteri Bardez / Yes Tsarav Em", "Varderi Partez (Yes Tsarav Em)"), "Название иначе написано (Varteri Bardez / Varderi Partez, «д/т», «п/б»)")
+    check(NameMatching.titlesAlike("Yes Tsarav Em", "Varderi Partez (Yes Tsarav Em)"), "Совпадает второе название в скобках")
+    check(!NameMatching.titlesAlike("Song Alpha (Remastered 2011)", "Another Beta (Remastered 2011)"), "Одинаковая пометка версии («Remastered») песню не подтверждает")
+    check(!NameMatching.titlesAlike("Havata", "Varderi Partez (Yes Tsarav Em)"), "Другая песня того же исполнителя не совпадает")
     check(!NameMatching.alike("Арам Асатрян", "Karen Asatryan"), "Другой исполнитель с той же фамилией не совпадает")
     check(NameMatching.contains("Aram Asatryan - Topic Varderi Partez", "Арам Асатрян"), "Исполнитель находится в подписи ролика")
     check(!NameMatching.contains("Karen Asatryan Varderi Partez", "Арам Асатрян"), "Чужой исполнитель в подписи ролика не подходит")
@@ -666,6 +670,7 @@ do {
     // Живой поиск, как в приложении: песня (песни YouTube Music), клип (видео YouTube Music), обычный YouTube
     let wantedArtist = "Арам Асатрян"
     let wantedTitle = "Varderi Partez"
+    let wantedFullTitle = "Varderi Partez (Yes Tsarav Em)"
     var candidates: [YouTubeTrack] = []
     for query in ["\(wantedArtist) \(wantedTitle)", "\(NameMatching.latinName(wantedArtist) ?? wantedArtist) \(wantedTitle)"] {
         let songs = await service.searchMusicSongs(query: query)?.tracks.prefix(6) ?? []
@@ -677,10 +682,9 @@ do {
         }
         candidates += Array(songs) + videos + Array(web)
     }
-    // Как strictMatch в приложении: название и исполнитель совпадают с точностью до транслита
+    // Как strictMatch в приложении: название (полное, как у Apple Music) и исполнитель совпадают с точностью до транслита
     let hit = candidates.first { track in
-        let title = track.title.components(separatedBy: " (").first ?? track.title
-        return NameMatching.alike(title, wantedTitle) && NameMatching.contains(track.uploader + " " + track.title, wantedArtist)
+        NameMatching.titlesAlike(track.title, wantedFullTitle) && NameMatching.contains(track.uploader + " " + track.title, wantedArtist)
     }
     if let hit = hit {
         check(true, "Пара для «\(wantedArtist) — \(wantedTitle)» находится", "\(hit.title) — \(hit.uploader), \(hit.duration) с")
