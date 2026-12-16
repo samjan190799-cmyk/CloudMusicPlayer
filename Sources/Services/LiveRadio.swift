@@ -212,6 +212,17 @@ final class LiveRadio: NSObject, ObservableObject {
         saveFavorites()
     }
 
+    /// Свой порядок «Моих станций» (перетаскивание)
+    func setFavoriteOrder(_ ids: [String]) {
+        let byID = Dictionary(favoriteStations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var ordered = ids.compactMap { byID[$0] }
+        // Станции, которых нет в списке (добавили, пока перетаскивали) — в конец
+        ordered += favoriteStations.filter { !ids.contains($0.id) }
+        guard ordered.map({ $0.id }) != favoriteStations.map({ $0.id }) else { return }
+        favoriteStations = ordered
+        saveFavorites()
+    }
+
     /// ★ из плеера: станция по треку (из каталога или собранная из самого трека)
     func toggleFavorite(track: PlayerTrack) {
         guard Self.isLive(track) else { return }

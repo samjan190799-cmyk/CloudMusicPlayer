@@ -11,8 +11,16 @@ struct HomeView: View {
     @AppStorage("dynamicPlayerColor") private var dynamicColor = true
     @Environment(\.accent) private var accent
 
+    @ObservedObject private var order = CustomOrder.shared
+
     @State private var showCreatePlaylist = false
     @State private var showImporter = false
+    @State private var showSectionOrder = false
+
+    /// Разделы в своём порядке (лист «Настроить главную»)
+    private var sections: [HomeSection] {
+        order.apply(HomeSection.allCases, key: CustomOrder.homeSections) { $0.rawValue }
+    }
 
     private var library: [LocalTrack] {
         store.tracks
@@ -33,31 +41,17 @@ struct HomeView: View {
                         searchPill
                     }
 
-                    MyWaveHero {
-                        playDailyMix(library: allTracks)
-                    }
-
-                    RadioSection()
-
-                    FollowedReleasesSection()
-
-                    quickTiles(library: allTracks)
-
                     if allTracks.isEmpty && history.entries.isEmpty {
                         onboarding
                     }
 
                     AppleMusicPromptCard()
 
-                    recentSection
+                    ForEach(sections) { section in
+                        sectionView(section, library: allTracks)
+                    }
 
-                    albumsSection
-
-                    playlistsSection
-
-                    topSection
-
-                    newInLibrarySection(allTracks)
+                    sectionOrderButton
                 }
                 .padding(.top, 8)
                 .padding(.bottom, 24)
@@ -66,6 +60,15 @@ struct HomeView: View {
             .background(AppBackground(glow: status.hasTrack && dynamicColor ? artwork.palette.soft : nil))
             .hiddenNavigationBar()
             .createPlaylistAlert(isPresented: $showCreatePlaylist)
+            .sheet(isPresented: $showSectionOrder) {
+                ReorderSheet(
+                    title: "Разделы главной",
+                    items: sections.map { ReorderItem(id: $0.rawValue, title: $0.title, icon: $0.icon) },
+                    footer: "Тяните за «≡» справа: разделы встанут на главной в этом порядке.",
+                    onMove: { order.set($0, for: CustomOrder.homeSections) },
+                    onReset: { order.reset(CustomOrder.homeSections) }
+                )
+            }
             .sheet(isPresented: $showImporter) {
                 AudioDocumentPicker { urls in
                     DeviceMediaScanner.shared.importFiles(from: urls)
@@ -74,6 +77,53 @@ struct HomeView: View {
                 .ignoresSafeArea()
             }
         }
+    }
+
+    // MARK: - Разделы
+
+    @ViewBuilder
+    private func sectionView(_ section: HomeSection, library: [LocalTrack]) -> some View {
+        switch section {
+        case .wave:
+            MyWaveHero {
+                playDailyMix(library: library)
+            }
+        case .radio:
+            RadioSection()
+        case .releases:
+            FollowedReleasesSection()
+        case .quickTiles:
+            quickTiles(library: library)
+        case .recent:
+            recentSection
+        case .albums:
+            albumsSection
+        case .playlists:
+            playlistsSection
+        case .top:
+            topSection
+        case .newInLibrary:
+            newInLibrarySection(library)
+        }
+    }
+
+    /// Внизу главной: поменять порядок разделов
+    private var sectionOrderButton: some View {
+        Button {
+            HapticManager.shared.triggerSelection()
+            showSectionOrder = true
+        } label: {
+            Label("Настроить главную", systemImage: "arrow.up.arrow.down")
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundColor(Palette.textSecondary)
+                .padding(.horizontal, 16)
+                .frame(height: 38)
+                .background(Capsule().fill(Palette.highlight))
+                .overlay(Capsule().strokeBorder(Palette.glassEdge, lineWidth: 0.8))
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.96))
+        .frame(maxWidth: .infinity)
+        .accessibilityHint("Поменять порядок разделов главной")
     }
 
     // MARK: - Шапка
@@ -504,5 +554,48 @@ private struct OnboardingRow: View {
             .glass(cornerRadius: 22)
         }
         .buttonStyle(PressableButtonStyle(scale: 0.98))
+    }
+}
+
+/// Разделы главной, которые можно переставлять («Настроить главную»)
+enum HomeSection: String, CaseIterable, Identifiable {
+    case wave
+    case radio
+    case releases
+    case quickTiles
+    case recent
+    case albums
+    case playlists
+    case top
+    case newInLibrary
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .wave: return "Моя волна"
+        case .radio: return "Радио"
+        case .releases: return "Новое у ваших исполнителей"
+        case .quickTiles: return "Избранное, скачанное и импорт"
+        case .recent: return "Недавно"
+        case .albums: return "Ваши альбомы"
+        case .playlists: return "Ваши плейлисты"
+        case .top: return "Часто слушаете"
+        case .newInLibrary: return "Новое в медиатеке"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .wave: return "waveform"
+        case .radio: return "dot.radiowaves.left.and.right"
+        case .releases: return "bell.badge"
+        case .quickTiles: return "square.grid.2x2"
+        case .recent: return "clock"
+        case .albums: return "square.stack"
+        case .playlists: return "music.note.list"
+        case .top: return "flame"
+        case .newInLibrary: return "sparkles"
+        }
     }
 }

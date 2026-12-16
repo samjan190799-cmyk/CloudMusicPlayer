@@ -164,6 +164,22 @@ class PlaylistManager: ObservableObject {
         }
     }
     
+    /// Свой порядок песен (перетаскивание в плейлисте)
+    func moveTracks(in playlistId: UUID, from source: IndexSet, to destination: Int) {
+        guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
+        // Как Array.move(fromOffsets:toOffset:) из SwiftUI (здесь без SwiftUI)
+        var tracks = playlists[index].tracks
+        let offsets = source.filter { tracks.indices.contains($0) }
+        let moving = offsets.map { tracks[$0] }
+        let before = offsets.filter { $0 < destination }.count
+        for offset in offsets.sorted(by: >) {
+            tracks.remove(at: offset)
+        }
+        tracks.insert(contentsOf: moving, at: min(max(destination - before, 0), tracks.count))
+        playlists[index].tracks = tracks
+        savePlaylists()
+    }
+
     /// Удаление трека из конкретного плейлиста
     func removeTrack(trackId: String, from playlistId: UUID) {
         guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }

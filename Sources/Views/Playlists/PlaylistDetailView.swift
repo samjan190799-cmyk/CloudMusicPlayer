@@ -115,7 +115,7 @@ struct PlaylistDetailView: View {
         let queue = playlist.tracks.map { $0.toPlayerTrack() }
         let totalDuration = playlist.tracks.compactMap { $0.duration }.reduce(0, +)
 
-        return ScrollView {
+        return List {
             VStack(spacing: 22) {
                 VStack(spacing: 14) {
                     PlaylistArtwork(playlist: playlist, cornerRadius: 16)
@@ -154,19 +154,42 @@ struct PlaylistDetailView: View {
                         AudioPlayerManager.shared.playShuffled(queue)
                     }
                     .padding(.horizontal, Metrics.screenPadding)
-
-                    LazyVStack(spacing: 2) {
-                        ForEach(Array(playlist.tracks.enumerated()), id: \.element.id) { index, track in
-                            row(track: track, playerTrack: queue[index]) {
-                                TrackActions.playOrToggle(queue[index], in: queue)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, Metrics.screenPadding)
                 }
             }
-            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, playlist.tracks.isEmpty ? 24 : 20)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+
+            if !playlist.tracks.isEmpty {
+                // Зажать песню и тянуть — поменять порядок; смахнуть влево — убрать из плейлиста
+                ForEach(Array(playlist.tracks.enumerated()), id: \.element.id) { index, track in
+                    row(track: track, playerTrack: queue[index]) {
+                        TrackActions.playOrToggle(queue[index], in: queue)
+                    }
+                    .listRowInsets(EdgeInsets(top: 1, leading: Metrics.screenPadding, bottom: 1, trailing: Metrics.screenPadding))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
+                .onMove { source, destination in
+                    HapticManager.shared.triggerSelection()
+                    manager.moveTracks(in: playlistID, from: source, to: destination)
+                }
+                .onDelete { offsets in
+                    let ids = offsets.compactMap { playlist.tracks.indices.contains($0) ? playlist.tracks[$0].id : nil }
+                    ids.forEach { manager.removeTrack(trackId: $0, from: playlistID) }
+                }
+
+                Color.clear
+                    .frame(height: 24)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
     }
 

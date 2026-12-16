@@ -1,5 +1,14 @@
 import SwiftUI
 
+/// Какой список радио переставляется в листе «Порядок»
+enum RadioReorderTarget: String, Identifiable {
+    case liveGenres
+    case liveStations
+    case radioList
+
+    var id: String { rawValue }
+}
+
 /// «Радио» на главной: бесконечные станции по жанру и под настроение (как «Сет Моей волны»)
 /// и настоящие эфирные радиостанции («Эфир»)
 struct RadioSection: View {
@@ -7,6 +16,7 @@ struct RadioSection: View {
     @ObservedObject private var access = AppleMusicAccess.shared
     @ObservedObject private var status = PlaybackStatus.shared
     @ObservedObject private var playback = AppleSongPlayback.shared
+    @ObservedObject private var order = CustomOrder.shared
 
     private enum Mode: String, CaseIterable, Identifiable {
         case genre
@@ -26,6 +36,10 @@ struct RadioSection: View {
 
     @AppStorage("radioMode") private var modeRaw = Mode.genre.rawValue
     @State private var showPlayed = false
+    /// Перестановка: эфир — в его полке, подборки Apple Music — здесь
+    @State private var liveReorder: RadioReorderTarget? = nil
+    @State private var radioReorder: RadioReorderTarget? = nil
+    @State private var draggingRadio: String? = nil
 
     private var mode: Mode {
         // Подборки по жанру и настроению берутся из Apple Music, эфир работает и без него
@@ -37,8 +51,48 @@ struct RadioSection: View {
         access.isAuthorized ? Mode.allCases : [.live]
     }
 
+    private var orderKey: String {
+        mode == .genre ? CustomOrder.radioGenres : CustomOrder.radioMoods
+    }
+
+    /// Станции в своём порядке (перетаскивание)
     private var stations: [RadioStation] {
-        mode == .genre ? radio.genres : RadioStation.moods
+        order.apply(mode == .genre ? radio.genres : RadioStation.moods, key: orderKey) { $0.id }
+    }
+
+    private func moveRadio(_ dragging: String, over target: String) {
+        order.set(CustomOrder.moving(dragging, over: target, in: stations.map { $0.id }), for: orderKey)
+    }
+
+    private var reorderMenu: some View {
+        Menu {
+            if mode == .live {
+                Button {
+                    liveReorder = .liveStations
+                } label: {
+                    Label("Порядок станций", systemImage: "dot.radiowaves.left.and.right")
+                }
+                Button {
+                    liveReorder = .liveGenres
+                } label: {
+                    Label("Порядок жанров", systemImage: "tag")
+                }
+            } else {
+                Button {
+                    radioReorder = .radioList
+                } label: {
+                    Label(mode == .genre ? "Порядок жанров" : "Порядок настроений", systemImage: "arrow.up.arrow.down")
+                }
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundColor(Palette.textSecondary)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(Palette.highlight))
+                .overlay(Circle().strokeBorder(Palette.glassEdge, lineWidth: 0.8))
+        }
+        .accessibilityLabel("Изменить порядок")
     }
 
     var body: some View {
@@ -58,10 +112,19 @@ struct RadioSection: View {
                     }
                     .buttonStyle(PressableButtonStyle(scale: 0.95))
                 }
+                reorderMenu
             }
             .padding(.horizontal, Metrics.screenPadding)
             .sheet(isPresented: $showPlayed) {
                 LivePlayedView()
+            }
+            .sheet(item: $radioReorder) { _ in
+                ReorderSheet(
+                    title: mode == .genre ? "Жанры радио" : "Настроения",
+                    items: stations.map { ReorderItem(id: $0.id, title: $0.title, subtitle: $0.caption) },
+                    onMove: { order.set($0, for: orderKey) },
+                    onReset: { order.reset(orderKey) }
+                )
             }
 
             if modes.count > 1 {
@@ -79,7 +142,7 @@ struct RadioSection: View {
             }
 
             if mode == .live {
-                LiveRadioShelf()
+                LiveRadioShelf(reorder: $liveReorder)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 12) {
@@ -95,13 +158,16 @@ struct RadioSection: View {
                                 )
                             }
                             .buttonStyle(PressableButtonStyle())
+                            .reorderable(id: station.id, dragging: $draggingRadio) { dragging, target in
+                                moveRadio(dragging, over: target)
+                            }
                         }
                     }
                     .padding(.horizontal, Metrics.screenPadding)
                     .padding(.vertical, 4)
                 }
 
-                Text("Песни подбираются из Apple Music, звук — из YouTube. ♥ в плеере — в избранное.")
+                Text("Песни подбираются из Apple Music, звук — из YouTube. ♥ в плеере — в избранное. Зажмите карточку и тяните, чтобы поменять порядок.")
                     .font(.appCaption)
                     .foregroundColor(Palette.textTertiary)
                     .padding(.horizontal, Metrics.screenPadding)
@@ -120,8 +186,14 @@ private struct LiveRadioShelf: View {
     @ObservedObject private var live = LiveRadio.shared
     @ObservedObject private var status = PlaybackStatus.shared
     @ObservedObject private var charts = AppleMusicChartsModel.shared
+    @ObservedObject private var order = CustomOrder.shared
+
+    /// Лист «Порядок» (кнопка ⇅ в заголовке «Радио»)
+    @Binding var reorder: RadioReorderTarget?
 
     @AppStorage("liveRadioGenre") private var genreID = ""
+    @State private var draggingGenre: String? = nil
+    @State private var draggingStation: String? = nil
     @State private var stations: [LiveStation] = []
     @State private var loadedGenreID: String? = nil
     @State private var failed = false
@@ -140,16 +212,33 @@ private struct LiveRadioShelf: View {
         if !live.favoriteStations.isEmpty {
             list.insert(.favorites, at: 0)
         }
-        return list
+        // Свой порядок жанров (перетаскивание)
+        return order.apply(list, key: CustomOrder.liveGenres) { $0.id }
     }
 
     private var isFavoritesGenre: Bool {
         genre.id == LiveGenre.favorites.id
     }
 
-    /// Станции на экране: любимые — сразу из памяти, остальные — из каталога
+    /// Станции на экране: любимые — сразу из памяти, остальные — из каталога (в своём порядке)
     private var shown: [LiveStation] {
-        isFavoritesGenre ? live.favoriteStations : stations
+        isFavoritesGenre ? live.favoriteStations : order.apply(stations, key: CustomOrder.liveStations(genre.id)) { $0.id }
+    }
+
+    private func moveGenre(_ dragging: String, over target: String) {
+        order.set(CustomOrder.moving(dragging, over: target, in: genres.map { $0.id }), for: CustomOrder.liveGenres)
+    }
+
+    private func setStationOrder(_ ids: [String]) {
+        if isFavoritesGenre {
+            live.setFavoriteOrder(ids)
+        } else {
+            order.set(ids, for: CustomOrder.liveStations(genre.id))
+        }
+    }
+
+    private func moveStation(_ dragging: String, over target: String) {
+        setStationOrder(CustomOrder.moving(dragging, over: target, in: shown.map { $0.id }))
     }
 
     private var isLoaded: Bool {
@@ -167,6 +256,9 @@ private struct LiveRadioShelf: View {
                     ForEach(genres) { item in
                         LiveGenreChip(title: item.title, isSelected: item.id == genre.id) {
                             genreID = item.id
+                        }
+                        .reorderable(id: item.id, dragging: $draggingGenre) { dragging, target in
+                            moveGenre(dragging, over: target)
                         }
                     }
                 }
@@ -220,6 +312,9 @@ private struct LiveRadioShelf: View {
                                     }
                                 }
                             }
+                            .reorderable(id: station.id, dragging: $draggingStation) { dragging, target in
+                                moveStation(dragging, over: target)
+                            }
                         }
                     }
                 }
@@ -227,13 +322,31 @@ private struct LiveRadioShelf: View {
                 .padding(.vertical, 4)
             }
 
-            Text("Настоящие радиостанции в прямом эфире. «Вперёд» в плеере — следующая станция, ♥ — сохранить звучащую песню, ★ (или долгое нажатие на станцию) — в «Мои станции».")
+            Text("Настоящие радиостанции в прямом эфире. «Вперёд» в плеере — следующая станция, ♥ — сохранить звучащую песню, ★ (или долгое нажатие на станцию) — в «Мои станции». Зажмите станцию или жанр и тяните, чтобы поменять порядок.")
                 .font(.appCaption)
                 .foregroundColor(Palette.textTertiary)
                 .padding(.horizontal, Metrics.screenPadding)
         }
         .onAppear {
             charts.refreshHomeRegion()
+        }
+        .sheet(item: $reorder) { target in
+            if target == .liveGenres {
+                ReorderSheet(
+                    title: "Жанры эфира",
+                    items: genres.map { ReorderItem(id: $0.id, title: $0.title) },
+                    onMove: { order.set($0, for: CustomOrder.liveGenres) },
+                    onReset: { order.reset(CustomOrder.liveGenres) }
+                )
+            } else {
+                ReorderSheet(
+                    title: genre.title,
+                    items: shown.map { ReorderItem(id: $0.id, title: $0.name, subtitle: $0.subtitle) },
+                    footer: shown.isEmpty ? "Станции этого жанра ещё не загрузились." : nil,
+                    onMove: { setStationOrder($0) },
+                    onReset: isFavoritesGenre ? nil : { order.reset(CustomOrder.liveStations(genre.id)) }
+                )
+            }
         }
         .task(id: "\(genre.id)#\(attempt)") {
             let current = genre
