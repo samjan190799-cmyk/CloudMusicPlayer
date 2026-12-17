@@ -14,6 +14,7 @@ struct SettingsView: View {
     @AppStorage("autoDownloadFavorites") private var autoDownloadFavorites = true
     @AppStorage(AudioPlayerManager.crossfadeKey) private var crossfadeSeconds: Double = 6
     @AppStorage(AudioLevelMeter.normalizeKey) private var normalizeVolume = true
+    @AppStorage(TrackPlaqueOverlay.settingKey) private var trackPlaque = true
     @AppStorage("selectedAIProvider") private var selectedAIProvider = "gemini"
     @AppStorage("geminiApiKey") private var geminiApiKey = ""
     @AppStorage("openaiApiKey") private var openaiApiKey = ""
@@ -194,6 +195,13 @@ struct SettingsView: View {
                 SettingsLabel(
                     title: "Одинаковая громкость",
                     subtitle: "Тихие треки чуть громче, громкие тише — без скачков между песнями (со следующего трека)"
+                )
+            }
+            SettingsDivider()
+            Toggle(isOn: $trackPlaque) {
+                SettingsLabel(
+                    title: "Табличка при старте песни",
+                    subtitle: "На несколько секунд показывает название, исполнителя, альбом и год — как подпись к картине"
                 )
             }
             SettingsDivider()

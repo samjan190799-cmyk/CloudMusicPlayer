@@ -41,6 +41,10 @@ struct ContentView: View {
                     .zIndex(2)
             }
 
+            // Табличка с названием при старте песни (можно выключить в настройках)
+            TrackPlaqueOverlay()
+                .zIndex(2.5)
+
             if let toast = router.toast {
                 VStack {
                     ToastView(toast: toast)

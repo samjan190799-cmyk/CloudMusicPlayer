@@ -56,6 +56,8 @@ struct LibraryView: View {
     @ObservedObject private var status = PlaybackStatus.shared
 
     @AppStorage("librarySort") private var sortRaw = LibrarySort.recent.rawValue
+    /// «Галерея»: песни — обложки в рамках с табличками вместо списка
+    @AppStorage("libraryGallery") private var galleryMode = false
     @State private var section: LibrarySection = .songs
     @State private var searchText = ""
     @State private var showImporter = false
@@ -237,6 +239,7 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
                     SearchField(text: $searchText, placeholder: "Поиск в медиатеке")
+                    galleryToggle
                     sortMenu
                 }
                 .padding(.horizontal, Metrics.screenPadding)
@@ -261,6 +264,8 @@ struct LibraryView: View {
                         title: "Ничего не найдено",
                         message: "Попробуйте другое название или исполнителя."
                     )
+                } else if galleryMode {
+                    galleryGrid(visible, queue: queue)
                 } else {
                     LazyVStack(spacing: 2) {
                         ForEach(Array(visible.enumerated()), id: \.element.id) { index, song in
@@ -273,6 +278,53 @@ struct LibraryView: View {
                 }
             }
         }
+    }
+
+    /// «Галерея»: две колонки обложек в рамках, много воздуха, под каждой — табличка
+    private func galleryGrid(_ visible: [LibrarySong], queue: [PlayerTrack]) -> some View {
+        let columns = [
+            GridItem(.flexible(), spacing: 22, alignment: .top),
+            GridItem(.flexible(), spacing: 22, alignment: .top)
+        ]
+        return LazyVGrid(columns: columns, spacing: 30) {
+            ForEach(Array(visible.enumerated()), id: \.element.id) { index, song in
+                let isDeviceMusic = song.local?.relativePath.hasPrefix("ipod-library://") ?? false
+                let onDelete: (() -> Void)? = isDeviceMusic ? nil : { delete(song) }
+                Button {
+                    TrackActions.playOrToggle(queue[index], in: queue)
+                } label: {
+                    GalleryCard(
+                        artwork: song.artwork,
+                        title: song.display.title,
+                        artist: song.display.artist,
+                        isCurrent: status.isCurrent(song.id),
+                        isPlaying: status.isPlayingTrack(song.id)
+                    )
+                }
+                .buttonStyle(PressableButtonStyle())
+                .contextMenu {
+                    TrackMenuItems(track: song.player, onDelete: onDelete)
+                }
+            }
+        }
+        .padding(.horizontal, Metrics.screenPadding + 4)
+        .padding(.top, 6)
+    }
+
+    private var galleryToggle: some View {
+        Button {
+            HapticManager.shared.triggerSelection()
+            withAnimation(.easeInOut(duration: 0.2)) {
+                galleryMode.toggle()
+            }
+        } label: {
+            Image(systemName: galleryMode ? "list.bullet" : "square.grid.2x2")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(Palette.textPrimary)
+                .frame(width: 42, height: 42)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.surfaceStrong))
+        }
+        .accessibilityLabel(galleryMode ? "Показать списком" : "Показать галереей")
     }
 
     private var sortMenu: some View {
