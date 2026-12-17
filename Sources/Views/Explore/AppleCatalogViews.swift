@@ -154,9 +154,8 @@ struct AppleAlbumCard: View {
             AppleAlbumView(seed: album)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                ArtworkView(artwork: album.artworkKey, cornerRadius: 18, maxPixel: 400, symbol: "square.stack")
+                FramedArtwork(artwork: album.artworkKey, cornerRadius: 18, maxPixel: 400, symbol: "square.stack", glowRadius: 10)
                     .frame(width: width, height: width)
-                    .shadow(color: Palette.shadow, radius: 10, x: 0, y: 5)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(album.title)
                         .font(.system(size: 14, weight: .semibold))
@@ -207,9 +206,8 @@ struct ApplePlaylistCard: View {
             ApplePlaylistView(seed: playlist)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                ArtworkView(artwork: playlist.artworkKey, cornerRadius: 18, maxPixel: 400, symbol: "music.note.list")
+                FramedArtwork(artwork: playlist.artworkKey, cornerRadius: 18, maxPixel: 400, symbol: "music.note.list", glowRadius: 10)
                     .frame(width: width, height: width)
-                    .shadow(color: Palette.shadow, radius: 10, x: 0, y: 5)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(playlist.name)
                         .font(.system(size: 14, weight: .semibold))

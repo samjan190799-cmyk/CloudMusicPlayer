@@ -76,6 +76,8 @@ struct TrackRow<Accessory: View>: View {
     let accessory: Accessory
 
     @Environment(\.accent) private var accent
+    /// Палитра обложки: играющая песня окрашена в её цвет, а не в общий акцент
+    @State private var coverPalette: ArtworkPalette? = nil
 
     init(
         artwork: ArtworkKey,
@@ -105,21 +107,27 @@ struct TrackRow<Accessory: View>: View {
                     .frame(width: 22)
             }
 
-            ZStack {
-                ArtworkView(artwork: artwork, cornerRadius: 14, maxPixel: 170)
+            FramedArtwork(
+                artwork: artwork,
+                cornerRadius: 14,
+                maxPixel: 170,
+                mat: 0,
+                glowRadius: 8,
+                onPalette: { coverPalette = $0 }
+            ) {
                 if isCurrent {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(accent.opacity(0.55))
-                    PlayingBars(isAnimating: isPlaying, color: .white, height: 16)
+                    ZStack {
+                        (coverPalette?.accent ?? accent).opacity(0.55)
+                        PlayingBars(isAnimating: isPlaying, color: .white, height: 16)
+                    }
                 }
             }
             .frame(width: 54, height: 54)
-            .shadow(color: Palette.shadow, radius: 6, x: 0, y: 3)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.appRowTitle)
-                    .foregroundColor(isCurrent ? accent : Palette.textPrimary)
+                    .foregroundColor(isCurrent ? (coverPalette?.ink ?? accent) : Palette.textPrimary)
                     .lineLimit(1)
                 Text(subtitle)
                     .font(.appSubheadline)
@@ -135,7 +143,7 @@ struct TrackRow<Accessory: View>: View {
         .padding(.horizontal, 8)
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(isCurrent ? Palette.highlight : Color.clear)
+                .fill(isCurrent ? (coverPalette?.soft.opacity(0.55) ?? Palette.highlight) : Color.clear)
                 .shadow(color: isCurrent ? Palette.shadow : .clear, radius: 10, x: 0, y: 4)
         )
         .padding(.horizontal, -8)
@@ -518,12 +526,9 @@ struct MediaCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ZStack(alignment: .bottom) {
-                ArtworkView(artwork: artwork, cornerRadius: 22, maxPixel: width * 2.5)
-                    .frame(width: width, height: width)
-
+            FramedArtwork(artwork: artwork, cornerRadius: 22, maxPixel: width * 2.5) {
+              ZStack(alignment: .bottom) {
                 LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.5)], startPoint: .center, endPoint: .bottom)
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
 
                 HStack(alignment: .bottom, spacing: 6) {
                     Text(title)
@@ -547,9 +552,9 @@ struct MediaCard: View {
                     }
                 }
                 .padding(10)
+              }
             }
             .frame(width: width, height: width)
-            .shadow(color: Palette.shadow, radius: 12, x: 0, y: 6)
 
             Text(subtitle)
                 .font(.system(size: 13, weight: .medium))

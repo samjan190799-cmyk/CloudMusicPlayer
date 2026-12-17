@@ -10,6 +10,9 @@ struct GalleryCard: View {
     let isPlaying: Bool
 
     @Environment(\.accent) private var accent
+    @AppStorage(ArtworkStyle.glowKey) private var glow = true
+    /// Цвет самой обложки: рамка и свечение у каждой работы свои
+    @State private var palette: ArtworkPalette? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -24,7 +27,12 @@ struct GalleryCard: View {
     /// Рамка: тонкий кант, широкое паспарту и обложка внутри
     private var frame: some View {
         ZStack(alignment: .bottomTrailing) {
-            ArtworkView(artwork: artwork, cornerRadius: 2, maxPixel: 500, symbol: "music.note")
+            ArtworkView(artwork: artwork, cornerRadius: 2, maxPixel: 500, symbol: "music.note") { image in
+                let loaded = ArtworkColor.palette(from: image, cacheKey: artwork.cacheID)
+                if loaded != palette {
+                    withAnimation(.easeOut(duration: 0.35)) { palette = loaded }
+                }
+            }
                 .aspectRatio(1, contentMode: .fit)
                 .padding(10)
                 .background(
@@ -33,9 +41,9 @@ struct GalleryCard: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(isCurrent ? accent : Palette.stroke, lineWidth: isCurrent ? 2.5 : 1)
+                        .strokeBorder(isCurrent ? accent : (palette?.accent.opacity(0.4) ?? Palette.stroke), lineWidth: isCurrent ? 2.5 : 1)
                 )
-                .shadow(color: Palette.shadow, radius: 12, x: 0, y: 8)
+                .shadow(color: glow ? (palette?.accent.opacity(0.42) ?? Palette.shadow) : Palette.shadow, radius: 14, x: 0, y: 8)
 
             if isCurrent {
                 PlayingBars(isAnimating: isPlaying, color: .white, height: 12)

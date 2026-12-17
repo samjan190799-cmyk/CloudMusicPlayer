@@ -15,6 +15,8 @@ struct SettingsView: View {
     @AppStorage(AudioPlayerManager.crossfadeKey) private var crossfadeSeconds: Double = 6
     @AppStorage(AudioLevelMeter.normalizeKey) private var normalizeVolume = true
     @AppStorage(TrackPlaqueOverlay.settingKey) private var trackPlaque = true
+    @AppStorage(ArtworkStyle.framesKey) private var artworkFrames = true
+    @AppStorage(ArtworkStyle.glowKey) private var artworkGlow = true
     @AppStorage("selectedAIProvider") private var selectedAIProvider = "gemini"
     @AppStorage("geminiApiKey") private var geminiApiKey = ""
     @AppStorage("openaiApiKey") private var openaiApiKey = ""
@@ -30,6 +32,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     appearanceSection
+                    coversSection
                     playbackSection
                     regionSection
                     AppleMusicSettingsSection()
@@ -166,6 +169,29 @@ struct SettingsView: View {
                 SettingsLabel(
                     title: "Живые обложки",
                     subtitle: "Обложка плавно движется в плеере и на экране блокировки (iOS 26). Где есть — видео-обложки из Apple Music"
+                )
+            }
+        }
+    }
+
+    // MARK: - Обложки
+
+    private var coversSection: some View {
+        SettingsGroup(
+            title: "Обложки",
+            footer: "У каждой песни свой цвет: он берётся из обложки. Рамка и свечение подчёркивают, что песни — отдельные произведения."
+        ) {
+            Toggle(isOn: $artworkFrames) {
+                SettingsLabel(
+                    title: "Рамки",
+                    subtitle: "Обложки в карточках — в рамке с паспарту, как картины"
+                )
+            }
+            SettingsDivider()
+            Toggle(isOn: $artworkGlow) {
+                SettingsLabel(
+                    title: "Цветное свечение",
+                    subtitle: "Тень под обложкой — цвета самой обложки"
                 )
             }
         }

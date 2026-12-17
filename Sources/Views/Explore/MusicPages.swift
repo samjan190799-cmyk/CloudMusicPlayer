@@ -335,11 +335,19 @@ struct MusicItemCard: View {
         let height = item.kind == .video ? width * 0.5625 : width
 
         return VStack(alignment: .leading, spacing: 8) {
-            ZStack(alignment: .bottom) {
-                artworkView(cornerRadius: 22, width: width, height: height)
-
+            FramedArtwork(
+                artwork: key,
+                cornerRadius: 22,
+                maxPixel: max(width, height) * 2.5,
+                mat: item.kind == .video ? 0 : 6,
+                onPalette: { loaded in
+                    if loaded != palette {
+                        withAnimation(.easeOut(duration: 0.35)) { palette = loaded }
+                    }
+                }
+            ) {
+              ZStack(alignment: .bottom) {
                 LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.5)], startPoint: .center, endPoint: .bottom)
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
 
                 HStack(alignment: .bottom, spacing: 6) {
                     Text(item.title)
@@ -356,9 +364,9 @@ struct MusicItemCard: View {
                         .background(Circle().fill(Color.white))
                 }
                 .padding(10)
+              }
             }
             .frame(width: width, height: height)
-            .shadow(color: (palette?.accent ?? Palette.shadow).opacity(palette == nil ? 1 : 0.25), radius: 12, x: 0, y: 6)
 
             Text(item.subtitle.isEmpty ? " " : item.subtitle)
                 .font(.system(size: 13, weight: .medium))

@@ -835,12 +835,9 @@ private struct ChartCard: View {
         let display = track.display
 
         VStack(alignment: .leading, spacing: 8) {
-            ZStack(alignment: .bottomLeading) {
-                ArtworkView(artwork: track.artworkKey, cornerRadius: 24, maxPixel: 500)
-                    .frame(width: 170, height: 170)
-
+            FramedArtwork(artwork: track.artworkKey, cornerRadius: 24, maxPixel: 500) {
+              ZStack(alignment: .bottomLeading) {
                 LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
-                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
 
                 HStack(alignment: .bottom) {
                     Text("\(rank)")
@@ -863,9 +860,9 @@ private struct ChartCard: View {
                     }
                 }
                 .padding(12)
+              }
             }
             .frame(width: 170, height: 170)
-            .shadow(color: Palette.shadow, radius: 12, x: 0, y: 6)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(display.title)
