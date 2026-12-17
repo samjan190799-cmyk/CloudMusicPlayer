@@ -188,6 +188,13 @@ final class RadioPlayer: ObservableObject {
 
     // MARK: Жанры страны
 
+    /// Страна сменилась («Мой регион»): жанры каталога нужно узнать заново
+    func reloadGenres() {
+        genresLoaded = false
+        genres = RadioStation.genres
+        loadGenresIfNeeded()
+    }
+
     /// Оставляем жанры, которые есть в каталоге страны (если ответ не пришёл — показываем все)
     func loadGenresIfNeeded() {
         guard !genresLoaded, MusicAuthorization.currentStatus == .authorized else { return }

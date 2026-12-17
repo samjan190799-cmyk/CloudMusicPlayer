@@ -5,6 +5,7 @@ struct SettingsView: View {
     @ObservedObject private var downloads = DownloadManager.shared
     @ObservedObject private var history = ListeningHistory.shared
     @ObservedObject private var equalizer = Equalizer.shared
+    @ObservedObject private var charts = AppleMusicChartsModel.shared
 
     @AppStorage(AccentTheme.storageKey) private var accentRaw = AccentTheme.coral.rawValue
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
@@ -29,6 +30,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 26) {
                     appearanceSection
                     playbackSection
+                    regionSection
                     AppleMusicSettingsSection()
                     aiSection
                     storageSection
@@ -232,6 +234,26 @@ struct SettingsView: View {
                     title: "Журнал воспроизведения",
                     subtitle: "Если песни не играют — скопируйте и пришлите",
                     icon: "list.bullet.rectangle"
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: - Регион
+
+    private var regionSection: some View {
+        SettingsGroup(
+            title: "Регион",
+            footer: "От региона зависят чарты, «Популярное» в радио и подборки «Моей волны». Звук берётся с YouTube и от региона не зависит."
+        ) {
+            NavigationLink {
+                RegionSettingsView()
+            } label: {
+                SettingsNavigationRow(
+                    title: "Мой регион",
+                    subtitle: charts.isHomeRegionManual ? charts.homeRegion.title : "Автоматически · \(charts.homeRegion.title)",
+                    icon: "globe"
                 )
             }
             .buttonStyle(.plain)

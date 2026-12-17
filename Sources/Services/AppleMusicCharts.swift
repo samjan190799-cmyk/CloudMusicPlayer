@@ -65,10 +65,21 @@ final class AppleMusicChartsModel: ObservableObject {
     /// Глобальный «Топ-100: Мир» — запасной id, если список дневных чартов не пришёл
     private static let globalPlaylistID = "pl.d25f5d1181894928af76c85c967f8f31"
 
+    /// Регион, выбранный вручную в настройках («Мой регион»); без него — страна витрины Apple ID
+    static let regionOverrideKey = "homeRegionOverride"
+    static var regionOverride: String? {
+        let code = UserDefaults.standard.string(forKey: regionOverrideKey)
+        return (code?.isEmpty ?? true) ? nil : code
+    }
+
+    /// Регион выбран вручную (а не определён по Apple ID)
+    @Published private(set) var isHomeRegionManual: Bool
+
     private init() {
         let deviceRegion = Locale.current.region?.identifier.lowercased()
         let stored = UserDefaults.standard.string(forKey: Self.storefrontKey)
-        let home = (stored ?? deviceRegion).map(AppleChartRegion.country) ?? .global
+        let home = (Self.regionOverride ?? stored ?? deviceRegion).map(AppleChartRegion.country) ?? .global
+        isHomeRegionManual = Self.regionOverride != nil
         homeRegion = home
         let saved = UserDefaults.standard.string(forKey: Self.regionKey).map { AppleChartRegion(code: $0) }
         region = saved ?? home
@@ -86,6 +97,34 @@ final class AppleMusicChartsModel: ObservableObject {
         if !list.contains(region) { list.insert(region, at: 1) }
         var seen = Set<String>()
         return list.filter { seen.insert($0.code).inserted }
+    }
+
+    /// Страна по Apple ID и телефону (не выбранная вручную) — для подписи «Автоматически»
+    var detectedRegion: AppleChartRegion {
+        let stored = UserDefaults.standard.string(forKey: Self.storefrontKey) ?? Locale.current.region?.identifier.lowercased()
+        return stored.map(AppleChartRegion.country) ?? .global
+    }
+
+    /// «Мой регион» в настройках: страна для чартов, «Популярного» в радио и подборок «Моей волны».
+    /// `nil` — снова определять автоматически
+    func setHomeRegionOverride(_ code: String?) {
+        if let code = code, !code.isEmpty {
+            UserDefaults.standard.set(code.lowercased(), forKey: Self.regionOverrideKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.regionOverrideKey)
+        }
+        isHomeRegionManual = Self.regionOverride != nil
+        let home = Self.regionOverride.map(AppleChartRegion.country) ?? detectedRegion
+        homeRegion = home
+        // Чарт открывается на выбранной стране
+        UserDefaults.standard.removeObject(forKey: Self.regionKey)
+        region = home
+        songs = []
+        errorMessage = nil
+        // Радио Apple Music (жанры страны) и «Моя волна» (чарт и подборки) пересчитываются
+        RadioPlayer.shared.reloadGenres()
+        Task { await WaveCatalog.shared.resetRegion() }
+        load()
     }
 
     func select(_ newRegion: AppleChartRegion) {
@@ -122,7 +161,8 @@ final class AppleMusicChartsModel: ObservableObject {
                 guard let self = self else { return }
                 let home = AppleChartRegion.country(code)
                 UserDefaults.standard.set(home.code, forKey: Self.storefrontKey)
-                guard home != self.homeRegion else { return }
+                // Вручную выбранный регион Apple ID не перебивает
+                guard Self.regionOverride == nil, home != self.homeRegion else { return }
                 self.homeRegion = home
                 if UserDefaults.standard.string(forKey: Self.regionKey) == nil, self.songs.isEmpty {
                     self.region = home
@@ -141,10 +181,13 @@ final class AppleMusicChartsModel: ObservableObject {
                 guard let self = self else { return }
                 if let code = code, !code.isEmpty {
                     let home = AppleChartRegion.country(code)
-                    self.homeRegion = home
                     UserDefaults.standard.set(home.code, forKey: Self.storefrontKey)
-                    if UserDefaults.standard.string(forKey: Self.regionKey) == nil {
-                        self.region = home
+                    // Вручную выбранный регион Apple ID не перебивает
+                    if Self.regionOverride == nil {
+                        self.homeRegion = home
+                        if UserDefaults.standard.string(forKey: Self.regionKey) == nil {
+                            self.region = home
+                        }
                     }
                 }
                 self.isLoading = false

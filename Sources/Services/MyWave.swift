@@ -538,7 +538,14 @@ actor WaveCatalog {
         return songs
     }
 
+    /// Страна сменилась («Мой регион»): забываем чарт и подборки прежней страны
+    func resetRegion() {
+        chart = nil
+        views = [:]
+    }
+
     private func storefrontCode() async -> String {
+        if let chosen = AppleMusicChartsModel.regionOverride { return chosen }
         if let storefront = storefront { return storefront }
         let code = (try? await MusicDataRequest.currentCountryCode) ?? UserDefaults.standard.string(forKey: "appleStorefrontCode") ?? "us"
         storefront = code
