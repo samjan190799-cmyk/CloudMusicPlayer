@@ -150,11 +150,6 @@ struct LibraryView: View {
                     .background(Circle().fill(Palette.surfaceStrong))
             }
             .accessibilityLabel("Добавить")
-
-            CircleIconButton(systemName: "gearshape.fill", size: 40, iconSize: 17) {
-                AppRouter.shared.isSettingsPresented = true
-            }
-            .accessibilityLabel("Настройки")
         }
         .padding(.horizontal, Metrics.screenPadding)
     }

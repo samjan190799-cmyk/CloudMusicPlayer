@@ -101,7 +101,7 @@ struct AssistantView: View {
             Spacer()
             Menu {
                 Button {
-                    AppRouter.shared.isSettingsPresented = true
+                    AppRouter.shared.select(.settings)
                 } label: {
                     Label("Настройки ИИ", systemImage: "gearshape")
                 }

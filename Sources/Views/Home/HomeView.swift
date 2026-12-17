@@ -143,10 +143,6 @@ struct HomeView: View {
                 AppRouter.shared.isShazamPresented = true
             }
             .accessibilityLabel("Shazam: узнать песню")
-            CircleIconButton(systemName: "gearshape.fill", size: 44, iconSize: 18) {
-                AppRouter.shared.isSettingsPresented = true
-            }
-            .accessibilityLabel("Настройки")
         }
         .padding(.horizontal, Metrics.screenPadding)
     }

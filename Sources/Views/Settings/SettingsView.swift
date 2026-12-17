@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Настройки: оформление, воспроизведение, подключения, ИИ и хранилище
+/// Настройки (вкладка нижней панели): оформление, воспроизведение, ИИ и хранилище
 struct SettingsView: View {
     @ObservedObject private var downloads = DownloadManager.shared
     @ObservedObject private var history = ListeningHistory.shared
@@ -18,7 +18,6 @@ struct SettingsView: View {
     @AppStorage("openaiApiKey") private var openaiApiKey = ""
     @AppStorage("anthropicApiKey") private var anthropicApiKey = ""
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accent) private var accent
 
     @State private var showClearDownloads = false
@@ -43,14 +42,6 @@ struct SettingsView: View {
             .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Palette.backgroundRaised, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Готово") {
-                        dismiss()
-                    }
-                    .font(.system(size: 16, weight: .semibold))
-                }
-            }
             .confirmationDialog("Удалить всю скачанную музыку?", isPresented: $showClearDownloads, titleVisibility: .visible) {
                 Button("Удалить", role: .destructive) {
                     let ids = downloads.localTracks.map { $0.id }

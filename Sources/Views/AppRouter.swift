@@ -6,6 +6,7 @@ enum AppTab: Int, CaseIterable, Identifiable {
     case search
     case assistant
     case library
+    case settings
 
     var id: Int { rawValue }
 
@@ -15,6 +16,7 @@ enum AppTab: Int, CaseIterable, Identifiable {
         case .search: return "Поиск"
         case .assistant: return "Ассистент"
         case .library: return "Медиатека"
+        case .settings: return "Настройки"
         }
     }
 
@@ -24,6 +26,7 @@ enum AppTab: Int, CaseIterable, Identifiable {
         case .search: return "magnifyingglass"
         case .assistant: return "sparkles"
         case .library: return "square.stack.fill"
+        case .settings: return "gearshape.fill"
         }
     }
 }
@@ -40,7 +43,6 @@ final class AppRouter: ObservableObject {
 
     @Published var selectedTab: AppTab = .home
     @Published var isPlayerExpanded = false
-    @Published var isSettingsPresented = false
     /// Экран Shazam: узнать песню вокруг
     @Published var isShazamPresented = false
     @Published var addToPlaylistTrack: PlaylistTrack? = nil

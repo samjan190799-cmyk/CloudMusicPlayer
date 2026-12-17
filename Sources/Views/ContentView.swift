@@ -63,10 +63,6 @@ struct ContentView: View {
             TrackStoryView(track: track)
                 .themed()
         }
-        .sheet(isPresented: $router.isSettingsPresented) {
-            SettingsView()
-                .themed()
-        }
         .sheet(isPresented: $router.isShazamPresented) {
             ShazamView()
                 .themed()
@@ -117,6 +113,8 @@ struct ContentView: View {
             AssistantView()
         case .library:
             LibraryView()
+        case .settings:
+            SettingsView()
         }
     }
 
