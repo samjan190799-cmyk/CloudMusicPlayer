@@ -6,7 +6,6 @@ enum AppTab: Int, CaseIterable, Identifiable {
     case search
     case assistant
     case library
-    case files
 
     var id: Int { rawValue }
 
@@ -16,7 +15,6 @@ enum AppTab: Int, CaseIterable, Identifiable {
         case .search: return "Поиск"
         case .assistant: return "Ассистент"
         case .library: return "Медиатека"
-        case .files: return "Файлы"
         }
     }
 
@@ -26,7 +24,6 @@ enum AppTab: Int, CaseIterable, Identifiable {
         case .search: return "magnifyingglass"
         case .assistant: return "sparkles"
         case .library: return "square.stack.fill"
-        case .files: return "folder.fill"
         }
     }
 }
