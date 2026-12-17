@@ -4,8 +4,12 @@ import SwiftUI
 /// По умолчанию страна определяется по Apple ID и телефону — у кого Apple ID российский, чарты русские;
 /// здесь можно выбрать свою страну вручную
 struct RegionSettingsView: View {
+    /// Открыт листом (из раздела чартов): есть «Готово», после выбора страны лист закрывается
+    var isSheet = false
+
     @ObservedObject private var charts = AppleMusicChartsModel.shared
     @Environment(\.accent) private var accent
+    @Environment(\.dismiss) private var dismiss
 
     /// Страны, у которых есть витрина Apple Music (у остальных чарта нет)
     private static let codes = [
@@ -34,6 +38,7 @@ struct RegionSettingsView: View {
                 ) {
                     charts.setHomeRegionOverride(nil)
                     AppRouter.shared.showToast("Регион определяется автоматически", icon: "globe")
+                    if isSheet { dismiss() }
                 }
             } footer: {
                 Text("Если чарты не той страны, выберите свою ниже: чарты, «Популярное» в радио и «Моя волна» перестроятся.")
@@ -50,6 +55,7 @@ struct RegionSettingsView: View {
                     ) {
                         charts.setHomeRegionOverride(region.code)
                         AppRouter.shared.showToast("Регион: \(Self.name(of: region))", icon: "globe")
+                        if isSheet { dismiss() }
                     }
                 }
             } header: {
@@ -61,6 +67,14 @@ struct RegionSettingsView: View {
         .navigationTitle("Мой регион")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Palette.backgroundRaised, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if isSheet {
+                    Button("Готово") { dismiss() }
+                        .font(.system(size: 16, weight: .semibold))
+                }
+            }
+        }
     }
 
     private func row(title: String, subtitle: String?, isSelected: Bool, action: @escaping () -> Void) -> some View {

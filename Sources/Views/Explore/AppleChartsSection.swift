@@ -10,6 +10,9 @@ struct AppleChartsSection<Fallback: View>: View {
     @ObservedObject private var status = PlaybackStatus.shared
     @Environment(\.accent) private var accent
 
+    /// Лист «Мой регион»
+    @State private var showRegionPicker = false
+
     private let fallback: Fallback
 
     init(@ViewBuilder fallback: () -> Fallback) {
@@ -19,12 +22,19 @@ struct AppleChartsSection<Fallback: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if access.status == .authorized {
+                regionButton
                 regionChips
                 chartContent
             } else {
                 accessCard
                 fallback
             }
+        }
+        .sheet(isPresented: $showRegionPicker) {
+            NavigationStack {
+                RegionSettingsView(isSheet: true)
+            }
+            .themed()
         }
         .onAppear {
             access.refresh()
@@ -38,6 +48,43 @@ struct AppleChartsSection<Fallback: View>: View {
     }
 
     // MARK: Регионы
+
+    /// Всегда на виду: страна чартов и вход в выбор своей страны (тот же «Мой регион», что в настройках)
+    private var regionButton: some View {
+        Button {
+            HapticManager.shared.triggerSelection()
+            showRegionPicker = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "globe")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(accent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Мой регион")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Palette.textSecondary)
+                    Text(charts.homeRegion.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(Palette.textPrimary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text("Выбрать")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundColor(accent)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(Palette.textTertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 52)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.surfaceStrong))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+            .padding(.horizontal, Metrics.screenPadding)
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.98))
+        .accessibilityLabel("Мой регион: \(charts.homeRegion.title). Выбрать другой")
+    }
 
     private var regionChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
