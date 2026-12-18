@@ -317,6 +317,21 @@ class AudioPlayerManager: NSObject, ObservableObject {
         // Пауза посреди плавного перехода — сразу переходим к новому треку и ставим его на паузу
         if crossfade != nil { finishCrossfade() }
         guard let track = currentTrack else { return }
+
+        // Пауза в тишине между песнями: останавливаемся, а «Играть» включит уже следующую
+        if isInSongGap {
+            cancelSongGap()
+            advanceOnResume = true
+            playbackState = .paused
+            updateNowPlayingPlaybackState()
+            updateSharedPlayerState()
+            return
+        }
+        if playbackState == .paused, advanceOnResume {
+            advanceOnResume = false
+            nextTrack()
+            return
+        }
         
         // После сбоя загрузки кнопка Play повторяет попытку для текущего трека
         if playbackState == .stopped {
@@ -422,6 +437,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
     /// Перемотка на указанное время (в секундах)
     func seek(to time: Double) {
         cancelCrossfade()
+        cancelSongGap()
+        advanceOnResume = false
         guard let player = player else {
             // Восстановленный трек ещё не открыт — запоминаем место, с него и начнём
             if let track = currentTrack, playbackState == .paused, time.isFinite {
@@ -675,6 +692,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         if retryResumePosition?.trackID != track.id { retryResumePosition = nil }
         cancelCrossfade()
+        cancelSongGap()
+        advanceOnResume = false
         startBackgroundTask()
         playbackState = .loading
         currentTime = 0.0
@@ -1433,7 +1452,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
 
     private func checkStuckAtEnd() {
-        guard crossfade == nil, playbackState == .playing, let player = player, let item = player.currentItem else { return }
+        guard crossfade == nil, !isInSongGap, playbackState == .playing, let player = player, let item = player.currentItem else { return }
         let now = CMTimeGetSeconds(player.currentTime()) - timeOffset
         guard now.isFinite else { return }
         if abs(now - lastObservedTime) > 0.05 {
@@ -1751,6 +1770,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 self.finishCrossfade()
                 return
             }
+            // Конец уже обработан: идёт тишина перед следующей песней или ждём «Играть»
+            if self.isInSongGap || self.advanceOnResume { return }
             // Дослушано до конца — в следующий раз начнём сначала
             if let finished = self.currentTrack {
                 self.clearPlayheadPosition(for: finished.id)
@@ -1782,8 +1803,52 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 }
                 return
             }
+            self.advanceAfterEnd()
+        }
+    }
+
+    // MARK: - Тишина между песнями
+
+    /// Настройка «Тишина между песнями», секунд (0 — выключена). Работает, только когда плавный переход выключен.
+    static let songGapKey = "songGapSeconds"
+    static var songGapSetting: Double {
+        UserDefaults.standard.object(forKey: songGapKey) as? Double ?? 0
+    }
+
+    /// Сейчас идёт пауза перед следующей песней
+    @Published private(set) var isInSongGap = false
+    private var songGapWork: DispatchWorkItem?
+    /// Пауза нажата во время тишины — «Играть» включит следующую песню
+    private var advanceOnResume = false
+
+    /// Песня закончилась: следующая — сразу или после короткой тишины, чтобы песня «отзвучала»
+    private func advanceAfterEnd() {
+        let gap = Self.songGapSetting
+        guard gap > 0, Self.crossfadeSetting <= 0,
+              let current = currentTrack, !LiveRadio.isLive(current),
+              !isLongForm(current, duration: duration) else {
+            nextTrack()
+            return
+        }
+        cancelSongGap()
+        // В фоне iOS может приостановить приложение, пока звук молчит, — держим его живым до следующей песни
+        startBackgroundTask()
+        player?.pause()
+        isInSongGap = true
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isInSongGap else { return }
+            self.isInSongGap = false
+            self.songGapWork = nil
             self.nextTrack()
         }
+        songGapWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + gap, execute: work)
+    }
+
+    private func cancelSongGap() {
+        songGapWork?.cancel()
+        songGapWork = nil
+        if isInSongGap { isInSongGap = false }
     }
     
     @objc private func playerItemFailedToPlayToEndTime(_ notification: Notification) {

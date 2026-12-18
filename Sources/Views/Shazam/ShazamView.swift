@@ -141,14 +141,20 @@ struct ShazamView: View {
         let key = artworkKey(for: record)
 
         return VStack(spacing: 16) {
-            ArtworkView(artwork: key, cornerRadius: 24, maxPixel: 600) { image in
-                let loaded = ArtworkColor.palette(from: image, cacheKey: key.cacheID)
-                if loaded != palette {
-                    withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+            // Обложка в рамке с паспарту в тон и свечением из самой обложки
+            FramedArtwork(
+                artwork: key,
+                cornerRadius: 20,
+                maxPixel: 600,
+                mat: 10,
+                glowRadius: 24,
+                onPalette: { loaded in
+                    if loaded != palette {
+                        withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+                    }
                 }
-            }
-            .frame(width: 210, height: 210)
-            .shadow(color: Palette.shadow, radius: 20, x: 0, y: 10)
+            )
+            .frame(width: 220, height: 220)
 
             VStack(spacing: 5) {
                 Eyebrow(text: "Найдено Shazam", color: accent)

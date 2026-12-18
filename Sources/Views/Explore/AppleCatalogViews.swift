@@ -276,14 +276,21 @@ private struct ApplePageHeader: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            ArtworkView(artwork: artwork, cornerRadius: round ? 110 : 26, maxPixel: 700, symbol: round ? "music.mic" : "square.stack") { image in
-                let loaded = ArtworkColor.palette(from: image, cacheKey: artwork.cacheID)
-                if loaded != palette {
-                    withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+            // Обложка в рамке с паспарту в тон и свечением из самой обложки
+            FramedArtwork(
+                artwork: artwork,
+                cornerRadius: round ? 115 : 22,
+                maxPixel: 700,
+                symbol: round ? "music.mic" : "square.stack",
+                mat: 10,
+                glowRadius: 26,
+                onPalette: { loaded in
+                    if loaded != palette {
+                        withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+                    }
                 }
-            }
-            .frame(width: 220, height: 220)
-            .shadow(color: (palette?.accent ?? Palette.shadow).opacity(0.35), radius: 28, x: 0, y: 16)
+            )
+            .frame(width: 230, height: 230)
 
             VStack(spacing: 6) {
                 Eyebrow(text: eyebrow, color: (palette?.ink ?? Palette.textSecondary).opacity(0.8))

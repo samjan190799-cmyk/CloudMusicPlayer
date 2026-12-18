@@ -1,14 +1,19 @@
 import SwiftUI
 
-/// «История трека»: когда вы его нашли, сколько раз слушали, откуда он и где лежит.
-/// Окрашена в палитру обложки — у каждого трека своя.
+/// «История трека»: обложка в рамке, «паспорт» песни (как музейная подпись), ваша заметка,
+/// когда вы её нашли, сколько раз слушали, откуда она. Окрашена в палитру обложки — у каждой песни своя.
 struct TrackStoryView: View {
     let track: PlayerTrack
 
     @ObservedObject private var history = ListeningHistory.shared
     @ObservedObject private var playlists = PlaylistManager.shared
     @ObservedObject private var downloads = DownloadManager.shared
+    @ObservedObject private var notes = SongNotes.shared
     @Environment(\.dismiss) private var dismiss
+    /// Заметка в процессе правки
+    @State private var noteDraft = ""
+    @State private var isEditingNote = false
+    @FocusState private var noteFocused: Bool
     @State private var palette: ArtworkPalette? = nil
     @State private var appleSong: AppleMusicSongInfo? = nil
     @State private var appleAlbum: AppleMusicAlbumInfo? = nil
@@ -43,16 +48,19 @@ struct TrackStoryView: View {
                 }
                 .padding(.horizontal, Metrics.screenPadding)
 
+                if !passportRows.isEmpty {
+                    passport
+                        .padding(.horizontal, Metrics.screenPadding)
+                }
+
                 VStack(spacing: 12) {
                     chapter(number: 1, icon: "sparkles", title: "Знакомство", text: acquaintanceText(entry))
                     chapter(number: 2, icon: "repeat", title: "С вами", text: listensText(entry))
-                    chapter(number: 3, icon: sourceIcon, title: "Откуда", text: sourceText)
-                    chapter(number: 4, icon: "music.note.list", title: "В подборках", text: collectionsText)
-                    if let text = albumText {
-                        chapter(number: 5, icon: "opticaldisc", title: "Об альбоме", text: text)
-                    }
-                    if let notes = appleAlbum?.notes, !notes.isEmpty {
-                        chapter(number: albumText == nil ? 5 : 6, icon: "quote.opening", title: "Apple Music об альбоме", text: notes)
+                    noteChapter
+                    chapter(number: 4, icon: sourceIcon, title: "Откуда", text: sourceText)
+                    chapter(number: 5, icon: "music.note.list", title: "В подборках", text: collectionsText)
+                    if let albumNotes = appleAlbum?.notes, !albumNotes.isEmpty {
+                        chapter(number: 6, icon: "quote.opening", title: "Apple Music об альбоме", text: albumNotes)
                     }
                 }
                 .padding(.horizontal, Metrics.screenPadding)
@@ -68,6 +76,9 @@ struct TrackStoryView: View {
         .task {
             await loadAppleMusicStory()
         }
+        .onDisappear {
+            if isEditingNote { saveNote() }
+        }
     }
 
     // MARK: Apple Music
@@ -82,45 +93,164 @@ struct TrackStoryView: View {
         }
     }
 
-    /// «Из альбома «Kamikaze» (2018). Трек 3 из 13. Жанр — хип-хоп. Лейбл: …»
-    private var albumText: String? {
-        guard let song = appleSong else { return nil }
-        var parts: [String] = []
-        if let album = song.album, !album.isEmpty {
-            var line = "Из альбома «\(album)»"
-            if let date = appleAlbum?.releaseDate ?? song.releaseDate {
-                line += " (\(Calendar.current.component(.year, from: date)))"
-            }
-            parts.append(line + ".")
+    // MARK: Паспорт песни
+
+    private struct PassportRow: Identifiable {
+        let label: String
+        let value: String
+        var id: String { label }
+    }
+
+    /// Музейная подпись: альбом, год, жанр, длительность, номер в альбоме, лейбл
+    private var passportRows: [PassportRow] {
+        var rows: [PassportRow] = []
+        if let album = appleSong?.album, !album.isEmpty {
+            rows.append(PassportRow(label: "Альбом", value: album))
         }
-        if let number = song.trackNumber {
+        if let date = appleAlbum?.releaseDate ?? appleSong?.releaseDate {
+            rows.append(PassportRow(label: "Год", value: String(Calendar.current.component(.year, from: date))))
+        }
+        if let genre = appleSong?.genre, !genre.isEmpty {
+            rows.append(PassportRow(label: "Жанр", value: genre))
+        }
+        if let duration = track.duration, duration > 0 {
+            rows.append(PassportRow(label: "Длительность", value: Formatters.time(duration)))
+        }
+        if let number = appleSong?.trackNumber {
             if let count = appleAlbum?.trackCount, count > 0 {
-                parts.append("Трек \(number) из \(count).")
+                rows.append(PassportRow(label: "Трек", value: "\(number) из \(count)"))
             } else {
-                parts.append("Трек \(number).")
+                rows.append(PassportRow(label: "Трек", value: "\(number)"))
             }
-        }
-        if let genre = song.genre, !genre.isEmpty {
-            parts.append("Жанр — \(genre.lowercased()).")
         }
         if let label = appleAlbum?.recordLabel, !label.isEmpty {
-            parts.append("Лейбл: \(label).")
+            rows.append(PassportRow(label: "Лейбл", value: label))
         }
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
+        return rows
+    }
+
+    private var passport: some View {
+        let rows = passportRows
+        return VStack(alignment: .leading, spacing: 9) {
+            Eyebrow(text: "Паспорт песни", color: pagePalette.ink.opacity(0.7))
+            ForEach(rows) { row in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(row.label)
+                        .font(.system(size: 13, weight: .regular, design: .serif))
+                        .foregroundColor(Palette.textSecondary)
+                    Spacer(minLength: 12)
+                    Text(row.value)
+                        .font(.system(size: 14, weight: .semibold, design: .serif))
+                        .foregroundColor(Palette.textPrimary)
+                        .multilineTextAlignment(.trailing)
+                }
+                if row.id != rows.last?.id {
+                    Rectangle()
+                        .fill(pagePalette.ink.opacity(0.12))
+                        .frame(height: 1)
+                }
+            }
+        }
+        .padding(16)
+        .sleeveBackground(pagePalette, cornerRadius: 16)
+    }
+
+    // MARK: Моя заметка
+
+    private var noteChapter: some View {
+        let saved = notes.note(for: track.id)
+        return HStack(alignment: .top, spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(pagePalette.soft)
+                    .frame(width: 38, height: 38)
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(pagePalette.accent)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Eyebrow(text: "Глава 3 · Моя заметка", color: pagePalette.ink.opacity(0.7))
+                if isEditingNote {
+                    TextField("Что для вас значит эта песня? Где и с кем вы её слушали?", text: $noteDraft, axis: .vertical)
+                        .font(.system(size: 16, weight: .regular, design: .serif))
+                        .foregroundColor(Palette.textPrimary)
+                        .lineLimit(3...10)
+                        .focused($noteFocused)
+                    HStack(spacing: 16) {
+                        Button("Сохранить") { saveNote() }
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(pagePalette.accent)
+                        Button("Отмена") {
+                            noteFocused = false
+                            isEditingNote = false
+                        }
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(Palette.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                } else if let saved = saved {
+                    Text(saved)
+                        .font(.system(size: 16, weight: .regular, design: .serif))
+                        .italic()
+                        .foregroundColor(Palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Изменить") { startEditingNote() }
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(pagePalette.accent)
+                        .buttonStyle(.plain)
+                } else {
+                    Text("Здесь может быть ваша история с этой песней.")
+                        .font(.appBody)
+                        .foregroundColor(Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        startEditingNote()
+                    } label: {
+                        Label("Написать заметку", systemImage: "square.and.pencil")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(pagePalette.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .sleeveBackground(pagePalette, cornerRadius: 16)
+    }
+
+    private func startEditingNote() {
+        noteDraft = notes.note(for: track.id) ?? ""
+        isEditingNote = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { noteFocused = true }
+    }
+
+    private func saveNote() {
+        notes.setNote(noteDraft, for: track.id)
+        noteFocused = false
+        isEditingNote = false
+        HapticManager.shared.triggerSelection()
     }
 
     // MARK: Обложка
 
+    /// Обложка в рамке с паспарту и свечением из самой обложки
     private var cover: some View {
-        let key = track.artworkKey
-        return ArtworkView(artwork: key, cornerRadius: 18, maxPixel: 700) { image in
-            let loaded = ArtworkColor.palette(from: image, cacheKey: key.cacheID)
-            if loaded != palette {
-                withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+        FramedArtwork(
+            artwork: track.artworkKey,
+            cornerRadius: 18,
+            maxPixel: 700,
+            mat: 10,
+            glowRadius: 24,
+            onPalette: { loaded in
+                if loaded != palette {
+                    withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+                }
             }
-        }
-        .frame(width: 210, height: 210)
-        .shadow(color: pagePalette.accent.opacity(0.35), radius: 28, x: 0, y: 16)
+        )
+        .frame(width: 220, height: 220)
     }
 
     // MARK: Главы

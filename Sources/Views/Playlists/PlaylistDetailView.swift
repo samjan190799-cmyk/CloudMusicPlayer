@@ -9,6 +9,7 @@ struct PlaylistDetailView: View {
     @ObservedObject private var status = PlaybackStatus.shared
     @Environment(\.dismiss) private var dismiss
 
+    @AppStorage(ArtworkStyle.framesKey) private var artworkFrames = true
     @State private var selectedPhoto: PhotosPickerItem? = nil
     @State private var showPhotoPicker = false
     @State private var showRename = false
@@ -118,8 +119,18 @@ struct PlaylistDetailView: View {
         return List {
             VStack(spacing: 22) {
                 VStack(spacing: 14) {
-                    PlaylistArtwork(playlist: playlist, cornerRadius: 16)
-                        .frame(width: 220, height: 220)
+                    // Обложка в рамке с паспарту в тон плейлиста (Настройки → Обложки)
+                    PlaylistArtwork(playlist: playlist, cornerRadius: artworkFrames ? 11 : 16)
+                        .padding(artworkFrames ? 9 : 0)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(artworkFrames ? pagePalette.soft : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(pagePalette.accent.opacity(artworkFrames ? 0.5 : 0), lineWidth: 1)
+                        )
+                        .frame(width: 230, height: 230)
                         .shadow(color: pagePalette.accent.opacity(0.3), radius: 26, x: 0, y: 14)
 
                     VStack(spacing: 4) {

@@ -855,14 +855,20 @@ struct MusicCollectionView: View {
         let key = coverKey
 
         return VStack(spacing: 16) {
-            ArtworkView(artwork: key, cornerRadius: 16, maxPixel: 700) { image in
-                let loaded = ArtworkColor.palette(from: image, cacheKey: key.cacheID)
-                if loaded != palette {
-                    withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+            // Обложка в рамке с паспарту в тон и свечением из самой обложки
+            FramedArtwork(
+                artwork: key,
+                cornerRadius: 18,
+                maxPixel: 700,
+                mat: 10,
+                glowRadius: 26,
+                onPalette: { loaded in
+                    if loaded != palette {
+                        withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+                    }
                 }
-            }
-            .frame(width: 236, height: 236)
-            .shadow(color: (pagePalette?.accent ?? Palette.shadow).opacity(0.35), radius: 28, x: 0, y: 16)
+            )
+            .frame(width: 240, height: 240)
 
             VStack(spacing: 6) {
                 let eyebrow = eyebrowText
@@ -1134,14 +1140,21 @@ struct MusicArtistView: View {
         let key = coverKey
 
         return VStack(spacing: 16) {
-            ArtworkView(artwork: key, cornerRadius: 95, maxPixel: 500, symbol: "music.mic") { image in
-                let loaded = ArtworkColor.palette(from: image, cacheKey: key.cacheID)
-                if loaded != palette {
-                    withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+            // Обложка в рамке с паспарту в тон и свечением из самой обложки
+            FramedArtwork(
+                artwork: key,
+                cornerRadius: 100,
+                maxPixel: 500,
+                symbol: "music.mic",
+                mat: 8,
+                glowRadius: 24,
+                onPalette: { loaded in
+                    if loaded != palette {
+                        withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+                    }
                 }
-            }
-            .frame(width: 190, height: 190)
-            .shadow(color: (pagePalette?.accent ?? Palette.shadow).opacity(0.35), radius: 28, x: 0, y: 16)
+            )
+            .frame(width: 200, height: 200)
 
             VStack(spacing: 6) {
                 Eyebrow(text: "Исполнитель", color: (pagePalette?.ink ?? Palette.textSecondary).opacity(0.8))

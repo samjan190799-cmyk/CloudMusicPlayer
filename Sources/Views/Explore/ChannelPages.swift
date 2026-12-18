@@ -199,14 +199,21 @@ struct YouTubeChannelView: View {
         let key = coverKey
 
         return VStack(spacing: 16) {
-            ArtworkView(artwork: key, cornerRadius: 85, maxPixel: 450, symbol: "music.mic") { image in
-                let loaded = ArtworkColor.palette(from: image, cacheKey: key.cacheID)
-                if loaded != palette {
-                    withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+            // Обложка в рамке с паспарту в тон и свечением из самой обложки
+            FramedArtwork(
+                artwork: key,
+                cornerRadius: 90,
+                maxPixel: 450,
+                symbol: "music.mic",
+                mat: 8,
+                glowRadius: 22,
+                onPalette: { loaded in
+                    if loaded != palette {
+                        withAnimation(.easeInOut(duration: 0.5)) { palette = loaded }
+                    }
                 }
-            }
-            .frame(width: 170, height: 170)
-            .shadow(color: (pagePalette?.accent ?? Palette.shadow).opacity(0.35), radius: 28, x: 0, y: 16)
+            )
+            .frame(width: 180, height: 180)
 
             VStack(spacing: 6) {
                 Eyebrow(text: isTopic ? "Музыка исполнителя на YouTube" : "Канал", color: (pagePalette?.ink ?? Palette.textSecondary).opacity(0.8))

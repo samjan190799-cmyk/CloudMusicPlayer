@@ -30,6 +30,11 @@ struct HomeView: View {
         playlists.playlists.first(where: { $0.id == PlaylistManager.favoritesUUID })
     }
 
+    /// Когда меняется, из чего выбирать, — «Песня дня» выбирается заново (если её ещё нет)
+    private var songOfDaySignature: String {
+        "\(store.tracks.count)|\(history.entries.count)|\(favorites?.tracks.count ?? 0)"
+    }
+
     var body: some View {
         NavigationStack {
             let allTracks = library
@@ -57,6 +62,15 @@ struct HomeView: View {
                 .padding(.bottom, 24)
             }
             .scrollIndicators(.hidden)
+            .task(id: songOfDaySignature) {
+                SongOfDay.shared.refresh()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+                SongOfDay.shared.refresh()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                SongOfDay.shared.refresh()
+            }
             .background(AppBackground(glow: status.hasTrack && dynamicColor ? artwork.palette.soft : nil))
             .hiddenNavigationBar()
             .createPlaylistAlert(isPresented: $showCreatePlaylist)
@@ -88,6 +102,8 @@ struct HomeView: View {
             MyWaveHero {
                 playDailyMix(library: library)
             }
+        case .songOfDay:
+            SongOfDayCard()
         case .radio:
             RadioSection()
         case .releases:
@@ -553,6 +569,7 @@ private struct OnboardingRow: View {
 /// Разделы главной, которые можно переставлять («Настроить главную»)
 enum HomeSection: String, CaseIterable, Identifiable {
     case wave
+    case songOfDay
     case radio
     case releases
     case quickTiles
@@ -567,6 +584,7 @@ enum HomeSection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .wave: return "Моя волна"
+        case .songOfDay: return "Песня дня"
         case .radio: return "Радио"
         case .releases: return "Новое у ваших исполнителей"
         case .quickTiles: return "Избранное, скачанное и импорт"
@@ -581,6 +599,7 @@ enum HomeSection: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .wave: return "waveform"
+        case .songOfDay: return "sun.max"
         case .radio: return "dot.radiowaves.left.and.right"
         case .releases: return "bell.badge"
         case .quickTiles: return "square.grid.2x2"

@@ -13,6 +13,7 @@ struct SettingsView: View {
     @AppStorage(MotionArtwork.settingKey) private var motionArtwork = true
     @AppStorage("autoDownloadFavorites") private var autoDownloadFavorites = true
     @AppStorage(AudioPlayerManager.crossfadeKey) private var crossfadeSeconds: Double = 6
+    @AppStorage(AudioPlayerManager.songGapKey) private var songGapSeconds: Double = 0
     @AppStorage(AudioLevelMeter.normalizeKey) private var normalizeVolume = true
     @AppStorage(TrackPlaqueOverlay.settingKey) private var trackPlaque = true
     @AppStorage(ArtworkStyle.framesKey) private var artworkFrames = true
@@ -215,6 +216,28 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
+            }
+            .onChange(of: crossfadeSeconds) { value in
+                if value > 0 { songGapSeconds = 0 }
+            }
+            SettingsDivider()
+            HStack(spacing: 12) {
+                SettingsLabel(
+                    title: "Тишина между песнями",
+                    subtitle: "Песня отзвучит, пара секунд тишины — и следующая. Вместо плавного перехода"
+                )
+                Spacer(minLength: 8)
+                Picker("Тишина между песнями", selection: $songGapSeconds) {
+                    Text("Выкл").tag(0.0)
+                    Text("2 с").tag(2.0)
+                    Text("3 с").tag(3.0)
+                    Text("5 с").tag(5.0)
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+            }
+            .onChange(of: songGapSeconds) { value in
+                if value > 0 { crossfadeSeconds = 0 }
             }
             SettingsDivider()
             Toggle(isOn: $normalizeVolume) {
