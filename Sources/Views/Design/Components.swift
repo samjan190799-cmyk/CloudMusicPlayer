@@ -113,6 +113,7 @@ struct TrackRow<Accessory: View>: View {
                 maxPixel: 170,
                 mat: 0,
                 glowRadius: 8,
+                glowOpacity: 0.6,
                 onPalette: { coverPalette = $0 }
             ) {
                 if isCurrent {

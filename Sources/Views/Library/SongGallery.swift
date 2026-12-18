@@ -10,9 +10,6 @@ struct GalleryCard: View {
     let isPlaying: Bool
 
     @Environment(\.accent) private var accent
-    @AppStorage(ArtworkStyle.glowKey) private var glow = true
-    /// Цвет самой обложки: рамка и свечение у каждой работы свои
-    @State private var palette: ArtworkPalette? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -24,26 +21,24 @@ struct GalleryCard: View {
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 
-    /// Рамка: тонкий кант, широкое паспарту и обложка внутри
+    /// Рамка: широкое паспарту в тон обложки, обложка внутри, под ней — свечение из самой обложки
     private var frame: some View {
         ZStack(alignment: .bottomTrailing) {
-            ArtworkView(artwork: artwork, cornerRadius: 2, maxPixel: 500, symbol: "music.note") { image in
-                let loaded = ArtworkColor.palette(from: image, cacheKey: artwork.cacheID)
-                if loaded != palette {
-                    withAnimation(.easeOut(duration: 0.35)) { palette = loaded }
-                }
-            }
-                .aspectRatio(1, contentMode: .fit)
-                .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Palette.backgroundRaised)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(isCurrent ? accent : (palette?.accent.opacity(0.4) ?? Palette.stroke), lineWidth: isCurrent ? 2.5 : 1)
-                )
-                .shadow(color: glow ? (palette?.accent.opacity(0.42) ?? Palette.shadow) : Palette.shadow, radius: 14, x: 0, y: 8)
+            FramedArtwork(
+                artwork: artwork,
+                cornerRadius: 5,
+                maxPixel: 500,
+                symbol: "music.note",
+                mat: 10,
+                glowRadius: 14,
+                alwaysFramed: true
+            )
+            .aspectRatio(1, contentMode: .fit)
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(accent, lineWidth: 2.5)
+                    .opacity(isCurrent ? 1 : 0)
+            )
 
             if isCurrent {
                 PlayingBars(isAnimating: isPlaying, color: .white, height: 12)
