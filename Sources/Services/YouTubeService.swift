@@ -89,6 +89,17 @@ class YouTubeService: ObservableObject {
     private var musicSearchFailure: String?
     /// Для самопроверки: причина последней неудачи поиска YouTube Music
     var lastMusicSearchFailure: String? { cacheLock.withLock { musicSearchFailure } }
+    /// Как получена ссылка на звук (videoId → «1.2 с, быстрый путь»), защищено cacheLock
+    private var resolveNotes: [String: String] = [:]
+    /// Для самопроверки: сколько заняло и каким путём получена ссылка на звук этой песни
+    func resolveNote(for videoId: String) -> String? { cacheLock.withLock { resolveNotes[videoId] } }
+    private func noteResolve(_ videoId: String, _ started: Date, _ path: String) {
+        let text = String(format: "%.1f с, ", Date().timeIntervalSince(started)) + path
+        cacheLock.withLock {
+            if resolveNotes.count > 200 { resolveNotes.removeAll() }
+            resolveNotes[videoId] = text
+        }
+    }
     private let streamTTL: TimeInterval = 3600 // 1 час (ссылки googlevideo живут от 2 до 6 часов)
     // Ожидающие завершения извлечения (videoId -> колбэки), защищено cacheLock
     private var pendingAudioRequests: [String: [(URL?) -> Void]] = [:]
@@ -999,6 +1010,14 @@ class YouTubeService: ObservableObject {
             seen.insert(track.id)
             tracks.append(track)
         }
+        if tracks.isEmpty {
+            // Пустой ответ: записываем, что в нём было — элементы без длительности или вовсе ничего
+            let note = items.isEmpty
+                ? "в ответе нет песен (разделы: \(root.keys.sorted().joined(separator: ", ")))"
+                : "в ответе \(items.count) элементов, но ни у одного нет длительности"
+            print("YouTubeService: поиск YouTube Music пуст — \(note)")
+            cacheLock.withLock { musicSearchFailure = note }
+        }
         rememberTracks(tracks)
         return (tracks, tokens.first)
     }
@@ -1160,6 +1179,7 @@ class YouTubeService: ObservableObject {
             if let url = await fetchAudioURLViaInnerTubePlayer(videoId: videoId) {
                 cacheLock.withLock { fastPathFailures = 0 }
                 print("YouTubeService: ⏱ ссылка за \(elapsed()) с (быстрый путь): \(videoId)")
+                noteResolve(videoId, started, "быстрый путь")
                 return url
             }
             cacheLock.withLock {
@@ -1173,12 +1193,16 @@ class YouTubeService: ObservableObject {
         }
         if let url = await extractAudioURL(for: videoId, timeout: 20) {
             print("YouTubeService: ✅ Аудио URL через YouTubeKit: \(videoId) (⏱ \(elapsed()) с)")
+            noteResolve(videoId, started, fastFirst ? "YouTubeKit после неудачи быстрого пути" : "YouTubeKit (быстрый путь на паузе)")
             return url
         }
         // Официальные клипы лейблов YouTubeKit часто не отдаёт (extractError) — пробуем /player, если ещё не пробовали
         guard !fastFirst else { return nil }
         let url = await fetchAudioURLViaInnerTubePlayer(videoId: videoId)
-        if url != nil { print("YouTubeService: ⏱ ссылка за \(elapsed()) с (резервный клиент): \(videoId)") }
+        if url != nil {
+            print("YouTubeService: ⏱ ссылка за \(elapsed()) с (резервный клиент): \(videoId)")
+            noteResolve(videoId, started, "резервный клиент")
+        }
         return url
     }
 

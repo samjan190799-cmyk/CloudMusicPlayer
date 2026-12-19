@@ -237,6 +237,7 @@ final class AppSelfTest: ObservableObject {
         var noAnswer = 0
         var empty = 0
         var rescued = 0
+        var screenFound = 0
         var lastError: String? = nil
         for query in Self.queries {
             guard picked.count < Self.marathonLength + 2 else { break }
@@ -255,7 +256,21 @@ final class AppSelfTest: ObservableObject {
                 noAnswer += 1
                 continue
             }
-            if answer.tracks.isEmpty { empty += 1 }
+            if answer.tracks.isEmpty {
+                empty += 1
+                lastError = YouTubeService.shared.lastMusicSearchFailure ?? lastError
+                // Тот же запрос разбором экрана поиска: он оставляет песни и без длительности
+                if let screen = await YouTubeMusicAPI.search(query: query, scope: .songs),
+                   let item = screen.items.first(where: {
+                       ($0.kind == .song || $0.kind == .video) && !seen.contains($0.id)
+                           && ($0.duration == 0 || ($0.duration >= 120 && $0.duration <= 420))
+                   }) {
+                    seen.insert(item.id)
+                    picked.append(item.youTubeTrack)
+                    screenFound += 1
+                }
+                continue
+            }
             if let song = answer.tracks.first(where: { $0.duration >= 120 && $0.duration <= 420 && !seen.contains($0.id) }) {
                 seen.insert(song.id)
                 picked.append(song)
@@ -266,7 +281,11 @@ final class AppSelfTest: ObservableObject {
             note += "; без ответа: \(noAnswer)"
             if let error = lastError { note += " (\(error))" }
         }
-        if empty > 0 { note += "; пустых ответов: \(empty)" }
+        if empty > 0 {
+            note += "; пустых ответов: \(empty)"
+            if let error = lastError, noAnswer == 0 { note += " (\(error))" }
+            note += "; разбором экрана поиска найдено: \(screenFound)"
+        }
         if rescued > 0 { note += "; нашлось только без идентификатора посетителя: \(rescued) — сбросьте сессию YouTube в «Журнале воспроизведения»" }
         searchNote = note
         return picked
@@ -405,6 +424,9 @@ final class AppSelfTest: ObservableObject {
             let how = index == 0 ? "первая" : (viaNaturalEnd ? "сама после конца прошлой" : "«вперёд»")
             var network = ""
             if let mbps = player.networkMbps { network = ", сеть ≈ \(Self.f(mbps)) Мбит/с" }
+            if index == 0 || startSeconds > 4, let note = YouTubeService.shared.resolveNote(for: song.id) {
+                network += ", ссылка: \(note)"
+            }
             check(
                 advanced >= 4.5,
                 "Песня \(index + 1): \(title)",
@@ -487,11 +509,13 @@ final class AppSelfTest: ObservableObject {
             return
         }
         let alreadyCached = CacheManager.shared.isCached(trackId: track.id)
-        let cached = await waitFor(40) { CacheManager.shared.isCached(trackId: track.id) }
+        let waitStart = Date()
+        let cached = await waitFor(150) { CacheManager.shared.isCached(trackId: track.id) }
+        let waited = Date().timeIntervalSince(waitStart)
         if cached {
-            check(true, "Кэш песни", alreadyCached ? "уже была в кэше" : "сохранилась в кэш после прослушивания")
+            check(true, "Кэш песни", alreadyCached ? "уже была в кэше" : "сохранилась в кэш через \(Int(waited + 30)) с после начала прослушивания")
         } else {
-            record("Кэш песни", .warning, "за 40 с не сохранилась (загрузок в кэш: \(CacheManager.shared.activeCachingCount))")
+            record("Кэш песни", .warning, "за 3 минуты не сохранилась (загрузок в кэш: \(CacheManager.shared.activeCachingCount)) — YouTube медленно отдаёт файл целиком")
         }
     }
 

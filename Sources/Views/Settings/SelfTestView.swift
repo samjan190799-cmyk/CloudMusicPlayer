@@ -40,7 +40,7 @@ struct SelfTestView: View {
                 .font(.appBody)
                 .foregroundColor(Palette.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Около 5 минут, без звука. Нужен интернет. Текущая очередь заменится; история и настройки вернутся как были.")
+            Text("5–8 минут, без звука. Нужен интернет. Текущая очередь заменится; история и настройки вернутся как были.")
                 .font(.appCaption)
                 .foregroundColor(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
