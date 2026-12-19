@@ -694,6 +694,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
         cancelCrossfade()
         cancelSongGap()
         advanceOnResume = false
+        // Загрузки в кэш прошлых песен больше не нужны — вся сеть новой песне
+        cacheWork?.cancel()
+        cacheWork = nil
+        CacheManager.shared.cancelCaching(except: track.id)
         startBackgroundTask()
         playbackState = .loading
         currentTime = 0.0
@@ -847,18 +851,30 @@ class AudioPlayerManager: NSObject, ObservableObject {
         return track.googleFileId != nil || name.contains("Google") || name.contains("Яндекс") || name.contains("Yandex") || name.contains("Telegram")
     }
 
+    /// Через сколько секунд после старта песня начинает кэшироваться. Пропущенные раньше не качаются вовсе,
+    /// а звучащая сначала набирает свой буфер — вторая загрузка того же потока ей не мешает
+    static let cacheDelay: TimeInterval = 20
+    /// Отложенный запуск кэширования текущей песни
+    private var cacheWork: DispatchWorkItem?
+
     private func triggerCaching(for track: PlayerTrack) {
         if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
             // Длинные записи (миксы, аудиокниги) не кэшируем: файл огромный, кэш ограничен 100 МБ и
             // сразу вычистит его, а вторая полная загрузка того же потока мешает самому воспроизведению
             let seconds = track.duration ?? 0
             guard track.sourceName != "Аудиокниги", seconds > 0, seconds <= 8 * 60 else { return }
-            CacheManager.shared.cacheTrack(
-                trackId: track.id,
-                title: track.title,
-                source: .youtube,
-                size: 0
-            )
+            cacheWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, self.currentTrack?.id == track.id else { return }
+                CacheManager.shared.cacheTrack(
+                    trackId: track.id,
+                    title: track.title,
+                    source: .youtube,
+                    size: 0
+                )
+            }
+            cacheWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.cacheDelay, execute: work)
         }
     }
 

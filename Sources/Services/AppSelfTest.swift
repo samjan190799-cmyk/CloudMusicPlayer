@@ -1,0 +1,573 @@
+import Foundation
+import AVFoundation
+import Darwin
+
+/// Самопроверка приложения: настоящий плеер, YouTube, локальный прокси, кэш, радио, тексты и данные — по шагам с отчётом.
+///
+/// Главное — «марафон»: 8 песен подряд (переключение «вперёд» и естественный конец песни). У каждой меряется время
+/// старта, идёт ли звук без остановок, память и открытые соединения прокси — песни не должны тормозить через 5–6 штук.
+///
+/// Запуск: Настройки → «Проверка приложения» (на телефоне: без звука, история и настройки возвращаются как были)
+/// или аргумент `-SelfTest` — так её гоняет CI в симуляторе iPhone (полный режим: ещё избранное, плейлисты,
+/// скачивание и регион; в конце приложение завершается с кодом 0 или 1).
+/// Вывод в консоль: строки `SELFTEST ✅/❌/⚠️ …` и итог `SELFTEST DONE passed=… failed=… warnings=…`.
+@MainActor
+final class AppSelfTest: ObservableObject {
+    static let shared = AppSelfTest()
+    static let launchArgument = "-SelfTest"
+    static let marathonLength = 8
+
+    enum Outcome {
+        case passed, failed, warning
+    }
+
+    struct Step: Identifiable {
+        let id = UUID()
+        let name: String
+        let outcome: Outcome
+        let detail: String
+    }
+
+    @Published private(set) var steps: [Step] = []
+    @Published private(set) var isRunning = false
+    @Published private(set) var stage = ""
+    @Published private(set) var finishedAt: Date?
+
+    var passedCount: Int { steps.filter { $0.outcome == .passed }.count }
+    var failedCount: Int { steps.filter { $0.outcome == .failed }.count }
+    var warningCount: Int { steps.filter { $0.outcome == .warning }.count }
+
+    private let player = AudioPlayerManager.shared
+
+    private init() {}
+
+    // MARK: Запуск
+
+    /// Запущено с аргументом `-SelfTest` (CI в симуляторе): полный прогон и выход с кодом результата
+    nonisolated static var isLaunchRequested: Bool {
+        ProcessInfo.processInfo.arguments.contains(launchArgument)
+    }
+
+    func runFromLaunchArgument() async {
+        // Даём приложению запуститься (история, медиатека, сессия)
+        await sleepFor(3)
+        await run(full: true)
+        fflush(stdout)
+        await sleepFor(1)
+        exit(failedCount > 0 ? 1 : 0)
+    }
+
+    /// Прогнать все проверки. `full` — ещё и шаги, меняющие данные (избранное, плейлист, скачивание, регион)
+    func run(full: Bool) async {
+        guard !isRunning else { return }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        isRunning = true
+        steps = []
+        finishedAt = nil
+        print("SELFTEST START mode=\(full ? "full" : "device") memory=\(Int(Self.memoryMB())) MB")
+
+        let saved = SavedState(player: player)
+        let savedHistory = ListeningHistory.shared.entries
+        prepareSettings()
+
+        stage = "Поиск песен на YouTube"
+        let found = await pickSongs()
+        check(found.count >= 6, "Поиск песен YouTube Music", "найдено подходящих: \(found.count) из \(Self.marathonLength)")
+
+        if found.count >= 2 {
+            let songs = found.map { AppleSongPlayback.shared.playerTrack(for: $0) }
+            await marathon(songs)
+            await playbackControls()
+            await longListenAndCache()
+            await equalizerCheck()
+            await songGapCheck(songs)
+            await repeatOneCheck()
+            historyCheck(songs)
+            notesCheck(songs[0])
+            if full {
+                favoritesCheck(songs[0])
+                playlistCheck(songs[0])
+                await downloadCheck(found[0])
+            }
+        }
+
+        stage = "Тексты песен"
+        await lyricsCheck()
+        stage = "Эфирное радио"
+        await liveRadioCheck()
+        songOfDayCheck()
+        if full { regionCheck() }
+
+        // Конец: тишина и всё как было
+        if player.playbackState == .playing { player.togglePlayPause() }
+        saved.restore(to: player)
+        if !full {
+            // История записывается чуть позже смены трека — ждём и возвращаем как было
+            await sleepFor(1)
+            ListeningHistory.shared.restore(savedHistory)
+            SongOfDay.shared.refresh()
+        }
+
+        stage = ""
+        isRunning = false
+        finishedAt = Date()
+        print("SELFTEST DONE passed=\(passedCount) failed=\(failedCount) warnings=\(warningCount) memory=\(Int(Self.memoryMB())) MB")
+    }
+
+    /// Отчёт текстом — скопировать и прислать
+    var report: String {
+        var lines = ["Проверка CloudPlayer: ✅ \(passedCount)  ❌ \(failedCount)  ⚠️ \(warningCount)"]
+        for step in steps {
+            lines.append("\(Self.mark(step.outcome)) \(step.name) — \(step.detail)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func mark(_ outcome: Outcome) -> String {
+        switch outcome {
+        case .passed: return "✅"
+        case .failed: return "❌"
+        case .warning: return "⚠️"
+        }
+    }
+
+    // MARK: Настройки на время проверки
+
+    /// Что проверка меняет на время прогона и возвращает в конце
+    private struct SavedState {
+        let isMuted: Bool
+        let repeatMode: RepeatMode
+        let shuffle: Bool
+        let crossfade: Any?
+        let gap: Any?
+
+        init(player: AudioPlayerManager) {
+            isMuted = player.isMuted
+            repeatMode = player.repeatMode
+            shuffle = player.isShuffleEnabled
+            crossfade = UserDefaults.standard.object(forKey: AudioPlayerManager.crossfadeKey)
+            gap = UserDefaults.standard.object(forKey: AudioPlayerManager.songGapKey)
+        }
+
+        @MainActor
+        func restore(to player: AudioPlayerManager) {
+            player.repeatMode = repeatMode
+            if player.isShuffleEnabled != shuffle { player.toggleShuffle() }
+            player.isMuted = isMuted
+            Self.put(crossfade, AudioPlayerManager.crossfadeKey)
+            Self.put(gap, AudioPlayerManager.songGapKey)
+        }
+
+        private static func put(_ value: Any?, _ key: String) {
+            if let value = value {
+                UserDefaults.standard.set(value, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+    }
+
+    /// Без звука, по порядку, без повтора, без плавного перехода и тишины — шаги предсказуемы
+    private func prepareSettings() {
+        player.isMuted = true
+        player.repeatMode = .none
+        if player.isShuffleEnabled { player.toggleShuffle() }
+        UserDefaults.standard.set(0.0, forKey: AudioPlayerManager.crossfadeKey)
+        UserDefaults.standard.set(0.0, forKey: AudioPlayerManager.songGapKey)
+    }
+
+    // MARK: Песни для проверки
+
+    private static let queries = [
+        "Imagine Dragons Believer", "Coldplay Viva La Vida", "Dua Lipa Levitating", "The Weeknd Blinding Lights",
+        "Adele Rolling in the Deep", "Ed Sheeran Shape of You", "Linkin Park Numb", "Daft Punk Get Lucky",
+        "Shakira Waka Waka", "Queen Don't Stop Me Now", "Eminem Lose Yourself", "Rihanna Umbrella"
+    ]
+
+    /// Разные песни обычной длины (2–7 минут) из поиска YouTube Music
+    private func pickSongs() async -> [YouTubeTrack] {
+        var picked: [YouTubeTrack] = []
+        var seen = Set<String>()
+        for query in Self.queries {
+            guard picked.count < Self.marathonLength else { break }
+            guard let result = await YouTubeService.shared.searchMusicSongs(query: query) else { continue }
+            if let song = result.tracks.first(where: { $0.duration >= 120 && $0.duration <= 420 && !seen.contains($0.id) }) {
+                seen.insert(song.id)
+                picked.append(song)
+            }
+        }
+        return picked
+    }
+
+    // MARK: Марафон
+
+    private func marathon(_ songs: [PlayerTrack]) async {
+        var starts: [Double] = []
+        var memory: [Double] = []
+        var played = 0
+
+        for (index, song) in songs.enumerated() {
+            stage = "Марафон: песня \(index + 1) из \(songs.count)"
+            let viaNaturalEnd = index > 0 && index % 2 == 0
+            if index == 0 {
+                player.play(track: song, in: songs)
+            } else if viaNaturalEnd {
+                // Прошлую песню «дослушиваем»: перематываем к концу и ждём, что эта включится сама
+                player.seek(to: max(player.duration - 3, 0))
+                let switched = await waitFor(25) { self.player.currentTrack?.id == song.id }
+                if !switched {
+                    check(false, "Песня \(index + 1): переход после конца прошлой", "за 25 с следующая не включилась (\(stateText))")
+                    player.jumpToQueueTrack(id: song.id)
+                }
+            } else {
+                player.nextTrack()
+            }
+
+            let began = Date()
+            let started = await waitFor(30) {
+                self.player.currentTrack?.id == song.id && self.player.playbackState == .playing && self.player.currentTime >= 1
+            }
+            let startSeconds = Date().timeIntervalSince(began)
+            let title = "«\(song.title.prefix(40))»"
+            guard started else {
+                check(false, "Песня \(index + 1): \(title)", "не заиграла за 30 с (\(stateText))")
+                continue
+            }
+            played += 1
+
+            // Звук идёт без остановок: за 6 с позиция должна уйти вперёд почти на 6 с
+            let from = player.currentTime
+            let listenStart = Date()
+            var stalls = 0
+            var wasBuffering = false
+            while Date().timeIntervalSince(listenStart) < 6 {
+                await sleepFor(0.25)
+                if player.isBuffering && !wasBuffering { stalls += 1 }
+                wasBuffering = player.isBuffering
+            }
+            let advanced = player.currentTime - from
+            let mb = Self.memoryMB()
+            starts.append(startSeconds)
+            memory.append(mb)
+            let how = index == 0 ? "первая" : (viaNaturalEnd ? "сама после конца прошлой" : "«вперёд»")
+            check(
+                advanced >= 4.5,
+                "Песня \(index + 1): \(title)",
+                "старт \(Self.f(startSeconds)) с (\(how)), звук +\(Self.f(advanced)) с за 6 с, остановок: \(stalls), "
+                    + "память \(Int(mb)) МБ, соединений прокси: \(StreamProxy.shared.openConnectionCount), "
+                    + "загрузок в кэш: \(CacheManager.shared.activeCachingCount)"
+            )
+        }
+
+        guard played >= 6 else {
+            check(false, "Марафон", "сыграло \(played) из \(songs.count)")
+            return
+        }
+        let early = Self.median(Array(starts.prefix(3)))
+        let late = Self.median(Array(starts.suffix(3)))
+        check(late <= max(early * 2.5, early + 4), "Марафон: старт не замедляется к концу",
+              "первые три — \(Self.f(early)) с, последние три — \(Self.f(late)) с")
+        let base = memory.count > 1 ? memory[1] : memory[0]
+        let growth = (memory.last ?? base) - base
+        check(growth < 80, "Марафон: память не растёт", "со 2-й по последнюю песню: \(growth >= 0 ? "+" : "")\(Int(growth)) МБ (сейчас \(Int(memory.last ?? 0)) МБ)")
+        let connections = StreamProxy.shared.openConnectionCount
+        check(connections <= 6, "Марафон: соединения прокси не копятся", "открыто: \(connections)")
+        let caching = CacheManager.shared.activeCachingCount
+        check(caching <= 1, "Марафон: загрузки в кэш не копятся", "идёт загрузок: \(caching)")
+    }
+
+    // MARK: Управление
+
+    private func playbackControls() async {
+        stage = "Пауза, перемотка, назад"
+        guard await ensurePlaying() else {
+            check(false, "Пауза и продолжение", "нечего проверять — ничего не играет (\(stateText))")
+            return
+        }
+
+        player.togglePlayPause()
+        await sleepFor(1)
+        let pausedAt = player.currentTime
+        await sleepFor(2)
+        check(player.playbackState == .paused && abs(player.currentTime - pausedAt) < 0.6,
+              "Пауза", "позиция стоит: \(Self.f(pausedAt)) → \(Self.f(player.currentTime)) с")
+
+        player.togglePlayPause()
+        let resumed = await waitFor(10) { self.player.playbackState == .playing && self.player.currentTime > pausedAt + 1.5 }
+        check(resumed, "Продолжение после паузы", resumed ? "звук пошёл дальше с \(Self.f(pausedAt)) с" : "не продолжилось (\(stateText))")
+
+        let target = min(60, max(player.duration - 25, 5))
+        player.seek(to: target)
+        let seeked = await waitFor(12) {
+            self.player.playbackState == .playing && self.player.currentTime >= target + 1 && self.player.currentTime < target + 12
+        }
+        check(seeked, "Перемотка", seeked ? "на \(Int(target)) с — играет с \(Self.f(player.currentTime)) с" : "не перемоталось (\(stateText))")
+
+        player.previousTrack()
+        let restarted = await waitFor(10) { self.player.playbackState == .playing && self.player.currentTime < 4 }
+        check(restarted, "«Назад» — песня сначала", restarted ? "играет с начала" : "не вернулось к началу (\(stateText))")
+    }
+
+    /// 30 секунд подряд без остановок, а потом песня сама кэшируется (через 20 с прослушивания)
+    private func longListenAndCache() async {
+        stage = "30 секунд без остановок и кэш"
+        guard await ensurePlaying(), let track = player.currentTrack else {
+            check(false, "30 секунд без остановок", "ничего не играет (\(stateText))")
+            return
+        }
+        let from = player.currentTime
+        let start = Date()
+        var stalls = 0
+        var wasBuffering = false
+        while Date().timeIntervalSince(start) < 30 {
+            await sleepFor(0.5)
+            if player.isBuffering && !wasBuffering { stalls += 1 }
+            wasBuffering = player.isBuffering
+        }
+        let advanced = player.currentTime - from
+        check(advanced >= 27, "30 секунд без остановок", "звук +\(Self.f(advanced)) с за 30 с, остановок: \(stalls)")
+
+        let alreadyCached = CacheManager.shared.isCached(trackId: track.id)
+        let cached = await waitFor(40) { CacheManager.shared.isCached(trackId: track.id) }
+        if cached {
+            check(true, "Кэш песни", alreadyCached ? "уже была в кэше" : "сохранилась в кэш после прослушивания")
+        } else {
+            record("Кэш песни", .warning, "за 40 с не сохранилась (загрузок в кэш: \(CacheManager.shared.activeCachingCount))")
+        }
+    }
+
+    private func equalizerCheck() async {
+        stage = "Эквалайзер"
+        guard await ensurePlaying() else { return }
+        let eq = Equalizer.shared
+        let wasEnabled = eq.isEnabled
+        let wasPreset = eq.presetID
+        if let rock = EQPreset.preset(id: "rock") { eq.select(rock) }
+        let from = player.currentTime
+        await sleepFor(4)
+        let advanced = player.currentTime - from
+        check(advanced >= 3, "Эквалайзер включён — звук идёт", "+\(Self.f(advanced)) с за 4 с")
+        if wasPreset == EQPreset.customID {
+            eq.selectCustom()
+        } else {
+            eq.select(EQPreset.preset(id: wasPreset) ?? EQPreset.flat)
+        }
+        eq.setEnabled(wasEnabled)
+    }
+
+    /// Тишина 2 с между песнями: песня кончилась → пауза → следующая
+    private func songGapCheck(_ songs: [PlayerTrack]) async {
+        stage = "Тишина между песнями"
+        let pair = [songs[0], songs[1]]
+        player.play(track: pair[0], in: pair)
+        guard await waitFor(30, { self.player.currentTrack?.id == pair[0].id && self.player.playbackState == .playing && self.player.currentTime >= 1 }) else {
+            check(false, "Тишина между песнями", "песня не заиграла (\(stateText))")
+            return
+        }
+        UserDefaults.standard.set(2.0, forKey: AudioPlayerManager.songGapKey)
+        player.seek(to: max(player.duration - 2, 0))
+        let gapStarted = await waitFor(15) { self.player.isInSongGap }
+        let gapAt = Date()
+        let switched = await waitFor(15) { self.player.currentTrack?.id == pair[1].id }
+        let silence = Date().timeIntervalSince(gapAt)
+        UserDefaults.standard.set(0.0, forKey: AudioPlayerManager.songGapKey)
+        check(gapStarted && switched && silence >= 1.5,
+              "Тишина между песнями (2 с)",
+              gapStarted ? (switched ? "тишина \(Self.f(silence)) с, потом следующая" : "следующая не включилась (\(stateText))") : "тишина не началась (\(stateText))")
+    }
+
+    private func repeatOneCheck() async {
+        stage = "Повтор одной песни"
+        guard await ensurePlaying(), let track = player.currentTrack else { return }
+        player.repeatMode = .one
+        player.seek(to: max(player.duration - 3, 0))
+        _ = await waitFor(6) { self.player.currentTime > 10 }
+        let repeated = await waitFor(20) {
+            self.player.currentTrack?.id == track.id && self.player.playbackState == .playing && self.player.currentTime < 5
+        }
+        player.repeatMode = .none
+        check(repeated, "Повтор одной песни", repeated ? "песня началась заново" : "не повторилась (\(stateText))")
+    }
+
+    // MARK: Данные
+
+    private func historyCheck(_ songs: [PlayerTrack]) {
+        let ids = Set(ListeningHistory.shared.entries.prefix(60).map { $0.id })
+        let recorded = songs.filter { ids.contains($0.id) }.count
+        check(recorded >= min(6, songs.count), "История прослушиваний", "записано песен проверки: \(recorded) из \(songs.count)")
+    }
+
+    private func notesCheck(_ song: PlayerTrack) {
+        let notes = SongNotes.shared
+        let previous = notes.note(for: song.id)
+        notes.setNote("Заметка самопроверки", for: song.id)
+        let saved = notes.note(for: song.id)
+        notes.setNote(previous ?? "", for: song.id)
+        check(saved == "Заметка самопроверки" && notes.note(for: song.id) == previous,
+              "Заметка к песне", "сохраняется и стирается")
+    }
+
+    private func favoritesCheck(_ song: PlayerTrack) {
+        let manager = PlaylistManager.shared
+        let track = song.toPlaylistTrack()
+        let wasFavorite = manager.isTrackFavorite(trackId: song.id)
+        manager.toggleFavorite(track: track)
+        let toggled = manager.isTrackFavorite(trackId: song.id) != wasFavorite
+        manager.toggleFavorite(track: track)
+        check(toggled && manager.isTrackFavorite(trackId: song.id) == wasFavorite, "Избранное", "добавляется и убирается")
+    }
+
+    private func playlistCheck(_ song: PlayerTrack) {
+        let manager = PlaylistManager.shared
+        guard let id = manager.createPlaylist(name: "Самопроверка") else {
+            check(false, "Плейлист", "не создался")
+            return
+        }
+        manager.addTrack(song.toPlaylistTrack(), to: id)
+        let hasTrack = manager.playlists.first(where: { $0.id == id })?.tracks.count == 1
+        manager.renamePlaylist(id: id, to: "Самопроверка 2")
+        let renamed = manager.playlists.first(where: { $0.id == id })?.name == "Самопроверка 2"
+        manager.deletePlaylist(id: id)
+        let deleted = !manager.playlists.contains(where: { $0.id == id })
+        check(hasTrack && renamed && deleted, "Плейлист: создать, добавить, переименовать, удалить",
+              "песня \(hasTrack ? "добавлена" : "не добавилась"), \(renamed ? "переименован" : "не переименовался"), \(deleted ? "удалён" : "не удалился")")
+    }
+
+    /// Скачать песню, сыграть её без сети (с диска) и удалить
+    private func downloadCheck(_ song: YouTubeTrack) async {
+        stage = "Скачивание"
+        let downloads = DownloadManager.shared
+        let wasDownloaded = downloads.isDownloaded(trackId: song.id)
+        if !wasDownloaded { downloads.downloadYouTubeTrack(song) }
+        let done = await waitFor(120) { downloads.isDownloaded(trackId: song.id) }
+        guard done, let local = downloads.localTracks.first(where: { $0.id == song.id }) else {
+            check(false, "Скачивание песни", "не скачалась за 2 минуты (\(downloads.failedDownloads[song.id] ?? "без ошибки"))")
+            return
+        }
+        check(true, "Скачивание песни", "«\(local.title.prefix(40))» сохранена")
+        let offline = local.toPlayerTrack()
+        player.play(track: offline, in: [offline])
+        let playing = await waitFor(10) { self.player.currentTrack?.id == offline.id && self.player.playbackState == .playing && self.player.currentTime >= 1 }
+        check(playing, "Скачанная песня играет с диска", playing ? "звук идёт" : "не заиграла (\(stateText))")
+        if !wasDownloaded {
+            player.togglePlayPause()
+            downloads.deleteTrack(trackId: song.id)
+        }
+    }
+
+    private func lyricsCheck() async {
+        let lyrics = await LyricsService.shared.lyrics(title: "Believer", artist: "Imagine Dragons", album: nil, duration: 204)
+        if let lyrics = lyrics, lyrics.hasContent {
+            check(true, "Тексты песен (LRCLIB)", lyrics.synced.isEmpty ? "есть обычный текст" : "синхронный текст: \(lyrics.synced.count) строк")
+        } else {
+            check(false, "Тексты песен (LRCLIB)", "текст не найден")
+        }
+    }
+
+    /// Живой эфир: каталог станций и звук (пробуем до трёх станций)
+    private func liveRadioCheck() async {
+        guard let genre = LiveGenre.fixed.first(where: { $0.id == "pop" }) else { return }
+        let stations = await LiveRadio.shared.stations(for: genre)
+        check(!stations.isEmpty, "Радио: каталог станций", "станций «Поп»: \(stations.count)")
+        for station in stations.prefix(3) {
+            let track = station.playerTrack
+            player.play(track: track, in: [track])
+            let on = await waitFor(20) { self.player.currentTrack?.id == track.id && self.player.playbackState == .playing }
+            guard on else { continue }
+            let from = player.currentTime
+            await sleepFor(5)
+            let advanced = player.currentTime - from
+            if advanced >= 3 {
+                check(true, "Радио: эфир играет", "«\(station.name.prefix(40))»: +\(Self.f(advanced)) с за 5 с")
+                player.togglePlayPause()
+                return
+            }
+        }
+        check(false, "Радио: эфир играет", "ни одна из трёх станций не заиграла (\(stateText))")
+    }
+
+    private func songOfDayCheck() {
+        SongOfDay.shared.refresh()
+        if let track = SongOfDay.shared.track {
+            check(true, "Песня дня", "«\(track.display.title.prefix(40))»")
+        } else {
+            record("Песня дня", .warning, "не выбрана — нет избранного, истории и медиатеки")
+        }
+    }
+
+    private func regionCheck() {
+        let charts = AppleMusicChartsModel.shared
+        let previous = AppleMusicChartsModel.regionOverride
+        charts.setHomeRegionOverride("us")
+        let changed = charts.homeRegion.code == "us"
+        charts.setHomeRegionOverride(previous)
+        check(changed && AppleMusicChartsModel.regionOverride == previous, "Мой регион", "меняется и возвращается")
+    }
+
+    // MARK: Помощники
+
+    /// Убедиться, что что-то играет (после паузы — продолжить)
+    private func ensurePlaying() async -> Bool {
+        if player.playbackState == .paused, player.currentTrack != nil { player.togglePlayPause() }
+        return await waitFor(15) { self.player.playbackState == .playing && self.player.currentTrack != nil }
+    }
+
+    private var stateText: String {
+        let state: String
+        switch player.playbackState {
+        case .playing: state = "играет"
+        case .paused: state = "пауза"
+        case .loading: state = "загрузка"
+        case .stopped: state = "остановлен"
+        }
+        var parts = ["плеер: \(state)", "позиция \(Self.f(player.currentTime)) с"]
+        if let error = player.playbackErrorMessage { parts.append("ошибка: \(error)") }
+        return parts.joined(separator: ", ")
+    }
+
+    private func check(_ ok: Bool, _ name: String, _ detail: String) {
+        record(name, ok ? .passed : .failed, detail)
+    }
+
+    private func record(_ name: String, _ outcome: Outcome, _ detail: String) {
+        steps.append(Step(name: name, outcome: outcome, detail: detail))
+        print("SELFTEST \(Self.mark(outcome)) \(name) — \(detail)")
+    }
+
+    private func sleepFor(_ seconds: Double) async {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+
+    /// Ждать условия (проверка 5 раз в секунду); true — дождались
+    private func waitFor(_ timeout: Double, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            await sleepFor(0.2)
+        }
+        return condition()
+    }
+
+    private static func f(_ value: Double) -> String {
+        String(format: "%.1f", value)
+    }
+
+    private static func median(_ values: [Double]) -> Double {
+        let sorted = values.sorted()
+        guard !sorted.isEmpty else { return 0 }
+        return sorted[sorted.count / 2]
+    }
+
+    /// Сколько памяти занимает приложение (как считает iOS), МБ
+    static func memoryMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { raw in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), raw, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+        return Double(info.phys_footprint) / 1_048_576
+    }
+}

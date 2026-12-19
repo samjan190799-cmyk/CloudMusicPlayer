@@ -114,37 +114,75 @@ class CacheManager: NSObject, ObservableObject {
         return cachedTrackIds.contains(trackId)
     }
     
-    /// Запуск кэширования трека в фоновом режиме
+    /// Запуск кэширования трека в фоновом режиме (вызывать на главном потоке).
+    /// Кэшируется одна песня за раз: загрузки других песен отменяются — раньше каждая включённая песня
+    /// ставила свою полную загрузку, их никто не останавливал, и через 5–6 переключений они забивали сеть,
+    /// а звучащая песня начинала тормозить.
     func cacheTrack(trackId: String, title: String, source: TrackSource, size: Int64) {
         guard !isCached(trackId: trackId) else { return }
-        guard downloadTasks[trackId] == nil else { return }
-        
+        guard downloadTasks[trackId] == nil, chunkJobs[trackId] == nil else { return }
+        cancelCaching(except: trackId)
+        wantedCacheID = trackId
+
         if source == .youtube {
             YouTubeService.shared.getAudioURL(for: trackId) { [weak self] audioUrl in
                 guard let audioUrl = audioUrl else { return }
-                // Ссылку быстрого пути (клиент IOS) googlevideo целиком не отдаёт — кэшируем кусками
-                if YouTubeService.shared.requiresDownloadBeforePlayback(audioUrl) {
-                    self?.cacheInChunks(trackId: trackId, title: title, url: audioUrl)
-                    return
+                DispatchQueue.main.async {
+                    // Пока получали ссылку, песню уже пропустили
+                    guard let self = self, self.wantedCacheID == trackId else { return }
+                    // Ссылку быстрого пути (клиент IOS) googlevideo целиком не отдаёт — кэшируем кусками
+                    if YouTubeService.shared.requiresDownloadBeforePlayback(audioUrl) {
+                        self.cacheInChunks(trackId: trackId, title: title, url: audioUrl)
+                        return
+                    }
+                    let request = URLRequest(url: audioUrl)
+                    self.startDownload(trackId: trackId, title: title, source: source, size: size, request: request)
                 }
-                let request = URLRequest(url: audioUrl)
-                self?.startDownload(trackId: trackId, title: title, source: source, size: size, request: request)
             }
         }
     }
 
-    /// Треки, которые сейчас кэшируются кусками (Range)
-    private var chunkCaching: Set<String> = []
+    /// Какую песню кэшируем сейчас (остальные загрузки отменены)
+    private var wantedCacheID: String?
+    /// Кэширование кусками (Range): задача на песню (метка — чтобы завершившаяся старая задача не стёрла новую)
+    private struct ChunkJob {
+        let token: UUID
+        let task: Task<Void, Never>
+    }
+    private var chunkJobs: [String: ChunkJob] = [:]
+
+    /// Сколько фоновых загрузок в кэш идёт сейчас (для самопроверки)
+    var activeCachingCount: Int { downloadTasks.count + chunkJobs.count }
+
+    /// Остановить фоновое кэширование всех песен, кроме `trackId` (вызывать на главном потоке)
+    func cancelCaching(except trackId: String?) {
+        if wantedCacheID != trackId { wantedCacheID = nil }
+        for id in Array(downloadTasks.keys) where id != trackId {
+            downloadTasks.removeValue(forKey: id)?.cancel()
+            print("CacheManager: ⏹ Загрузка пропущенной песни в кэш остановлена: \(id)")
+        }
+        for id in Array(chunkJobs.keys) where id != trackId {
+            chunkJobs.removeValue(forKey: id)?.task.cancel()
+            print("CacheManager: ⏹ Загрузка пропущенной песни в кэш остановлена: \(id)")
+        }
+    }
 
     private func cacheInChunks(trackId: String, title: String, url: URL) {
         DispatchQueue.main.async {
-            guard self.downloadTasks[trackId] == nil, self.chunkCaching.insert(trackId).inserted,
+            guard self.downloadTasks[trackId] == nil, self.chunkJobs[trackId] == nil,
                   !self.cachedTrackIds.contains(trackId) else { return }
-            let partial = FileManager.default.temporaryDirectory.appendingPathComponent("cache-\(trackId.uuidCompatible).part")
-            Task { [weak self] in
+            let token = UUID()
+            // Своё имя файла у каждой загрузки: отменённая старая не удалит файл новой
+            let partial = FileManager.default.temporaryDirectory
+                .appendingPathComponent("cache-\(trackId.uuidCompatible)-\(token.uuidString.prefix(8)).part")
+            let task = Task { [weak self] in
                 let success = await RangedDownloader.download(from: url, to: partial)
                 guard let self = self else { return }
-                defer { DispatchQueue.main.async { self.chunkCaching.remove(trackId) } }
+                defer {
+                    DispatchQueue.main.async {
+                        if self.chunkJobs[trackId]?.token == token { self.chunkJobs.removeValue(forKey: trackId) }
+                    }
+                }
                 guard success else {
                     try? FileManager.default.removeItem(at: partial)
                     return
@@ -163,6 +201,7 @@ class CacheManager: NSObject, ObservableObject {
                     self.cleanOldCacheIfNeeded()
                 }
             }
+            self.chunkJobs[trackId] = ChunkJob(token: token, task: task)
         }
     }
     

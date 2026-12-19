@@ -1,0 +1,138 @@
+name: App Self-Test (iOS Simulator)
+
+# Полная проверка НАСТОЯЩЕГО приложения в симуляторе iPhone: сборка, запуск с аргументом -SelfTest,
+# приложение само прогоняет AppSelfTest (8 песен подряд с YouTube, пауза, перемотка, повтор, тишина,
+# кэш, эквалайзер, скачивание, избранное, плейлисты, тексты, радио, регион) и завершается.
+# Результат — строки SELFTEST в логе и таблица в сводке запуска.
+on:
+  workflow_dispatch:
+  # Запускается сам, когда меняется ядро воспроизведения (и с веток claude/**, где ручной запуск недоступен)
+  push:
+    branches: [ "main", "claude/**" ]
+    paths:
+      - "Sources/Services/AppSelfTest.swift"
+      - "Sources/Services/AudioPlayerManager.swift"
+      - "Sources/Services/StreamProxy.swift"
+      - "Sources/Services/CacheManager.swift"
+      - "Sources/Services/YouTubeService.swift"
+      - ".github/workflows/app-self-test.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: Self-test in iOS Simulator
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Cache Homebrew
+        id: cache-homebrew
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/Homebrew
+            /opt/homebrew/Cellar
+            /opt/homebrew/bin/xcodegen
+          key: ${{ runner.os }}-homebrew-xcodegen
+
+      - name: Install XcodeGen
+        if: steps.cache-homebrew.outputs.cache-hit != 'true'
+        run: |
+          brew update
+          brew install xcodegen
+
+      - name: Select Latest Xcode
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -n 1)
+          echo "Using Xcode: $LATEST_XCODE"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Pick iPhone Simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          devices = json.load(sys.stdin)["devices"]
+          best = None
+          for runtime, items in devices.items():
+              match = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              if not match:
+                  continue
+              version = (int(match.group(1)), int(match.group(2)))
+              for item in items:
+                  if item["name"].startswith("iPhone") and (best is None or version > best[0]):
+                      best = (version, item["udid"], item["name"])
+          if best:
+              print(best[1])
+              print("Simulator: %s iOS %d.%d" % (best[2], best[0][0], best[0][1]), file=sys.stderr)
+          ')
+          if [ -z "$UDID" ]; then echo "::error::Нет доступного симулятора iPhone"; exit 1; fi
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: Build for Simulator
+        run: |
+          set +e
+          xcodebuild \
+            -project CloudMusicPlayer.xcodeproj \
+            -scheme CloudMusicPlayer \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build > build_log.txt 2>&1
+          STATUS=$?
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" build_log.txt | head -60
+          exit $STATUS
+
+      - name: Run Self-Test
+        run: |
+          UDID="${{ steps.sim.outputs.udid }}"
+          APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
+          echo "App: $APP ($BUNDLE_ID)"
+          xcrun simctl install "$UDID" "$APP"
+          # Сторож: не дольше 25 минут
+          ( sleep 1500; echo "SELFTEST TIMEOUT"; xcrun simctl terminate "$UDID" "$BUNDLE_ID" ) &
+          WATCHDOG=$!
+          xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE_ID" -SelfTest YES 2>&1 | tee selftest_full.log || true
+          kill "$WATCHDOG" 2>/dev/null || true
+          grep -a "SELFTEST" selftest_full.log > selftest.log || true
+          {
+            echo "## Самопроверка приложения (симулятор iPhone)"
+            echo
+            echo '```'
+            cat selftest.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if ! grep -aq "SELFTEST DONE" selftest.log; then
+            echo "::error::Самопроверка не дошла до конца (сбой или зависание приложения) — см. selftest_full.log"
+            exit 1
+          fi
+          if ! grep -aq "SELFTEST DONE passed=[0-9]* failed=0 " selftest.log; then
+            grep -a "SELFTEST ❌" selftest.log | while read -r line; do echo "::error::${line#SELFTEST }"; done
+            exit 1
+          fi
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-logs
+          path: |
+            selftest.log
+            selftest_full.log
+            build_log.txt
+          if-no-files-found: ignore
+          retention-days: 14

@@ -75,6 +75,12 @@ final class ListeningHistory: ObservableObject {
         save()
     }
 
+    /// Вернуть историю как была: самопроверка на телефоне не оставляет в ней своих тестовых песен
+    func restore(_ saved: [HistoryEntry]) {
+        entries = saved
+        save()
+    }
+
     private func record(_ track: PlayerTrack) {
         var updated = entries
         var count = 1

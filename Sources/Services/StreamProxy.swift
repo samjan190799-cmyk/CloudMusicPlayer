@@ -59,6 +59,11 @@ final class StreamProxy {
         return URL(string: "http://127.0.0.1:\(port.rawValue)/s/\(token).\(ext)")
     }
 
+    /// Сколько соединений плеера с прокси открыто сейчас (самопроверка следит, что они не копятся)
+    var openConnectionCount: Int {
+        queue.sync { connections.count }
+    }
+
     // MARK: - Размер и тип файла
 
     private static func resolveSource(for remote: URL) async -> Source? {

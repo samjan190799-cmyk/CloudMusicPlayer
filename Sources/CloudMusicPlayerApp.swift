@@ -26,6 +26,12 @@ struct CloudMusicPlayerApp: App {
                 .onOpenURL { url in
                     TelegramShareManager.shared.handleIncomingAudioURL(url)
                 }
+                .task {
+                    // CI в симуляторе: `-SelfTest` — прогнать самопроверку и выйти с кодом результата
+                    if AppSelfTest.isLaunchRequested {
+                        await AppSelfTest.shared.runFromLaunchArgument()
+                    }
+                }
         }
         .onChange(of: scenePhase) { phase in
             switch phase {

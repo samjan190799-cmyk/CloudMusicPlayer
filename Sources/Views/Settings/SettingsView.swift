@@ -294,6 +294,17 @@ struct SettingsView: View {
                 )
             }
             .buttonStyle(.plain)
+            SettingsDivider()
+            NavigationLink {
+                SelfTestView()
+            } label: {
+                SettingsNavigationRow(
+                    title: "Проверка приложения",
+                    subtitle: "8 песен подряд, пауза, перемотка, кэш, радио — с отчётом",
+                    icon: "checkmark.seal"
+                )
+            }
+            .buttonStyle(.plain)
         }
     }
 
