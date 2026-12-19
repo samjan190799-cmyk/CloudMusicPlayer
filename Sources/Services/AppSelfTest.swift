@@ -71,23 +71,38 @@ final class AppSelfTest: ObservableObject {
         prepareSettings()
 
         stage = "Поиск песен на YouTube"
-        let found = await pickSongs()
+        var found = await pickSongs()
+        check(found.count >= 6, "Поиск песен YouTube Music", searchNote)
+        // Поиск не дал песен — берём ваши песни с YouTube из истории и избранного (они идут по сети, как обычно)
+        if found.count < Self.marathonLength + 2 {
+            let own = ownSongs(excluding: Set(found.map { $0.id }), limit: Self.marathonLength + 2 - found.count)
+            if !own.isEmpty {
+                found += own
+                record("Ваши песни для проверки", .passed, "из истории и избранного: \(own.count)")
+            }
+        }
         let marathonFound = Array(found.prefix(Self.marathonLength))
-        check(marathonFound.count >= 6, "Поиск песен YouTube Music", "найдено подходящих: \(marathonFound.count) из \(Self.marathonLength)")
 
         // Отдаёт ли YouTube звук этой сети: пробуем ссылки двух запасных песен (в марафон они не идут —
         // иначе их старт был бы быстрее настоящего). Серверы CI YouTube часто не пускает («подтвердите, что вы не бот»)
         stage = "Звук с YouTube"
         let probes = found.count > Self.marathonLength ? Array(found.dropFirst(Self.marathonLength)) : Array(found.suffix(1))
-        let youTubeWorks = await youTubeStreamsWork(probes)
+        var failedProbe: String? = nil
+        if !probes.isEmpty { failedProbe = await firstFailingProbe(probes) }
+        let youTubeWorks = !probes.isEmpty && failedProbe == nil
         var songs: [PlayerTrack] = []
         if youTubeWorks && marathonFound.count >= 6 {
             check(true, "Звук с YouTube", "ссылки на поток получены")
             songs = marathonFound.map { AppleSongPlayback.shared.playerTrack(for: $0) }
         } else {
             // На телефоне это настоящая проблема; на сервере CI — ограничение YouTube, а не приложения
-            record("Звук с YouTube", full ? .warning : .failed,
-                   "YouTube не отдаёт звук этой сети (просит подтвердить, что вы не бот) — марафон на тестовых песнях")
+            let reason: String
+            if let probe = failedProbe {
+                reason = "ссылка на звук не получена: \(YouTubeService.shared.userFacingFailureMessage(for: probe))"
+            } else {
+                reason = "не проверен — не нашлось песен с YouTube"
+            }
+            record("Звук с YouTube", full ? .warning : .failed, reason + " — марафон на тестовых песнях")
             stage = "Тестовые песни"
             songs = await networkSongs()
             if songs.isEmpty {
@@ -212,32 +227,80 @@ final class AppSelfTest: ObservableObject {
         "Shakira Waka Waka", "Queen Don't Stop Me Now", "Eminem Lose Yourself", "Rihanna Umbrella"
     ]
 
+    /// Итог поиска песен для отчёта (сколько найдено и что мешало)
+    private var searchNote = ""
+
     /// Разные песни обычной длины (2–7 минут) из поиска YouTube Music: для марафона и две запасные — проверить звук
     private func pickSongs() async -> [YouTubeTrack] {
         var picked: [YouTubeTrack] = []
         var seen = Set<String>()
+        var noAnswer = 0
+        var empty = 0
+        var rescued = 0
+        var lastError: String? = nil
         for query in Self.queries {
             guard picked.count < Self.marathonLength + 2 else { break }
-            guard let result = await YouTubeService.shared.searchMusicSongs(query: query) else { continue }
-            if let song = result.tracks.first(where: { $0.duration >= 120 && $0.duration <= 420 && !seen.contains($0.id) }) {
+            var result = await YouTubeService.shared.searchMusicSongs(query: query)
+            if result == nil { lastError = YouTubeService.shared.lastMusicSearchFailure }
+            if result == nil || result?.tracks.isEmpty == true {
+                // Повтор без идентификатора посетителя: сохранённый в телефоне мог устареть
+                if let retry = await YouTubeService.shared.searchMusicSongs(query: query, anonymous: true), !retry.tracks.isEmpty {
+                    result = retry
+                    rescued += 1
+                } else if result == nil {
+                    lastError = YouTubeService.shared.lastMusicSearchFailure ?? lastError
+                }
+            }
+            guard let answer = result else {
+                noAnswer += 1
+                continue
+            }
+            if answer.tracks.isEmpty { empty += 1 }
+            if let song = answer.tracks.first(where: { $0.duration >= 120 && $0.duration <= 420 && !seen.contains($0.id) }) {
                 seen.insert(song.id)
                 picked.append(song)
             }
         }
+        var note = "найдено подходящих: \(min(picked.count, Self.marathonLength)) из \(Self.marathonLength)"
+        if noAnswer > 0 {
+            note += "; без ответа: \(noAnswer)"
+            if let error = lastError { note += " (\(error))" }
+        }
+        if empty > 0 { note += "; пустых ответов: \(empty)" }
+        if rescued > 0 { note += "; нашлось только без идентификатора посетителя: \(rescued) — сбросьте сессию YouTube в «Журнале воспроизведения»" }
+        searchNote = note
         return picked
     }
 
-    /// Получаются ли ссылки на звук всех `probes` (у YouTube для этой сети)
-    private func youTubeStreamsWork(_ probes: [YouTubeTrack]) async -> Bool {
-        guard !probes.isEmpty else { return false }
+    /// Первая из `probes`, для которой YouTube не отдал ссылку на звук (nil — все получены)
+    private func firstFailingProbe(_ probes: [YouTubeTrack]) async -> String? {
         for probe in probes {
             YouTubeService.shared.rememberTrack(probe)
             let url: URL? = await withCheckedContinuation { continuation in
                 YouTubeService.shared.getAudioURL(for: probe.id) { continuation.resume(returning: $0) }
             }
-            if url == nil { return false }
+            if url == nil { return probe.id }
         }
-        return true
+        return nil
+    }
+
+    /// Ваши песни с YouTube из истории и избранного — не скачанные и не из кэша, чтобы шли по сети
+    private func ownSongs(excluding ids: Set<String>, limit: Int) -> [YouTubeTrack] {
+        let favorites = PlaylistManager.shared.playlists.first(where: { $0.id == PlaylistManager.favoritesUUID })?.tracks ?? []
+        let candidates = ListeningHistory.shared.entries.map { $0.track } + favorites
+        var seen = ids
+        var result: [YouTubeTrack] = []
+        for track in candidates {
+            guard result.count < limit else { break }
+            guard track.sourceName.contains("YouTube"), !seen.contains(track.id),
+                  let duration = track.duration, duration >= 120, duration <= 420,
+                  !DownloadManager.shared.isDownloaded(trackId: track.id),
+                  !CacheManager.shared.isCached(trackId: track.id) else { continue }
+            seen.insert(track.id)
+            result.append(YouTubeTrack(id: track.id, title: track.title, uploader: track.artist,
+                                       duration: Int(duration), thumbnailUrl: ""))
+        }
+        return result
     }
 
     /// Тестовые песни из интернета (SoundHelix: свободные MP3 по 5–7 минут, с поддержкой Range)
@@ -340,12 +403,14 @@ final class AppSelfTest: ObservableObject {
             starts.append(startSeconds)
             memory.append(mb)
             let how = index == 0 ? "первая" : (viaNaturalEnd ? "сама после конца прошлой" : "«вперёд»")
+            var network = ""
+            if let mbps = player.networkMbps { network = ", сеть ≈ \(Self.f(mbps)) Мбит/с" }
             check(
                 advanced >= 4.5,
                 "Песня \(index + 1): \(title)",
                 "старт \(Self.f(startSeconds)) с (\(how)), звук +\(Self.f(advanced)) с за 6 с, остановок: \(stalls), "
                     + "память \(Int(mb)) МБ, соединений прокси: \(StreamProxy.shared.openConnectionCount), "
-                    + "загрузок в кэш: \(CacheManager.shared.activeCachingCount)"
+                    + "загрузок в кэш: \(CacheManager.shared.activeCachingCount)\(network)"
             )
         }
 

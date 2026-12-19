@@ -85,6 +85,10 @@ class YouTubeService: ObservableObject {
     // Кэш прямых аудиопотоков (videoId -> (URL, Date))
     private var streamCache: [String: (url: URL, date: Date)] = [:]
     private let cacheLock = NSLock()
+    /// Почему последний поиск YouTube Music не удался (защищено cacheLock); nil — удался
+    private var musicSearchFailure: String?
+    /// Для самопроверки: причина последней неудачи поиска YouTube Music
+    var lastMusicSearchFailure: String? { cacheLock.withLock { musicSearchFailure } }
     private let streamTTL: TimeInterval = 3600 // 1 час (ссылки googlevideo живут от 2 до 6 часов)
     // Ожидающие завершения извлечения (videoId -> колбэки), защищено cacheLock
     private var pendingAudioRequests: [String: [(URL?) -> Void]] = [:]
@@ -880,7 +884,13 @@ class YouTubeService: ObservableObject {
 
         songsTask = Task { [weak self] in
             guard let self else { return }
-            let result = await self.searchMusicSongs(query: q)
+            var result = await self.searchMusicSongs(query: q)
+            // Не ответил или пусто — повтор без идентификатора посетителя: сохранённый мог устареть
+            if result == nil || result?.tracks.isEmpty == true, !Task.isCancelled,
+               let retry = await self.searchMusicSongs(query: q, anonymous: true), !retry.tracks.isEmpty {
+                print("YouTubeService: поиск песен нашёлся только без идентификатора посетителя: «\(q)»")
+                result = retry
+            }
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 self.isSongsLoading = false
@@ -959,11 +969,14 @@ class YouTubeService: ObservableObject {
             guard status == 200,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 print("YouTubeService: YouTube Music поиск HTTP \(status)")
+                cacheLock.withLock { musicSearchFailure = status == 200 ? "ответ не разобран" : "HTTP \(status)" }
                 return nil
             }
+            cacheLock.withLock { musicSearchFailure = nil }
             return parseMusicSearch(root: root)
         } catch {
             print("YouTubeService: YouTube Music поиск ошибка: \(error.localizedDescription)")
+            cacheLock.withLock { musicSearchFailure = error.localizedDescription }
             return nil
         }
     }

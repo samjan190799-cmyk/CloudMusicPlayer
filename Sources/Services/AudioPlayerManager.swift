@@ -82,6 +82,14 @@ class AudioPlayerManager: NSObject, ObservableObject {
 
     
     private var player: AVPlayer?
+
+    /// Скорость загрузки текущей песни из сети, Мбит/с (по журналу AVPlayer; nil — неизвестна или поток через локальный прокси)
+    var networkMbps: Double? {
+        guard let item = player?.currentItem,
+              let url = (item.asset as? AVURLAsset)?.url, !url.isFileURL, url.host != "127.0.0.1",
+              let event = item.accessLog()?.events.last, event.observedBitrate > 0 else { return nil }
+        return event.observedBitrate / 1_000_000
+    }
     private var timeObserverToken: Any?
 
     /// Следующий трек, подготовленный заранее: ссылка получена, поток открыт или короткий файл уже скачан.
