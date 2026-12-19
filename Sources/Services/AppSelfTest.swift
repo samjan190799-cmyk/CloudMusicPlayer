@@ -72,13 +72,37 @@ final class AppSelfTest: ObservableObject {
 
         stage = "Поиск песен на YouTube"
         let found = await pickSongs()
-        check(found.count >= 6, "Поиск песен YouTube Music", "найдено подходящих: \(found.count) из \(Self.marathonLength)")
+        let marathonFound = Array(found.prefix(Self.marathonLength))
+        check(marathonFound.count >= 6, "Поиск песен YouTube Music", "найдено подходящих: \(marathonFound.count) из \(Self.marathonLength)")
 
-        if found.count >= 2 {
-            let songs = found.map { AppleSongPlayback.shared.playerTrack(for: $0) }
+        // Отдаёт ли YouTube звук этой сети: пробуем ссылки двух запасных песен (в марафон они не идут —
+        // иначе их старт был бы быстрее настоящего). Серверы CI YouTube часто не пускает («подтвердите, что вы не бот»)
+        stage = "Звук с YouTube"
+        let probes = found.count > Self.marathonLength ? Array(found.dropFirst(Self.marathonLength)) : Array(found.suffix(1))
+        let youTubeWorks = await youTubeStreamsWork(probes)
+        var songs: [PlayerTrack] = []
+        if youTubeWorks && marathonFound.count >= 6 {
+            check(true, "Звук с YouTube", "ссылки на поток получены")
+            songs = marathonFound.map { AppleSongPlayback.shared.playerTrack(for: $0) }
+        } else {
+            // На телефоне это настоящая проблема; на сервере CI — ограничение YouTube, а не приложения
+            record("Звук с YouTube", full ? .warning : .failed,
+                   "YouTube не отдаёт звук этой сети (просит подтвердить, что вы не бот) — марафон на тестовых песнях")
+            stage = "Тестовые песни"
+            songs = await networkSongs()
+            if songs.isEmpty {
+                songs = localSongs()
+                record("Тестовые песни", songs.count >= 6 ? .warning : .failed, "созданы на устройстве: \(songs.count) (без сети — проверяется только плеер)")
+            } else {
+                record("Тестовые песни", .warning, "MP3 из интернета: \(songs.count) (проверяются плеер и загрузка по сети)")
+            }
+        }
+        let fromYouTube = youTubeWorks && !songs.isEmpty && songs[0].sourceName.contains("YouTube")
+
+        if songs.count >= 2 {
             await marathon(songs)
             await playbackControls()
-            await longListenAndCache()
+            await longListenAndCache(fromYouTube: fromYouTube)
             await equalizerCheck()
             await songGapCheck(songs)
             await repeatOneCheck()
@@ -87,7 +111,11 @@ final class AppSelfTest: ObservableObject {
             if full {
                 favoritesCheck(songs[0])
                 playlistCheck(songs[0])
-                await downloadCheck(found[0])
+                if fromYouTube {
+                    await downloadCheck(marathonFound[0])
+                } else {
+                    record("Скачивание песни", .warning, "не проверено — YouTube не отдаёт звук этой сети")
+                }
             }
         }
 
@@ -184,12 +212,12 @@ final class AppSelfTest: ObservableObject {
         "Shakira Waka Waka", "Queen Don't Stop Me Now", "Eminem Lose Yourself", "Rihanna Umbrella"
     ]
 
-    /// Разные песни обычной длины (2–7 минут) из поиска YouTube Music
+    /// Разные песни обычной длины (2–7 минут) из поиска YouTube Music: для марафона и две запасные — проверить звук
     private func pickSongs() async -> [YouTubeTrack] {
         var picked: [YouTubeTrack] = []
         var seen = Set<String>()
         for query in Self.queries {
-            guard picked.count < Self.marathonLength else { break }
+            guard picked.count < Self.marathonLength + 2 else { break }
             guard let result = await YouTubeService.shared.searchMusicSongs(query: query) else { continue }
             if let song = result.tracks.first(where: { $0.duration >= 120 && $0.duration <= 420 && !seen.contains($0.id) }) {
                 seen.insert(song.id)
@@ -197,6 +225,67 @@ final class AppSelfTest: ObservableObject {
             }
         }
         return picked
+    }
+
+    /// Получаются ли ссылки на звук всех `probes` (у YouTube для этой сети)
+    private func youTubeStreamsWork(_ probes: [YouTubeTrack]) async -> Bool {
+        guard !probes.isEmpty else { return false }
+        for probe in probes {
+            YouTubeService.shared.rememberTrack(probe)
+            let url: URL? = await withCheckedContinuation { continuation in
+                YouTubeService.shared.getAudioURL(for: probe.id) { continuation.resume(returning: $0) }
+            }
+            if url == nil { return false }
+        }
+        return true
+    }
+
+    /// Тестовые песни из интернета (SoundHelix: свободные MP3 по 5–7 минут, с поддержкой Range)
+    private func networkSongs() async -> [PlayerTrack] {
+        let urls = (1...Self.marathonLength).compactMap {
+            URL(string: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-\($0).mp3")
+        }
+        guard let first = urls.first, await Self.isReachable(first) else { return [] }
+        return urls.enumerated().map { index, url in
+            PlayerTrack(id: "selftest-net-\(index + 1)", title: "SoundHelix Song \(index + 1)", artist: "SoundHelix",
+                        sourceName: "Интернет", localURL: nil, remoteURL: url, googleFileId: nil)
+        }
+    }
+
+    private static func isReachable(_ url: URL) async -> Bool {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+        request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        guard let result = try? await URLSession.shared.data(for: request),
+              let http = result.1 as? HTTPURLResponse else { return false }
+        return http.statusCode == 206 || http.statusCode == 200
+    }
+
+    /// Песни без сети: тоны по 60 с, у каждой своя высота (файлы во временной папке)
+    private func localSongs() -> [PlayerTrack] {
+        (0..<Self.marathonLength).compactMap { (index: Int) -> PlayerTrack? in
+            guard let url = Self.makeTone(index: index, seconds: 60) else { return nil }
+            return PlayerTrack(id: "selftest-tone-\(index + 1)", title: "Тестовый тон \(index + 1)", artist: "Самопроверка",
+                               sourceName: "Медиатека", localURL: url, remoteURL: nil, googleFileId: nil, duration: 60)
+        }
+    }
+
+    private static func makeTone(index: Int, seconds: Int) -> URL? {
+        let rate = 22_050.0
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1) else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-tone-\(index + 1).caf")
+        try? FileManager.default.removeItem(at: url)
+        let frames = AVAudioFrameCount(Int(rate) * seconds)
+        guard let file = try? AVAudioFile(forWriting: url, settings: format.settings),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
+              let samples = buffer.floatChannelData?[0] else { return nil }
+        buffer.frameLength = frames
+        let frequency = Float(220 + 55 * index)
+        for frame in 0..<Int(frames) {
+            samples[frame] = 0.2 * sinf(2 * .pi * frequency * Float(frame) / Float(rate))
+        }
+        guard (try? file.write(from: buffer)) != nil else { return nil }
+        return url
     }
 
     // MARK: Марафон
@@ -213,6 +302,7 @@ final class AppSelfTest: ObservableObject {
                 player.play(track: song, in: songs)
             } else if viaNaturalEnd {
                 // Прошлую песню «дослушиваем»: перематываем к концу и ждём, что эта включится сама
+                _ = await waitFor(8) { self.player.duration > 10 }
                 player.seek(to: max(player.duration - 3, 0))
                 let switched = await waitFor(25) { self.player.currentTrack?.id == song.id }
                 if !switched {
@@ -308,8 +398,8 @@ final class AppSelfTest: ObservableObject {
         check(restarted, "«Назад» — песня сначала", restarted ? "играет с начала" : "не вернулось к началу (\(stateText))")
     }
 
-    /// 30 секунд подряд без остановок, а потом песня сама кэшируется (через 20 с прослушивания)
-    private func longListenAndCache() async {
+    /// 30 секунд подряд без остановок, а потом песня с YouTube сама кэшируется (через 20 с прослушивания)
+    private func longListenAndCache(fromYouTube: Bool) async {
         stage = "30 секунд без остановок и кэш"
         guard await ensurePlaying(), let track = player.currentTrack else {
             check(false, "30 секунд без остановок", "ничего не играет (\(stateText))")
@@ -327,6 +417,10 @@ final class AppSelfTest: ObservableObject {
         let advanced = player.currentTime - from
         check(advanced >= 27, "30 секунд без остановок", "звук +\(Self.f(advanced)) с за 30 с, остановок: \(stalls)")
 
+        guard fromYouTube else {
+            record("Кэш песни", .warning, "не проверен — кэшируются только песни с YouTube")
+            return
+        }
         let alreadyCached = CacheManager.shared.isCached(trackId: track.id)
         let cached = await waitFor(40) { CacheManager.shared.isCached(trackId: track.id) }
         if cached {
@@ -365,6 +459,7 @@ final class AppSelfTest: ObservableObject {
             return
         }
         UserDefaults.standard.set(2.0, forKey: AudioPlayerManager.songGapKey)
+        _ = await waitFor(8) { self.player.duration > 10 }
         player.seek(to: max(player.duration - 2, 0))
         let gapStarted = await waitFor(15) { self.player.isInSongGap }
         let gapAt = Date()
@@ -380,6 +475,7 @@ final class AppSelfTest: ObservableObject {
         stage = "Повтор одной песни"
         guard await ensurePlaying(), let track = player.currentTrack else { return }
         player.repeatMode = .one
+        _ = await waitFor(8) { self.player.duration > 10 }
         player.seek(to: max(player.duration - 3, 0))
         _ = await waitFor(6) { self.player.currentTime > 10 }
         let repeated = await waitFor(20) {
