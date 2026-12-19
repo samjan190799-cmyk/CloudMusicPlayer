@@ -89,6 +89,30 @@ class YouTubeService: ObservableObject {
     private var musicSearchFailure: String?
     /// Для самопроверки: причина последней неудачи поиска YouTube Music
     var lastMusicSearchFailure: String? { cacheLock.withLock { musicSearchFailure } }
+    /// YouTube Music не отдаёт результаты поиска в этой стране (подряд пустые ответы без единой песни):
+    /// до этого времени пары для песен Apple Music ищутся сразу в обычном YouTube (защищено cacheLock)
+    private var musicSearchUnavailableUntil = Date.distantPast
+    private var emptyMusicAnswers = 0
+    var isMusicSearchUnavailable: Bool { cacheLock.withLock { Date() < musicSearchUnavailableUntil } }
+
+    private func noteMusicAvailability(hadItems: Bool) {
+        let switched: Bool = cacheLock.withLock {
+            if hadItems {
+                emptyMusicAnswers = 0
+                musicSearchUnavailableUntil = .distantPast
+                return false
+            }
+            emptyMusicAnswers += 1
+            guard emptyMusicAnswers >= 3 else { return false }
+            emptyMusicAnswers = 0
+            musicSearchUnavailableUntil = Date().addingTimeInterval(1800)
+            return true
+        }
+        if switched {
+            print("YouTubeService: YouTube Music не отдаёт результаты поиска (3 пустых ответа подряд) — 30 минут пары ищем в обычном YouTube")
+        }
+    }
+
     /// Как получена ссылка на звук (videoId → «1.2 с, быстрый путь»), защищено cacheLock
     private var resolveNotes: [String: String] = [:]
     /// Для самопроверки: сколько заняло и каким путём получена ссылка на звук этой песни
@@ -984,7 +1008,9 @@ class YouTubeService: ObservableObject {
                 return nil
             }
             cacheLock.withLock { musicSearchFailure = nil }
-            return parseMusicSearch(root: root)
+            let parsed = parseMusicSearch(root: root)
+            if continuation == nil { noteMusicAvailability(hadItems: parsed.hadItems) }
+            return (parsed.tracks, parsed.nextToken)
         } catch {
             print("YouTubeService: YouTube Music поиск ошибка: \(error.localizedDescription)")
             cacheLock.withLock { musicSearchFailure = error.localizedDescription }
@@ -994,7 +1020,7 @@ class YouTubeService: ObservableObject {
 
     /// Разбор ответа YouTube Music. Обходим дерево целиком: Google часто меняет вложенность,
     /// а сами элементы (`musicResponsiveListItemRenderer`) и токены продолжения стабильны.
-    private func parseMusicSearch(root: [String: Any]) -> (tracks: [YouTubeTrack], nextToken: String?) {
+    private func parseMusicSearch(root: [String: Any]) -> (tracks: [YouTubeTrack], nextToken: String?, hadItems: Bool) {
         var items: [[String: Any]] = []
         var tokens: [String] = []
         for key in ["contents", "continuationContents", "onResponseReceivedCommands", "onResponseReceivedActions"] {
@@ -1019,7 +1045,7 @@ class YouTubeService: ObservableObject {
             cacheLock.withLock { musicSearchFailure = note }
         }
         rememberTracks(tracks)
-        return (tracks, tokens.first)
+        return (tracks, tokens.first, !items.isEmpty)
     }
 
     private static func collectMusicItems(_ node: Any, items: inout [[String: Any]], tokens: inout [String]) {
@@ -1193,7 +1219,14 @@ class YouTubeService: ObservableObject {
         }
         if let url = await extractAudioURL(for: videoId, timeout: 20) {
             print("YouTubeService: ✅ Аудио URL через YouTubeKit: \(videoId) (⏱ \(elapsed()) с)")
-            noteResolve(videoId, started, fastFirst ? "YouTubeKit после неудачи быстрого пути" : "YouTubeKit (быстрый путь на паузе)")
+            var path = "YouTubeKit (быстрый путь на паузе)"
+            if fastFirst {
+                path = "YouTubeKit после неудачи быстрого пути"
+                if let why = cacheLock.withLock({ extractionFailureReasons[videoId] }) {
+                    path += " (" + String(why.prefix(70)) + ")"
+                }
+            }
+            noteResolve(videoId, started, path)
             return url
         }
         // Официальные клипы лейблов YouTubeKit часто не отдаёт (extractError) — пробуем /player, если ещё не пробовали

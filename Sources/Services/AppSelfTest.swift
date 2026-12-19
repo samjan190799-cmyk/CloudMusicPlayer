@@ -72,7 +72,15 @@ final class AppSelfTest: ObservableObject {
 
         stage = "Поиск песен на YouTube"
         var found = await pickSongs()
-        check(found.count >= 6, "Поиск песен YouTube Music", searchNote)
+        if musicSearchCount >= 6 {
+            check(true, "Поиск песен YouTube Music", searchNote)
+        } else if YouTubeService.shared.isMusicSearchUnavailable || found.count >= 6 {
+            // Пустые ответы без единой песни — YouTube Music в этой стране не ищет; приложение это учитывает
+            record("Поиск песен YouTube Music", .warning,
+                   searchNote + " — YouTube Music здесь не отвечает на поиск; песни Apple Music подбираются через обычный YouTube")
+        } else {
+            check(false, "Поиск песен YouTube Music", searchNote)
+        }
         // Поиск не дал песен — берём ваши песни с YouTube из истории и избранного (они идут по сети, как обычно)
         if found.count < Self.marathonLength + 2 {
             let own = ownSongs(excluding: Set(found.map { $0.id }), limit: Self.marathonLength + 2 - found.count)
@@ -139,6 +147,8 @@ final class AppSelfTest: ObservableObject {
         stage = "Эфирное радио"
         await liveRadioCheck()
         songOfDayCheck()
+        stage = "Песни Apple Music"
+        await appleMatchCheck()
         if full { regionCheck() }
 
         // Конец: тишина и всё как было
@@ -229,6 +239,8 @@ final class AppSelfTest: ObservableObject {
 
     /// Итог поиска песен для отчёта (сколько найдено и что мешало)
     private var searchNote = ""
+    /// Сколько песен нашёл именно YouTube Music
+    private var musicSearchCount = 0
 
     /// Разные песни обычной длины (2–7 минут) из поиска YouTube Music: для марафона и две запасные — проверить звук
     private func pickSongs() async -> [YouTubeTrack] {
@@ -238,6 +250,7 @@ final class AppSelfTest: ObservableObject {
         var empty = 0
         var rescued = 0
         var screenFound = 0
+        var videoFound = 0
         var lastError: String? = nil
         for query in Self.queries {
             guard picked.count < Self.marathonLength + 2 else { break }
@@ -268,6 +281,12 @@ final class AppSelfTest: ObservableObject {
                     seen.insert(item.id)
                     picked.append(item.youTubeTrack)
                     screenFound += 1
+                } else if let videos = await YouTubeChannelAPI.searchVideos(query: query),
+                          let video = videos.first(where: { $0.duration >= 120 && $0.duration <= 420 && !seen.contains($0.id) }) {
+                    // Обычный YouTube — им же приложение подбирает пары, когда YouTube Music молчит
+                    seen.insert(video.id)
+                    picked.append(video)
+                    videoFound += 1
                 }
                 continue
             }
@@ -284,8 +303,9 @@ final class AppSelfTest: ObservableObject {
         if empty > 0 {
             note += "; пустых ответов: \(empty)"
             if let error = lastError, noAnswer == 0 { note += " (\(error))" }
-            note += "; разбором экрана поиска найдено: \(screenFound)"
+            note += "; разбором экрана поиска найдено: \(screenFound); обычным YouTube: \(videoFound)"
         }
+        musicSearchCount = picked.count - videoFound
         if rescued > 0 { note += "; нашлось только без идентификатора посетителя: \(rescued) — сбросьте сессию YouTube в «Журнале воспроизведения»" }
         searchNote = note
         return picked
@@ -669,6 +689,42 @@ final class AppSelfTest: ObservableObject {
             }
         }
         check(false, "Радио: эфир играет", "ни одна из трёх станций не заиграла (\(stateText))")
+    }
+
+    /// Подбор звука на YouTube для песен из чарта Apple Music — сколько секунд до «можно играть»
+    private func appleMatchCheck() async {
+        guard AppleCatalog.isAvailable else {
+            record("Песни Apple Music: подбор звука", .warning, "не проверено — Apple Music не подключён")
+            return
+        }
+        let charts = AppleMusicChartsModel.shared
+        if charts.songs.isEmpty { charts.loadIfNeeded() }
+        _ = await waitFor(15) { !charts.songs.isEmpty }
+        let fresh = charts.songs.filter { AppleSongPlayback.shared.youTubeID(for: $0) == nil }.prefix(3)
+        guard !fresh.isEmpty else {
+            record("Песни Apple Music: подбор звука", charts.songs.isEmpty ? .warning : .passed,
+                   charts.songs.isEmpty ? "чарт не загрузился" : "звук для песен чарта уже подобран заранее")
+            return
+        }
+        var times: [String] = []
+        var missing: [String] = []
+        var slowest = 0.0
+        for song in fresh {
+            let start = Date()
+            let found = await AppleSongPlayback.shared.resolve(song)
+            let seconds = Date().timeIntervalSince(start)
+            slowest = max(slowest, seconds)
+            if found != nil {
+                times.append(Self.f(seconds) + " с")
+            } else {
+                missing.append("«\(song.title.prefix(30))»")
+            }
+        }
+        var detail = "подобрано \(times.count) из \(fresh.count)"
+        if !times.isEmpty { detail += ": " + times.joined(separator: ", ") }
+        if !missing.isEmpty { detail += "; не нашлось: " + missing.joined(separator: ", ") }
+        if YouTubeService.shared.isMusicSearchUnavailable { detail += " (через обычный YouTube)" }
+        check(missing.isEmpty && slowest < 10, "Песни Apple Music: подбор звука", detail)
     }
 
     private func songOfDayCheck() {

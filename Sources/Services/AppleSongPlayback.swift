@@ -545,6 +545,7 @@ final class AppleSongPlayback: ObservableObject {
 
     /// Ищет пару на YouTube. `reachable == false` — YouTube не ответил ни на один запрос (сеть), а не «не нашли»
     /// `thorough == false` (фон): только поиск песен YouTube Music, без клипов и обычного YouTube
+    /// (где YouTube Music не отвечает на поиск — один запрос к обычному YouTube)
     private func resolveDetailed(_ song: AppleSong, thorough: Bool = true) async -> (track: YouTubeTrack?, reachable: Bool) {
         let known: YouTubeTrack? = await MainActor.run { self.resolved[song.id] }
         if let known = known { return (known, true) }
@@ -569,8 +570,11 @@ final class AppleSongPlayback: ObservableObject {
         var loose: [YouTubeTrack] = []
         var best: YouTubeTrack? = nil
 
+        // В стране, где YouTube Music не отдаёт результаты поиска, его не спрашиваем — сразу обычный YouTube
+        let musicUnavailable = YouTubeService.shared.isMusicSearchUnavailable
+
         // 1. Песни YouTube Music: сначала «исполнитель + название без feat.», потом полные варианты
-        for query in queries {
+        for query in queries where !musicUnavailable {
             // Фоновые запросы — без идентификатора посетителя (см. searchMusicSongs)
             var result = await YouTubeService.shared.searchMusicSongs(query: query, anonymous: !thorough)
             if result == nil && thorough {
@@ -591,12 +595,13 @@ final class AppleSongPlayback: ObservableObject {
         }
 
         // В фоне на этом останавливаемся: точной пары нет — найдём по нажатию
-        if !thorough && best == nil {
+        // (если YouTube Music в стране не работает — фон ищет в обычном YouTube, одним запросом)
+        if !thorough && best == nil && !musicUnavailable {
             return (nil, reachable)
         }
 
         // 2. Видео YouTube Music (клипы, если песни в каталоге нет)
-        for query in queries.prefix(2) where best == nil {
+        for query in queries.prefix(2) where best == nil && !musicUnavailable {
             guard let videos = await YouTubeMusicAPI.search(query: query, scope: .videos) else { continue }
             reachable = true
             let top = videos.items.prefix(6).map { $0.youTubeTrack }
@@ -609,7 +614,7 @@ final class AppleSongPlayback: ObservableObject {
 
         // 3. Обычный YouTube: у малоизвестных исполнителей песня бывает только там.
         //    Отсюда берём только с совпадающим названием — первый попавшийся ролик может оказаться чужим
-        for query in queries.prefix(2) where best == nil {
+        for query in queries.prefix(thorough ? 2 : 1) where best == nil {
             guard let videos = await YouTubeChannelAPI.searchVideos(query: query) else { continue }
             reachable = true
             let top = Array(videos.prefix(8))
