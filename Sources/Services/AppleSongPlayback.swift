@@ -449,8 +449,9 @@ final class AppleSongPlayback: ObservableObject {
         guard !Self.isBackgroundPaused else { return }
         let pending = Array(songs.filter { resolved[$0.id] == nil }.prefix(limit))
         let resolving = pending.isEmpty ? nil : resolveTask(for: pending, afterBatch: nil)
-        // Первые две песни включают чаще всего (и «Слушать») — ссылку на звук для них тоже готовим заранее
-        let first = Array(songs.prefix(2))
+        // Первые две песни включают чаще всего (и «Слушать») — ссылку на звук для них тоже готовим заранее.
+        // Если ссылки дорогие (быстрый путь не работает, только YouTubeKit) — одну: каждая отнимает секунды процессора
+        let first = Array(songs.prefix(YouTubeService.shared.isExtractionExpensive ? 1 : 2))
         browseTask = Task { [weak self] in
             if let resolving = resolving {
                 await withTaskCancellationHandler {

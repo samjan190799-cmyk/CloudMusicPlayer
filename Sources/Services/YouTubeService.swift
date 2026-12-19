@@ -131,7 +131,13 @@ class YouTubeService: ObservableObject {
     private var extractionFailureReasons: [String: String] = [:]
     /// Быстрый путь (один запрос /player клиента IOS) подряд не сработал — на время возвращаемся к YouTubeKit первым
     private var fastPathFailures = 0
-    private var fastPathPausedUntil: Date = .distantPast
+    /// Пауза быстрого пути переживает перезапуск приложения: иначе после каждого запуска первые песни
+    /// снова тратят по секунде на заведомо неработающий путь
+    private static let fastPathPauseKey = "fastPathPausedUntil"
+    private static let fastPathPauseLengthKey = "fastPathPauseLength"
+    private var fastPathPausedUntil: Date = UserDefaults.standard.object(forKey: YouTubeService.fastPathPauseKey) as? Date ?? .distantPast
+    /// Длина следующей паузы: 30 минут; не заработал и после паузы — вдвое дольше, до 6 часов
+    private var fastPathPauseLength: Double = UserDefaults.standard.object(forKey: YouTubeService.fastPathPauseLengthKey) as? Double ?? 1800
 
     /// Причина, по которой YouTube не отдал поток (например, «Sign in to confirm you’re not a bot»)
     func lastExtractionFailureReason(for videoId: String) -> String? {
@@ -195,9 +201,51 @@ class YouTubeService: ObservableObject {
 
     // MARK: - Нативное Извлечение Аудиопотока через YouTubeKit (InnerTube)
 
+    // MARK: - Очередь извлечений
+
+    /// Извлечения, которые сейчас идут (защищено cacheLock): срочные — песня, которую ждут, и фоновые — заранее, кэш.
+    /// YouTubeKit на каждую песню разбирает программу плеера YouTube (~2,5 МБ) — это секунды работы процессора,
+    /// и несколько извлечений сразу замедляют друг друга (на телефоне 5,7 с одно и 8,4 с — вместе с фоновыми).
+    private var urgentExtractions = 0
+    private var backgroundExtractions = 0
+    /// Песни, которые ждут сейчас: их фоновое извлечение, если ещё не началось, идёт без очереди
+    private var urgentIDs: Set<String> = []
+
+    /// Быстрый путь не работает (googlevideo отдаёт по его ссылкам только начало файла) — каждая ссылка
+    /// дорогая (YouTubeKit), и заранее стоит готовить меньше
+    var isExtractionExpensive: Bool { cacheLock.withLock { Date() < fastPathPausedUntil } }
+
+    /// Дождаться своей очереди. Срочное — сразу; фоновое — по одному и когда срочных нет (но не дольше 25 с)
+    private func enterExtraction(_ videoId: String) async -> Bool {
+        let deadline = Date().addingTimeInterval(25)
+        while true {
+            let decision: Bool? = cacheLock.withLock {
+                if urgentIDs.contains(videoId) {
+                    urgentExtractions += 1
+                    return true
+                }
+                if (urgentExtractions == 0 && backgroundExtractions == 0) || Date() > deadline {
+                    backgroundExtractions += 1
+                    return false
+                }
+                return nil
+            }
+            if let urgent = decision { return urgent }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+    }
+
+    private func leaveExtraction(_ videoId: String, urgent: Bool) {
+        cacheLock.withLock {
+            if urgent { urgentExtractions -= 1 } else { backgroundExtractions -= 1 }
+            urgentIDs.remove(videoId)
+        }
+    }
+
     /// Получение прямого потока через нативный YouTubeKit с приоритетом на M4A / AAC (itag 140).
     /// Одновременные запросы одного videoId (плеер, кэш, предзагрузка) объединяются в одно извлечение.
-    func getAudioURL(for videoId: String, completion: @escaping (URL?) -> Void) {
+    /// `urgent` — песню ждут прямо сейчас (запуск, скачивание): без очереди, фоновые подождут
+    func getAudioURL(for videoId: String, urgent: Bool = false, completion: @escaping (URL?) -> Void) {
         // 1. Проверка локального кэша
         if let cached = getCachedAudioURL(for: videoId) {
             print("YouTubeService: ⚡ Мгновенно извлечено из кэша: \(videoId)")
@@ -207,6 +255,7 @@ class YouTubeService: ObservableObject {
 
         // 2. Если извлечение уже идёт — просто ждём его результата
         let isAlreadyRunning: Bool = cacheLock.withLock {
+            if urgent { urgentIDs.insert(videoId) }
             if pendingAudioRequests[videoId] != nil {
                 pendingAudioRequests[videoId]?.append(completion)
                 return true
@@ -217,6 +266,7 @@ class YouTubeService: ObservableObject {
         if isAlreadyRunning { return }
 
         Task {
+            let isUrgent = await self.enterExtraction(videoId)
             // 1. YouTubeKit, затем прямой запрос плеера InnerTube
             var resolvedURL = await self.resolveStreamURL(for: videoId)
 
@@ -231,6 +281,7 @@ class YouTubeService: ObservableObject {
             } else {
                 print("YouTubeService: ❌ Не удалось извлечь аудио URL для \(videoId)")
             }
+            self.leaveExtraction(videoId, urgent: isUrgent)
 
             let waiters = self.cacheLock.withLock {
                 self.pendingAudioRequests.removeValue(forKey: videoId) ?? []
@@ -1203,7 +1254,13 @@ class YouTubeService: ObservableObject {
         let fastFirst = cacheLock.withLock { Date() >= fastPathPausedUntil }
         if fastFirst {
             if let url = await fetchAudioURLViaInnerTubePlayer(videoId: videoId) {
-                cacheLock.withLock { fastPathFailures = 0 }
+                cacheLock.withLock {
+                    fastPathFailures = 0
+                    if fastPathPauseLength != 1800 {
+                        fastPathPauseLength = 1800
+                        UserDefaults.standard.set(fastPathPauseLength, forKey: Self.fastPathPauseLengthKey)
+                    }
+                }
                 print("YouTubeService: ⏱ ссылка за \(elapsed()) с (быстрый путь): \(videoId)")
                 noteResolve(videoId, started, "быстрый путь")
                 return url
@@ -1212,8 +1269,12 @@ class YouTubeService: ObservableObject {
                 fastPathFailures += 1
                 if fastPathFailures >= 3 {
                     fastPathFailures = 0
-                    fastPathPausedUntil = Date().addingTimeInterval(1800)
-                    print("YouTubeService: быстрый путь не срабатывает — 30 минут сначала YouTubeKit")
+                    let length = fastPathPauseLength
+                    fastPathPausedUntil = Date().addingTimeInterval(length)
+                    fastPathPauseLength = min(length * 2, 6 * 3600)
+                    UserDefaults.standard.set(fastPathPausedUntil, forKey: Self.fastPathPauseKey)
+                    UserDefaults.standard.set(fastPathPauseLength, forKey: Self.fastPathPauseLengthKey)
+                    print("YouTubeService: быстрый путь не срабатывает — \(Int(length / 60)) мин сначала YouTubeKit")
                 }
             }
         }

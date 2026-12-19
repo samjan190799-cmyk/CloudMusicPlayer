@@ -766,7 +766,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 duration: Int(track.duration ?? 0),
                 thumbnailUrl: ""
             ))
-            YouTubeService.shared.getAudioURL(for: track.id) { [weak self] audioUrl in
+            YouTubeService.shared.getAudioURL(for: track.id, urgent: true) { [weak self] audioUrl in
                 if let audioUrl = audioUrl {
                     self?.rememberStreamDuration(of: audioUrl, trackID: track.id)
                 }
@@ -1389,6 +1389,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
         guard afterNext.id != currentTrack?.id, offlineFileURL(for: afterNext) == nil,
               !CacheManager.shared.isCached(trackId: afterNext.id),
               afterNext.sourceName.contains("YouTube") || afterNext.sourceName == "Аудиокниги" else { return }
+        // Каждая ссылка дорогая (быстрый путь не работает) — трек «через один» не готовим
+        guard !YouTubeService.shared.isExtractionExpensive else { return }
         YouTubeService.shared.getAudioURL(for: afterNext.id) { [weak self] url in
             if let url = url { self?.rememberStreamDuration(of: url, trackID: afterNext.id) }
         }

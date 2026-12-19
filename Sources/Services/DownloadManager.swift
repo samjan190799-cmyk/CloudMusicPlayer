@@ -314,7 +314,7 @@ class DownloadManager: NSObject, ObservableObject {
         // Название и длительность помогут найти другую загрузку песни, если ролик недоступен
         YouTubeService.shared.rememberTrack(track)
 
-        YouTubeService.shared.getAudioURL(for: trackId) { [weak self] audioUrl in
+        YouTubeService.shared.getAudioURL(for: trackId, urgent: true) { [weak self] audioUrl in
             guard let self = self else { return }
             DispatchQueue.main.async {
                 // Пользователь отменил загрузку, пока извлекалась ссылка
