@@ -171,7 +171,8 @@ struct ArtworkPalette: Equatable {
     let deep: Color
     /// Акцент: кнопки, индикаторы (на нём читается белый текст)
     let accent: Color
-    /// Контрастная пастель — круглая кнопка воспроизведения в плеере
+    /// Светлая пастель в тон обложки — круглая кнопка воспроизведения и включённые кнопки в плеере
+    /// (раньше — противоположный по кругу цвет: на розовой обложке кнопки были салатовыми)
     let contrast: Color
     /// Цвет текста в тон обложки: тёмный днём, светлый ночью
     let ink: Color
@@ -207,7 +208,7 @@ struct ArtworkPalette: Equatable {
                 tint: Color(ui(h, 0.1, 0.62)),
                 deep: Color(ui(h, 0.14, 0.34)),
                 accent: both(ui(h, 0.18, 0.42), ui(h, 0.16, 0.7)),
-                contrast: Color(ui(0.04, 0.38, 0.96)),
+                contrast: Color(ui(h, 0.06, 0.97)),
                 ink: both(ui(h, 0.12, 0.24), ui(h, 0.06, 0.9)),
                 signature: signature
             )
@@ -218,7 +219,7 @@ struct ArtworkPalette: Equatable {
             tint: Color(ui(hue, min(max(sat * 0.75, 0.26), 0.48), 0.7)),
             deep: Color(ui(hue, min(max(sat * 0.8, 0.3), 0.55), 0.4)),
             accent: both(ui(hue, min(max(sat, 0.45), 0.66), 0.56), ui(hue, min(max(sat, 0.4), 0.6), 0.7)),
-            contrast: Color(ui(hue + 0.42, 0.42, 0.96)),
+            contrast: Color(ui(hue, min(max(sat * 0.4, 0.14), 0.3), 0.97)),
             ink: both(ui(hue, min(max(sat, 0.3), 0.5), 0.26), ui(hue, 0.16, 0.92)),
             signature: signature
         )

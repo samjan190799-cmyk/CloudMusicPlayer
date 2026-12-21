@@ -536,7 +536,7 @@ struct NowPlayingView: View {
                 .scaleEffect(isActive ? 1.08 : 1.0)
                 .animation(.spring(response: 0.3, dampingFraction: 0.5), value: isActive)
                 .frame(width: 44, height: 44)
-                .background(Circle().fill(Color.white.opacity(0.16)))
+                .background(Circle().fill(Color.white.opacity(isActive ? 0.26 : 0.16)))
         }
         .buttonStyle(PressableButtonStyle(scale: 0.85))
     }
@@ -720,6 +720,9 @@ struct NowPlayingView: View {
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundColor(isActive ? highlight : Color.white.opacity(0.75))
                 .frame(width: 44, height: 44)
+                // Включённое (перемешивание, повтор) — с подложкой: светлый цвет в тон обложки сам по себе
+                // мало отличается от белого
+                .background(Circle().fill(Color.white.opacity(isActive ? 0.2 : 0)))
         }
         .buttonStyle(PressableButtonStyle(scale: 0.85))
     }
