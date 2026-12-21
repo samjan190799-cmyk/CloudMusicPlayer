@@ -137,13 +137,20 @@ struct GeneratedCover: View {
         }
     }
 
+    /// Название на обложке без картинки: из имени файла «Исполнитель - Название» — только песня
     private var cleanTitle: String {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        for separator in [" - ", " — ", " – "] {
+            guard let range = trimmed.range(of: separator) else { continue }
+            let song = trimmed[range.upperBound...].trimmingCharacters(in: .whitespaces)
+            if !song.isEmpty { trimmed = song }
+            break
+        }
         return trimmed.isEmpty ? "Без названия" : trimmed
     }
 
     private var initial: String {
-        let letter = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let letter = cleanTitle
             .first(where: { $0.isLetter || $0.isNumber })
         return letter.map { String($0).uppercased() } ?? "♪"
     }

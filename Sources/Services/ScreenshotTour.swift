@@ -21,6 +21,7 @@ enum ScreenshotTour {
 
     static func run() async {
         setvbuf(stdout, nil, _IOLBF, 0)
+        try? FileManager.default.removeItem(at: folder)
         emit("TOUR START")
         // Кадры имеют смысл, только если приложение на экране (а не в фоне за домашним экраном)
         let active = await waitFor(30) { UIApplication.shared.applicationState == .active }
@@ -105,11 +106,36 @@ enum ScreenshotTour {
         }
     }
 
-    /// Дать экрану устояться (анимации, обложки), отметить кадр и подождать, пока его снимут
+    /// Дать экрану устояться (анимации, обложки) и снять его. Снимает само приложение — содержимое своих окон
+    /// (с листами поверх): снимок системой по строке в консоли опаздывал, вывод доходил с задержкой
     private static func shot(_ name: String) async {
         try? await Task.sleep(nanoseconds: 2_800_000_000)
-        emit("TOUR SHOT \(name)")
-        try? await Task.sleep(nanoseconds: 2_200_000_000)
+        let saved = capture(name)
+        emit("TOUR SHOT \(name) \(saved ? "saved" : "failed")")
+        try? await Task.sleep(nanoseconds: 400_000_000)
+    }
+
+    /// Папка снимков в Documents приложения — оттуда их забирает workflow
+    static var folder: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ScreenshotTour", isDirectory: true)
+    }
+
+    private static func capture(_ name: String) -> Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return false }
+        let windows = scene.windows
+            .filter { !$0.isHidden && $0.alpha > 0 }
+            .sorted { $0.windowLevel.rawValue < $1.windowLevel.rawValue }
+        guard let main = windows.first else { return false }
+        let image = UIGraphicsImageRenderer(bounds: main.bounds).image { _ in
+            for window in windows {
+                window.drawHierarchy(in: window.frame, afterScreenUpdates: true)
+            }
+        }
+        guard let data = image.pngData() else { return false }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return (try? data.write(to: folder.appendingPathComponent(name + ".png"))) != nil
     }
 
     /// Строка для workflow — сразу, без буфера: по ней снимают кадр

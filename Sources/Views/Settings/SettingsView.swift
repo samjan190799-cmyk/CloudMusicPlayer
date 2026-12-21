@@ -32,6 +32,13 @@ struct SettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
+                    // Крупный заголовок слева — как у остальных вкладок (раньше настройки были листом
+                    // с узкой панелью навигации: маленький заголовок по центру и белая полоса сверху)
+                    Text("Настройки")
+                        .font(.appLargeTitle)
+                        .foregroundColor(Palette.textPrimary)
+                        .padding(.bottom, -8)
+
                     appearanceSection
                     coversSection
                     playbackSection
@@ -41,14 +48,14 @@ struct SettingsView: View {
                     storageSection
                     aboutSection
                 }
-                .padding(Metrics.screenPadding)
+                .padding(.horizontal, Metrics.screenPadding)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
-            .background(Palette.backgroundRaised.ignoresSafeArea())
-            .navigationTitle("Настройки")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Palette.backgroundRaised, for: .navigationBar)
+            .background(AppBackground())
+            .hiddenNavigationBar()
             .confirmationDialog("Удалить всю скачанную музыку?", isPresented: $showClearDownloads, titleVisibility: .visible) {
                 Button("Удалить", role: .destructive) {
                     let ids = downloads.localTracks.map { $0.id }
