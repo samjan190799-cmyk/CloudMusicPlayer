@@ -91,6 +91,13 @@ struct AppleSongMenu: View {
             } label: {
                 Label("Играть следующим", systemImage: "text.insert")
             }
+            if SimilarSeed.canSearch(artist: song.artist) {
+                Button {
+                    AppRouter.shared.showSimilar(SimilarSeed(song))
+                } label: {
+                    Label("Искать похожую", systemImage: "wand.and.stars")
+                }
+            }
             Button {
                 playback.withPlayerTrack(song) { track in
                     PlaylistManager.shared.toggleFavorite(track: track.toPlaylistTrack())

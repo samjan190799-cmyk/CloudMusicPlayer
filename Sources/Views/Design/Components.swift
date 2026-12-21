@@ -214,6 +214,14 @@ struct TrackMenuItems: View {
             Label("В конец очереди", systemImage: "text.append")
         }
 
+        if SimilarSeed.canSearch(track) {
+            Button {
+                AppRouter.shared.showSimilar(SimilarSeed(track))
+            } label: {
+                Label("Искать похожую", systemImage: "wand.and.stars")
+            }
+        }
+
         Divider()
 
         Button {

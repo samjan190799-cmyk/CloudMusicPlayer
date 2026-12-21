@@ -48,6 +48,8 @@ final class AppRouter: ObservableObject {
     @Published var addToPlaylistTrack: PlaylistTrack? = nil
     /// Трек, для которого открыта «История трека»
     @Published var storyTrack: PlayerTrack? = nil
+    /// Песня, для которой открыт лист «Похожие на …»
+    @Published var similarSeed: SimilarSeed? = nil
     /// Релиз из уведомления «Новый релиз» — открывается листом
     @Published var releaseToOpen: AppleAlbumItem? = nil
     @Published var toast: Toast? = nil
@@ -81,6 +83,12 @@ final class AppRouter: ObservableObject {
 
     func showStory(_ track: PlayerTrack) {
         storyTrack = track
+    }
+
+    /// «Искать похожую»: лист с песнями того же исполнителя и похожих на него
+    func showSimilar(_ seed: SimilarSeed) {
+        HapticManager.shared.triggerSelection()
+        similarSeed = seed
     }
 
     func showToast(_ message: String, icon: String = "checkmark.circle.fill") {

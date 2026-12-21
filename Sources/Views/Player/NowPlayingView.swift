@@ -433,6 +433,14 @@ struct NowPlayingView: View {
             Label("История трека", systemImage: "text.book.closed")
         }
 
+        if SimilarSeed.canSearch(track) {
+            Button {
+                AppRouter.shared.showSimilar(SimilarSeed(track))
+            } label: {
+                Label("Искать похожую", systemImage: "wand.and.stars")
+            }
+        }
+
         Button {
             SongSharing.share(track)
         } label: {

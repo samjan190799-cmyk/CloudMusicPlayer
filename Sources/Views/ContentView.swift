@@ -72,6 +72,10 @@ struct ContentView: View {
             TrackStoryView(track: track)
                 .themed()
         }
+        .sheet(item: $router.similarSeed) { seed in
+            SimilarSongsView(seed: seed)
+                .themed()
+        }
         .sheet(isPresented: $router.isShazamPresented) {
             ShazamView()
                 .themed()
