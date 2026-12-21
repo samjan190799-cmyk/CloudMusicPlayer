@@ -30,6 +30,8 @@ struct NowPlayingView: View {
     @State private var showLyrics = false
     @State private var showPlayedLive = false
     @State private var showEqualizer = false
+    /// Высота блока управления под обложкой во весь экран — по ней обложка опускается к названию
+    @State private var fullBleedControlsHeight: CGFloat = 0
     /// Страница исполнителя, открытая из плеера
     @State private var artistDestination: ArtistDestination? = nil
     @State private var artistChoices: [String] = []
@@ -220,11 +222,18 @@ struct NowPlayingView: View {
 
     static let fullScreenArtworkKey = "fullScreenArtwork"
 
-    /// Обложка от края до края сверху (под часами), внизу растворяется в цвете плеера; под ней — управление
+    /// Обложка во всю ширину, низом — прямо над названием (растворяется в цвете плеера), верхом — мягко
+    /// уходит в фон под кнопками. Если места мало — поднимается до самого верха, под часы (прежний вид)
     private func fullBleedLayout(track: PlayerTrack, size: CGSize, topInset: CGFloat, bottomInset: CGFloat) -> some View {
         let display = appleInfo.display(for: track)
         let width = size.width
         let totalHeight = size.height + topInset + bottomInset
+        // Пока блок управления не измерен — примерная высота, чтобы обложка не прыгала при открытии
+        let controlsHeight = fullBleedControlsHeight > 0 ? fullBleedControlsHeight : 430
+        // Низ обложки заходит под название на 28 pt: там переход уже почти слился с фоном
+        let wantedTop = topInset + size.height - controlsHeight - width + 28
+        // Не ниже шапки — иначе над обложкой остаётся пустая полоса
+        let coverTop = min(max(wantedTop, 0), topInset + 64)
 
         return VStack(spacing: 0) {
             header(for: track)
@@ -233,25 +242,33 @@ struct NowPlayingView: View {
             controlsBlock(track: track, display: display)
                 .padding(.horizontal, 24)
                 .padding(.bottom, 10)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { fullBleedControlsHeight = geo.size.height }
+                            .onChange(of: geo.size.height) { fullBleedControlsHeight = $0 }
+                    }
+                )
         }
         .frame(width: width, height: size.height)
         // Фон и обложка — подложкой: они не влияют на раскладку и уходят под строку состояния
         .background(alignment: .top) {
             ZStack(alignment: .top) {
                 VStack(spacing: 0) {
-                    palette.tint.frame(height: width)
+                    palette.tint.frame(height: coverTop + width)
                     LinearGradient(colors: [palette.tint, palette.deep], startPoint: .top, endPoint: .bottom)
                 }
                 .frame(width: width, height: totalHeight)
                 .animation(.easeInOut(duration: 0.6), value: palette)
 
-                fullBleedCover(for: track, side: width)
+                fullBleedCover(for: track, side: width, top: coverTop)
+                    .offset(y: coverTop)
             }
             .offset(y: -topInset)
         }
     }
 
-    private func fullBleedCover(for track: PlayerTrack, side: CGFloat) -> some View {
+    private func fullBleedCover(for track: PlayerTrack, side: CGFloat, top: CGFloat) -> some View {
         let isActive = player.playbackState == .playing || player.playbackState == .loading
         let isPlaying = player.playbackState == .playing
         let animate = motionEnabled && !reduceMotion
@@ -271,11 +288,19 @@ struct NowPlayingView: View {
         // На паузе притухает только картинка: переход снизу должен совпадать с фоном, иначе виден край
         .brightness(isActive ? 0 : -0.06)
         .animation(.easeInOut(duration: 0.4), value: isActive)
-        // Сверху — лёгкое затемнение под часы и кнопки, снизу обложка растворяется в цвете плеера
+        // Сверху: если обложка опущена — её край уходит в цвет плеера; если она под самыми часами —
+        // лёгкое затемнение, чтобы читались часы и кнопки. Снизу обложка растворяется в цвете плеера
         .overlay(alignment: .top) {
-            LinearGradient(colors: [Color.black.opacity(0.3), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
-                .frame(height: side * 0.3)
-                .allowsHitTesting(false)
+            let lowered = min(max(top / 40, 0), 1)
+            ZStack(alignment: .top) {
+                LinearGradient(colors: [Color.black.opacity(0.3), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: side * 0.3)
+                    .opacity(1 - lowered)
+                LinearGradient(colors: [palette.tint, palette.tint.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: side * 0.16)
+                    .opacity(lowered)
+            }
+            .allowsHitTesting(false)
         }
         .overlay(alignment: .bottom) {
             LinearGradient(colors: [palette.tint.opacity(0), palette.tint], startPoint: .top, endPoint: .bottom)
