@@ -79,6 +79,10 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
+          # Окно симулятора: без него приложение, запущенное из консоли, остаётся в фоне,
+          # и на скриншотах — домашний экран iPhone
+          open -a Simulator --args -CurrentDeviceUDID "$UDID"
+          sleep 12
           # Чистая строка состояния, как на скриншотах App Store
           xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100 || true
@@ -116,7 +120,7 @@ jobs:
                   name="${name%% *}"
                   if xcrun simctl io "$UDID" screenshot "shots/$name.png" >/dev/null 2>&1; then echo "📸 $name"; fi
                   ;;
-                *"TOUR SEEDED"*|*"TOUR DONE"*|*"TOUR START"*) echo "$line" ;;
+                *"TOUR SEEDED"*|*"TOUR DONE"*|*"TOUR START"*|*"TOUR STATE"*) echo "$line" ;;
               esac
             done
           kill "$WATCHDOG" 2>/dev/null || true

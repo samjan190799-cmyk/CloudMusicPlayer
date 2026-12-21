@@ -22,6 +22,9 @@ enum ScreenshotTour {
     static func run() async {
         setvbuf(stdout, nil, _IOLBF, 0)
         print("TOUR START")
+        // Кадры имеют смысл, только если приложение на экране (а не в фоне за домашним экраном)
+        let active = await waitFor(30) { UIApplication.shared.applicationState == .active }
+        print("TOUR STATE \(active ? "active" : "not-active")")
         await seed()
         for mode in [AppearanceMode.light, .dark] {
             UserDefaults.standard.set(mode.rawValue, forKey: AppearanceMode.storageKey)
