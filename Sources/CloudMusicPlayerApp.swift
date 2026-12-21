@@ -30,6 +30,9 @@ struct CloudMusicPlayerApp: App {
                     // CI в симуляторе: `-SelfTest` — прогнать самопроверку и выйти с кодом результата
                     if AppSelfTest.isLaunchRequested {
                         await AppSelfTest.shared.runFromLaunchArgument()
+                    } else if ScreenshotTour.isRequested {
+                        // CI: обойти экраны для скриншотов (светлая и тёмная тема) и выйти
+                        await ScreenshotTour.run()
                     }
                 }
         }

@@ -1,0 +1,121 @@
+import Foundation
+import UIKit
+
+/// Фототур для CI: приложение само обходит экраны в светлой и тёмной теме, а workflow
+/// (.github/workflows/app-screenshots.yml) снимает скриншот на каждой строке `TOUR SHOT <имя>`.
+/// Перед обходом — тестовые данные: 6 песен-тонов в медиатеке, история, избранное, мини-плеер на паузе.
+/// Запуск — аргумент `-ScreenshotTour`; в конце приложение завершается.
+@MainActor
+enum ScreenshotTour {
+    static let launchArgument = "-ScreenshotTour"
+
+    nonisolated static var isRequested: Bool {
+        ProcessInfo.processInfo.arguments.contains(launchArgument)
+    }
+
+    /// Вымышленные исполнители и названия — у импортированных файлов имя «Исполнитель - Название»
+    private static let songs = [
+        ("Северный ветер", "Ночной город"), ("Лето", "Тёплый свет"), ("Mira Vale", "Paper Moon"),
+        ("Оркестр тишины", "Сны наяву"), ("Blue Harbor", "Late Train"), ("Тихие окна", "Дорога домой")
+    ]
+
+    static func run() async {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        print("TOUR START")
+        await seed()
+        for mode in [AppearanceMode.light, .dark] {
+            UserDefaults.standard.set(mode.rawValue, forKey: AppearanceMode.storageKey)
+            await visitScreens(suffix: mode.rawValue)
+        }
+        UserDefaults.standard.set(AppearanceMode.system.rawValue, forKey: AppearanceMode.storageKey)
+        print("TOUR DONE")
+        fflush(stdout)
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        exit(0)
+    }
+
+    // MARK: Данные
+
+    private static func seed() async {
+        var urls: [URL] = []
+        for (index, song) in songs.enumerated() {
+            guard let tone = AppSelfTest.makeTone(index: index, seconds: 40) else { continue }
+            let named = FileManager.default.temporaryDirectory.appendingPathComponent("\(song.0) - \(song.1).caf")
+            try? FileManager.default.removeItem(at: named)
+            guard (try? FileManager.default.moveItem(at: tone, to: named)) != nil else { continue }
+            urls.append(named)
+        }
+        DeviceMediaScanner.shared.importFiles(from: urls)
+        _ = await waitFor(25) { LibraryStore.shared.tracks.count >= urls.count }
+
+        let player = AudioPlayerManager.shared
+        let tracks = LibraryStore.shared.tracks.map { $0.toPlayerTrack() }
+        if tracks.count >= 2 {
+            player.isMuted = true
+            // Две песни в историю, одна — в избранное; мини-плеер остаётся на паузе
+            player.play(track: tracks[1], in: tracks)
+            _ = await waitFor(10) { player.playbackState == .playing }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            player.play(track: tracks[0], in: tracks)
+            _ = await waitFor(10) { player.playbackState == .playing }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            let favorite = tracks[0].toPlaylistTrack()
+            if !PlaylistManager.shared.isTrackFavorite(trackId: favorite.id) {
+                PlaylistManager.shared.toggleFavorite(track: favorite)
+            }
+            if player.playbackState == .playing { player.togglePlayPause() }
+        }
+        SongOfDay.shared.refresh()
+        print("TOUR SEEDED tracks=\(tracks.count)")
+    }
+
+    // MARK: Экраны
+
+    private static func visitScreens(suffix: String) async {
+        let router = AppRouter.shared
+        router.isPlayerExpanded = false
+        router.storyTrack = nil
+
+        let tabs: [(AppTab, String)] = [(.home, "home"), (.search, "search"), (.assistant, "assistant"), (.settings, "settings")]
+        for (tab, name) in tabs {
+            router.select(tab)
+            await shot("\(name)-\(suffix)")
+        }
+
+        UserDefaults.standard.set(false, forKey: "libraryGallery")
+        router.select(.library)
+        await shot("library-\(suffix)")
+        UserDefaults.standard.set(true, forKey: "libraryGallery")
+        await shot("library-gallery-\(suffix)")
+        UserDefaults.standard.set(false, forKey: "libraryGallery")
+
+        router.select(.home)
+        router.expandPlayer()
+        await shot("player-\(suffix)")
+        router.collapsePlayer()
+        try? await Task.sleep(nanoseconds: 900_000_000)
+
+        if let track = AudioPlayerManager.shared.currentTrack {
+            router.showStory(track)
+            await shot("story-\(suffix)")
+            router.storyTrack = nil
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+        }
+    }
+
+    /// Дать экрану устояться (анимации, обложки), отметить кадр и подождать, пока его снимут
+    private static func shot(_ name: String) async {
+        try? await Task.sleep(nanoseconds: 2_800_000_000)
+        print("TOUR SHOT \(name)")
+        try? await Task.sleep(nanoseconds: 2_200_000_000)
+    }
+
+    private static func waitFor(_ timeout: Double, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return condition()
+    }
+}

@@ -373,7 +373,7 @@ final class AppSelfTest: ObservableObject {
         }
     }
 
-    private static func makeTone(index: Int, seconds: Int) -> URL? {
+    static func makeTone(index: Int, seconds: Int) -> URL? {
         let rate = 22_050.0
         guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1) else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-tone-\(index + 1).caf")
