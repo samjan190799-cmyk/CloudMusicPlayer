@@ -84,6 +84,8 @@ struct GeneratedCover: View {
     let seed: String
     let title: String
     var symbol: String? = nil
+    /// Название на крупной обложке (в плеере во весь экран — без него: название и так ниже)
+    var showsTitle: Bool = true
 
     var body: some View {
         let style = GeneratedArtwork.style(for: seed)
@@ -110,7 +112,7 @@ struct GeneratedCover: View {
                         .font(.system(size: side * 0.32, weight: .semibold))
                         .foregroundColor(.white.opacity(0.92))
                         .shadow(color: Color.black.opacity(0.15), radius: 3, x: 0, y: 1)
-                } else if side >= 96 {
+                } else if side >= 96 && showsTitle {
                     // Крупная обложка — как постер: название в нижнем углу
                     VStack(alignment: .leading, spacing: 0) {
                         Spacer(minLength: 0)
@@ -800,6 +802,8 @@ final class NowPlayingArtwork: ObservableObject {
 struct NowPlayingArtworkView: View {
     let track: PlayerTrack
     var cornerRadius: CGFloat
+    /// Подпись на сгенерированной обложке (трек без картинки)
+    var showsTitle: Bool = true
     @ObservedObject private var artwork = NowPlayingArtwork.shared
 
     var body: some View {
@@ -812,7 +816,7 @@ struct NowPlayingArtworkView: View {
                             .resizable()
                             .scaledToFill()
                     } else {
-                        GeneratedCover(seed: track.artworkKey.id, title: track.title)
+                        GeneratedCover(seed: track.artworkKey.id, title: track.title, showsTitle: showsTitle)
                     }
                 }
             )

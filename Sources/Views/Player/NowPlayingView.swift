@@ -257,7 +257,7 @@ struct NowPlayingView: View {
         let animate = motionEnabled && !reduceMotion
 
         return ZStack {
-            NowPlayingArtworkView(track: track, cornerRadius: 0)
+            NowPlayingArtworkView(track: track, cornerRadius: 0, showsTitle: false)
                 .frame(width: side, height: side)
                 .modifier(KenBurnsEffect(isActive: animate && isPlaying, side: side))
 
@@ -268,6 +268,9 @@ struct NowPlayingView: View {
         }
         .frame(width: side, height: side)
         .clipped()
+        // На паузе притухает только картинка: переход снизу должен совпадать с фоном, иначе виден край
+        .brightness(isActive ? 0 : -0.06)
+        .animation(.easeInOut(duration: 0.4), value: isActive)
         // Сверху — лёгкое затемнение под часы и кнопки, снизу обложка растворяется в цвете плеера
         .overlay(alignment: .top) {
             LinearGradient(colors: [Color.black.opacity(0.3), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
@@ -279,9 +282,6 @@ struct NowPlayingView: View {
                 .frame(height: side * 0.34)
                 .allowsHitTesting(false)
         }
-        // На паузе обложка чуть притухает (квадрат во всю ширину не «дышит» размером)
-        .brightness(isActive ? 0 : -0.06)
-        .animation(.easeInOut(duration: 0.4), value: isActive)
         .offset(x: artworkOffset)
         .contentShape(Rectangle())
         .gesture(artworkGesture)
