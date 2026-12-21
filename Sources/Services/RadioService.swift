@@ -15,6 +15,9 @@ struct RadioStation: Identifiable, Hashable {
         case regional(genre: String, storefront: String, playlists: String)
         /// Жанр, которого нет среди жанров Apple Music (тех-хаус, техно): песни из плейлистов Apple по запросу
         case playlists(String)
+        /// Жанр чужой витрины (шансон — в российской): жанр каталога по названию, если он там есть,
+        /// и плейлисты по запросу — оба в этой витрине, а не в витрине Apple ID пользователя
+        case storefrontPlaylists(storefront: String, term: String, genreNames: [String])
     }
 
     let id: String
@@ -27,7 +30,7 @@ struct RadioStation: Identifiable, Hashable {
 
     var caption: String {
         switch kind {
-        case .genre, .regional, .playlists: return "Радио по жанру"
+        case .genre, .regional, .playlists, .storefrontPlaylists: return "Радио по жанру"
         case .mood: return "Радио под настроение"
         }
     }
@@ -54,6 +57,10 @@ struct RadioStation: Identifiable, Hashable {
         RadioStation(id: "p" + id, title: title, kind: .playlists(term), colors: [rgb(a), rgb(b)])
     }
 
+    private static func storefrontPlaylists(_ id: String, _ title: String, storefront: String, term: String, genreNames: [String], _ a: UInt32, _ b: UInt32) -> RadioStation {
+        RadioStation(id: "s" + id, title: title, kind: .storefrontPlaylists(storefront: storefront, term: term, genreNames: genreNames), colors: [rgb(a), rgb(b)])
+    }
+
     private static func regional(_ id: String, _ title: String, genre: String, storefront: String, playlists: String, _ a: UInt32, _ b: UInt32) -> RadioStation {
         RadioStation(id: "r" + id, title: title, kind: .regional(genre: genre, storefront: storefront, playlists: playlists), colors: [rgb(a), rgb(b)])
     }
@@ -62,6 +69,8 @@ struct RadioStation: Identifiable, Hashable {
     static let genres: [RadioStation] = [
         regional("rupop", "Русский поп", genre: "14", storefront: "ru", playlists: "Русская поп-музыка", 0xF08AA8, 0xB77BE0),
         regional("rurap", "Русский рэп", genre: "18", storefront: "ru", playlists: "Русский рэп", 0x6C7FD8, 0x3E4F9E),
+        // Шансон — из российской витрины: в витринах других стран (Армения и т. д.) его плейлистов может не быть
+        storefrontPlaylists("chanson", "Шансон", storefront: "ru", term: "Шансон", genreNames: ["шансон", "chanson"], 0xD99A6C, 0x8A4A3E),
         genre("18", "Хип-хоп", 0x8E7CF0, 0x5B8DEF),
         genre("14", "Поп", 0xF29BB8, 0xE86F8E),
         genre("21", "Рок", 0xE07A5F, 0xB5523B),
@@ -240,7 +249,57 @@ final class RadioPlayer: ObservableObject {
                 songs.append(song)
             }
             return songs
+        case .storefrontPlaylists(let front, let term, let names):
+            // Чарт жанра витрины (если такой жанр в ней есть) + её плейлисты по запросу, без повторов
+            var songs: [AppleSong] = []
+            var seen = Set<String>()
+            if let genreID = await genreID(named: names, storefront: front) {
+                for song in await genreSongs(genreID, storefronts: [front]) where seen.insert(song.id).inserted {
+                    songs.append(song)
+                }
+            }
+            for song in await playlistSongs(term, storefront: front) where seen.insert(song.id).inserted {
+                songs.append(song)
+            }
+            return songs
         }
+    }
+
+    /// Жанр витрины по названию (`шансон` → id жанра), если такой есть среди её жанров
+    private static func genreID(named names: [String], storefront front: String) async -> String? {
+        guard let json = await get("/v1/catalog/\(front)/genres?limit=100"),
+              let data = json["data"] as? [[String: Any]] else { return nil }
+        for item in data {
+            guard let id = item["id"] as? String,
+                  let name = (item["attributes"] as? [String: Any])?["name"] as? String else { continue }
+            let lowered = name.lowercased()
+            if names.contains(where: { lowered.contains($0) }) { return id }
+        }
+        return nil
+    }
+
+    /// Плейлисты по запросу в заданной витрине (редакционные Apple — первыми), до 100 песен из каждого из трёх
+    private static func playlistSongs(_ term: String, storefront front: String) async -> [AppleSong] {
+        guard let encoded = term.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let json = await get("/v1/catalog/\(front)/search?term=\(encoded)&types=playlists&limit=10"),
+              let results = json["results"] as? [String: Any],
+              let found = (results["playlists"] as? [String: Any])?["data"] as? [[String: Any]] else { return [] }
+        let curated: ([String: Any]) -> Bool = { item in
+            let curator = (item["attributes"] as? [String: Any])?["curatorName"] as? String ?? ""
+            return curator.localizedCaseInsensitiveContains("Apple Music")
+        }
+        let editorial = found.filter(curated)
+        let ids = (editorial.isEmpty ? found : editorial).compactMap { $0["id"] as? String }.prefix(3)
+        var songs: [AppleSong] = []
+        var seen = Set<String>()
+        for id in ids {
+            guard let tracks = await get("/v1/catalog/\(front)/playlists/\(id)/tracks?limit=100"),
+                  let data = tracks["data"] as? [[String: Any]] else { continue }
+            for song in parse(data) where seen.insert(song.id).inserted {
+                songs.append(song)
+            }
+        }
+        return songs
     }
 
     /// Жанровые чарты: по умолчанию страна пользователя + США для разнообразия

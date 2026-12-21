@@ -114,6 +114,10 @@ struct LiveGenre: Identifiable, Hashable {
                   names: ["Кавказ", "Kavkaz", "Caucasus"],
                   featured: ["кавказ хит", "kavkaz hit", "шансон", "chanson", "shanson", "душа кавказа"],
                   builtIn: [LiveStation.kavkazHit]),
+        // Шансон: тег «chanson» есть и у французских станций — русские («Радио Шансон» и т. п.) первыми
+        LiveGenre(id: "chanson", title: "Шансон", tag: "chanson", countryCode: nil,
+                  featured: ["радио шансон", "шансон", "shanson"],
+                  altTags: ["шансон", "russian chanson", "shanson"]),
         LiveGenre(id: "pop", title: "Поп", tag: "pop", countryCode: nil),
         LiveGenre(id: "rock", title: "Рок", tag: "rock", countryCode: nil),
         LiveGenre(id: "hiphop", title: "Хип-хоп", tag: "hip hop", countryCode: nil),
