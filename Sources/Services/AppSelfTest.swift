@@ -149,6 +149,7 @@ final class AppSelfTest: ObservableObject {
         songOfDayCheck()
         stage = "Песни Apple Music"
         await appleMatchCheck()
+        await genreRadioCheck()
         if full { regionCheck() }
 
         // Конец: тишина и всё как было
@@ -725,6 +726,60 @@ final class AppSelfTest: ObservableObject {
         if !missing.isEmpty { detail += "; не нашлось: " + missing.joined(separator: ", ") }
         if YouTubeService.shared.isMusicSearchUnavailable { detail += " (через обычный YouTube)" }
         check(missing.isEmpty && slowest < 10, "Песни Apple Music: подбор звука", detail)
+    }
+
+    /// «Радио по жанру» (песни Apple Music, звук с YouTube): 8 песен подряд — как его обычно слушают.
+    /// Через одну — «вперёд» и естественный конец песни; радио само подбирает звук и дописывает новые песни
+    private func genreRadioCheck() async {
+        guard AppleCatalog.isAvailable else {
+            record("Радио по жанру", .warning, "не проверено — Apple Music не подключён")
+            return
+        }
+        guard let station = RadioPlayer.shared.genres.first else {
+            record("Радио по жанру", .warning, "нет жанров")
+            return
+        }
+        stage = "Радио «\(station.title)»"
+        RadioPlayer.shared.start(station)
+        var starts: [Double] = []
+        var lastID: String? = nil
+        for index in 0..<Self.marathonLength {
+            stage = "Радио «\(station.title)»: песня \(index + 1) из \(Self.marathonLength)"
+            let viaNaturalEnd = index > 0 && index % 2 == 0
+            if viaNaturalEnd {
+                _ = await waitFor(8) { self.player.duration > 10 }
+                player.seek(to: max(player.duration - 3, 0))
+            } else if index > 0 {
+                player.nextTrack()
+            }
+            let began = Date()
+            let limit: Double = index == 0 ? 60 : 45
+            let started = await waitFor(limit) {
+                guard let current = self.player.currentTrack else { return false }
+                return current.id != lastID && !AppleSongPlayback.isPlaceholder(current.id)
+                    && self.player.playbackState == .playing && self.player.currentTime >= 1
+            }
+            let seconds = Date().timeIntervalSince(began)
+            guard started, let current = player.currentTrack else {
+                check(false, "Радио: песня \(index + 1)", "не заиграла за \(Int(limit)) с (\(stateText))")
+                break
+            }
+            lastID = current.id
+            starts.append(seconds)
+            let from = player.currentTime
+            await sleepFor(4)
+            let advanced = player.currentTime - from
+            let how = index == 0 ? "первая" : (viaNaturalEnd ? "сама после конца прошлой" : "«вперёд»")
+            var detail = "старт \(Self.f(seconds)) с (\(how)), звук +\(Self.f(advanced)) с за 4 с"
+            if seconds > 4, let note = YouTubeService.shared.resolveNote(for: current.id) { detail += ", ссылка: \(note)" }
+            check(advanced >= 3, "Радио: песня \(index + 1) «\(current.title.prefix(30))»", detail)
+        }
+        if starts.count == Self.marathonLength {
+            let slowest = starts.max() ?? 0
+            check(true, "Радио по жанру: 8 песен подряд", "«\(station.title)», старт от \(Self.f(starts.min() ?? 0)) до \(Self.f(slowest)) с")
+        } else {
+            check(false, "Радио по жанру: 8 песен подряд", "«\(station.title)»: сыграло \(starts.count) из \(Self.marathonLength)")
+        }
     }
 
     private func songOfDayCheck() {

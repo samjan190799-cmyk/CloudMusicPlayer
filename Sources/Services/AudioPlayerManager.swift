@@ -787,9 +787,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
                         if self.healSessionAndRetry(track) { return }
                         self.playbackState = .stopped
                         self.isBuffering = false
+                        self.endBackgroundTask()
+                        if self.skipAfterFailure("«\(track.title)» не воспроизводится") { return }
                         let explanation = YouTubeService.shared.userFacingFailureMessage(for: track.id)
                         self.showPlaybackError("«\(track.title)» не воспроизводится. \(explanation).")
-                        self.endBackgroundTask()
                     }
                 }
             }
@@ -841,12 +842,14 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     self.loadingWatchdog?.cancel()
                     self.playbackState = .stopped
                     self.isBuffering = false
-                    self.showPlaybackError("«\(placeholder.title)» нет на YouTube — следующая песня")
-                    self.nextTrack()
+                    if self.skipAfterFailure("«\(placeholder.title)» нет на YouTube") { return }
+                    self.showPlaybackError("Несколько песен подряд не нашлись на YouTube — нажмите ▶︎, чтобы попробовать ещё")
                 } else {
                     self.loadingWatchdog?.cancel()
                     self.playbackState = .stopped
                     self.isBuffering = false
+                    // Разовый сбой поиска (YouTube притормозил ответы) — не обрываем радио, а идём дальше
+                    if self.skipAfterFailure("YouTube не ответил на «\(placeholder.title)»") { return }
                     self.showPlaybackError("YouTube не ответил — проверьте интернет и нажмите ▶︎")
                 }
             }
@@ -956,6 +959,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     self?.playbackState = .playing
                     self?.isBuffering = false
                     self?.retryCount = 0 // Сброс счётчика попыток при успехе
+                    self?.failedStartStreak = 0
                     self?.liveFailureStreak = 0
                     // Текущий трек пошёл — через пару секунд открываем следующий заранее
                     self?.scheduleWarmUp(after: 2)
@@ -1620,6 +1624,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     YouTubeService.shared.invalidateStreamCache(for: track.id)
                     self.playbackState = .stopped
                     self.isBuffering = false
+                    if self.skipAfterFailure("Не удалось загрузить «\(track.title)»") {
+                        self.endBackgroundTask()
+                        return
+                    }
                     self.showPlaybackError("Не удалось загрузить «\(track.title)» с YouTube. Попробуйте ещё раз.")
                     self.endBackgroundTask()
                     return
@@ -1682,6 +1690,25 @@ class AudioPlayerManager: NSObject, ObservableObject {
     private var lastSessionHeal: Date = .distantPast
     private var healedTrackID: String?
 
+    /// Сколько песен подряд не удалось включить (нет на YouTube, ссылка не получена, не загрузилась)
+    private var failedStartStreak = 0
+
+    /// Песня не включилась, а в очереди есть следующая — идём к ней: радио и списки не должны замолкать
+    /// из-за одной песни. Четыре неудачи подряд — останавливаемся (скорее всего, нет сети). true — перешли дальше
+    private func skipAfterFailure(_ reason: String) -> Bool {
+        failedStartStreak += 1
+        guard failedStartStreak < 4, upcomingTrack() != nil else {
+            failedStartStreak = 0
+            return false
+        }
+        print("AudioPlayer: ⏭ \(reason) — следующая песня (неудач подряд: \(failedStartStreak))")
+        showPlaybackError("\(reason) — следующая песня")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.nextTrack()
+        }
+        return true
+    }
+
     private func healSessionAndRetry(_ track: PlayerTrack) -> Bool {
         guard track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги",
               healedTrackID != track.id,
@@ -1704,6 +1731,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
             self.player?.pause()
             self.playbackState = .stopped
             self.isBuffering = false
+            if self.skipAfterFailure("«\(track.title)» не загрузилась") {
+                self.endBackgroundTask()
+                return
+            }
             let isYouTube = track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги"
             let explanation = isYouTube
                 ? YouTubeService.shared.userFacingFailureMessage(for: track.id)
