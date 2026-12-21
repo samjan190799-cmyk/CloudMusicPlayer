@@ -112,8 +112,11 @@ jobs:
           mkdir -p shots
           ( sleep 600; echo "TOUR TIMEOUT"; xcrun simctl terminate "$UDID" "$BUNDLE_ID" ) &
           WATCHDOG=$!
+          # Без `tr` и других фильтров в цепочке: они копят вывод кусками, и строки TOUR SHOT
+          # приходили все разом после выхода приложения — кадры снимали домашний экран
           xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE_ID" -ScreenshotTour YES 2>&1 \
-            | tr -d '\r' | tee tour.log | while IFS= read -r line; do
+            | tee tour.log | while IFS= read -r line; do
+              line="${line%$'\r'}"
               case "$line" in
                 *"TOUR SHOT "*)
                   name="${line##*TOUR SHOT }"

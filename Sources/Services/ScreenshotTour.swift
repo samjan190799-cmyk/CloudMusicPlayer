@@ -21,18 +21,17 @@ enum ScreenshotTour {
 
     static func run() async {
         setvbuf(stdout, nil, _IOLBF, 0)
-        print("TOUR START")
+        emit("TOUR START")
         // Кадры имеют смысл, только если приложение на экране (а не в фоне за домашним экраном)
         let active = await waitFor(30) { UIApplication.shared.applicationState == .active }
-        print("TOUR STATE \(active ? "active" : "not-active")")
+        emit("TOUR STATE \(active ? "active" : "not-active")")
         await seed()
         for mode in [AppearanceMode.light, .dark] {
             UserDefaults.standard.set(mode.rawValue, forKey: AppearanceMode.storageKey)
             await visitScreens(suffix: mode.rawValue)
         }
         UserDefaults.standard.set(AppearanceMode.system.rawValue, forKey: AppearanceMode.storageKey)
-        print("TOUR DONE")
-        fflush(stdout)
+        emit("TOUR DONE")
         try? await Task.sleep(nanoseconds: 2_000_000_000)
         exit(0)
     }
@@ -69,7 +68,7 @@ enum ScreenshotTour {
             if player.playbackState == .playing { player.togglePlayPause() }
         }
         SongOfDay.shared.refresh()
-        print("TOUR SEEDED tracks=\(tracks.count)")
+        emit("TOUR SEEDED tracks=\(tracks.count)")
     }
 
     // MARK: Экраны
@@ -109,8 +108,14 @@ enum ScreenshotTour {
     /// Дать экрану устояться (анимации, обложки), отметить кадр и подождать, пока его снимут
     private static func shot(_ name: String) async {
         try? await Task.sleep(nanoseconds: 2_800_000_000)
-        print("TOUR SHOT \(name)")
+        emit("TOUR SHOT \(name)")
         try? await Task.sleep(nanoseconds: 2_200_000_000)
+    }
+
+    /// Строка для workflow — сразу, без буфера: по ней снимают кадр
+    private static func emit(_ line: String) {
+        print(line)
+        fflush(stdout)
     }
 
     private static func waitFor(_ timeout: Double, _ condition: () -> Bool) async -> Bool {
