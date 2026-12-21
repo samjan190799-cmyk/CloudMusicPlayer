@@ -4,14 +4,9 @@ name: App Screenshots (iOS Simulator)
 # аргумент -ScreenshotTour), а здесь на каждой строке «TOUR SHOT <имя>» снимается скриншот.
 # Скриншоты — артефактом и уменьшенными JPEG в base64 прямо в журнале шага «Print screenshots»
 # (между строками SHOT-BEGIN/SHOT-END), чтобы их можно было получить и без доступа к артефактам.
+# Сам по себе при пушах не запускается (по просьбе владельца) — только вручную
 on:
   workflow_dispatch:
-  push:
-    branches: [ "main", "claude/**" ]
-    paths:
-      - "Sources/Views/**"
-      - "Sources/Services/ScreenshotTour.swift"
-      - ".github/workflows/app-screenshots.yml"
 
 permissions:
   contents: read
