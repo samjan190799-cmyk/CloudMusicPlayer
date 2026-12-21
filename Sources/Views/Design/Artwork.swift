@@ -734,7 +734,8 @@ final class NowPlayingArtwork: ObservableObject {
     @Published private(set) var trackID: String? = nil
 
     /// Размер обложки для плеера в пикселях
-    private static let playerPixels: CGFloat = 1000
+    /// С запасом под обложку во весь экран: квадрат там растянут по высоте экрана (≈ 2,2 ширины)
+    private static let playerPixels: CGFloat = 1600
 
     private var cancellable: AnyCancellable?
     private var loadTask: Task<Void, Never>?

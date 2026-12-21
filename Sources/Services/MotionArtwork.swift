@@ -33,6 +33,8 @@ final class MotionArtworkCenter: ObservableObject {
 
     /// Квадратное видео (HLS) для трека `trackID`
     @Published private(set) var squareVideo: URL? = nil
+    /// Вертикальное видео (3:4) — для обложки во весь экран
+    @Published private(set) var tallVideo: URL? = nil
     @Published private(set) var trackID: String? = nil
 
     private init() {}
@@ -46,6 +48,7 @@ final class MotionArtworkCenter: ObservableObject {
         guard track.id != trackID else { return }
         trackID = track.id
         squareVideo = nil
+        tallVideo = nil
         guard MotionArtwork.isEnabled, AppleMusicCatalog.isActive, let query = MotionArtwork.query(for: track) else { return }
 
         let id = track.id
@@ -54,6 +57,7 @@ final class MotionArtworkCenter: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.trackID == id else { return }
                 self.squareVideo = motion?.square
+                self.tallVideo = motion?.tall
             }
         }
     }

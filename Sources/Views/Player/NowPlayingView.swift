@@ -30,8 +30,6 @@ struct NowPlayingView: View {
     @State private var showLyrics = false
     @State private var showPlayedLive = false
     @State private var showEqualizer = false
-    /// Высота блока управления под обложкой во весь экран — по ней обложка опускается к названию
-    @State private var fullBleedControlsHeight: CGFloat = 0
     /// Страница исполнителя, открытая из плеера
     @State private var artistDestination: ArtistDestination? = nil
     @State private var artistChoices: [String] = []
@@ -222,18 +220,12 @@ struct NowPlayingView: View {
 
     static let fullScreenArtworkKey = "fullScreenArtwork"
 
-    /// Обложка во всю ширину, низом — прямо над названием (растворяется в цвете плеера), верхом — мягко
-    /// уходит в фон под кнопками. Если места мало — поднимается до самого верха, под часы (прежний вид)
+    /// Обложка растянута на весь экран (от часов до самого низа, по бокам обрезается), поверх — шапка и
+    /// управление; снизу — затемнение в тон обложки, чтобы читались название и кнопки
     private func fullBleedLayout(track: PlayerTrack, size: CGSize, topInset: CGFloat, bottomInset: CGFloat) -> some View {
         let display = appleInfo.display(for: track)
         let width = size.width
         let totalHeight = size.height + topInset + bottomInset
-        // Пока блок управления не измерен — примерная высота, чтобы обложка не прыгала при открытии
-        let controlsHeight = fullBleedControlsHeight > 0 ? fullBleedControlsHeight : 430
-        // Низ обложки заходит под название на 28 pt: там переход уже почти слился с фоном
-        let wantedTop = topInset + size.height - controlsHeight - width + 28
-        // Не ниже шапки — иначе над обложкой остаётся пустая полоса
-        let coverTop = min(max(wantedTop, 0), topInset + 64)
 
         return VStack(spacing: 0) {
             header(for: track)
@@ -242,70 +234,61 @@ struct NowPlayingView: View {
             controlsBlock(track: track, display: display)
                 .padding(.horizontal, 24)
                 .padding(.bottom, 10)
-                .background(
-                    GeometryReader { geo in
-                        Color.clear
-                            .onAppear { fullBleedControlsHeight = geo.size.height }
-                            .onChange(of: geo.size.height) { fullBleedControlsHeight = $0 }
-                    }
-                )
         }
         .frame(width: width, height: size.height)
-        // Фон и обложка — подложкой: они не влияют на раскладку и уходят под строку состояния
+        // Обложка — подложкой: не влияет на раскладку и уходит под строку состояния и полосу внизу
         .background(alignment: .top) {
-            ZStack(alignment: .top) {
-                VStack(spacing: 0) {
-                    palette.tint.frame(height: coverTop + width)
-                    LinearGradient(colors: [palette.tint, palette.deep], startPoint: .top, endPoint: .bottom)
-                }
-                .frame(width: width, height: totalHeight)
-                .animation(.easeInOut(duration: 0.6), value: palette)
-
-                fullBleedCover(for: track, side: width, top: coverTop)
-                    .offset(y: coverTop)
+            ZStack {
+                palette.deep
+                    .animation(.easeInOut(duration: 0.6), value: palette)
+                fullBleedCover(for: track, width: width, height: totalHeight)
             }
+            .frame(width: width, height: totalHeight)
             .offset(y: -topInset)
         }
     }
 
-    private func fullBleedCover(for track: PlayerTrack, side: CGFloat, top: CGFloat) -> some View {
+    private func fullBleedCover(for track: PlayerTrack, width: CGFloat, height: CGFloat) -> some View {
         let isActive = player.playbackState == .playing || player.playbackState == .loading
         let isPlaying = player.playbackState == .playing
         let animate = motionEnabled && !reduceMotion
 
         return ZStack {
             NowPlayingArtworkView(track: track, cornerRadius: 0, showsTitle: false)
-                .frame(width: side, height: side)
-                .modifier(KenBurnsEffect(isActive: animate && isPlaying, side: side))
+                .frame(width: width, height: height)
+                .modifier(KenBurnsEffect(isActive: animate && isPlaying, side: width))
 
-            if animate, motion.trackID == track.id, let video = motion.squareVideo {
+            // Видео-обложка Apple Music: вертикальная (3:4), если есть, иначе квадратная — тоже на весь экран
+            if animate, motion.trackID == track.id, let video = motion.tallVideo ?? motion.squareVideo {
                 MotionVideoCover(url: video, isPlaying: isPlaying)
-                    .frame(width: side, height: side)
+                    .frame(width: width, height: height)
             }
         }
-        .frame(width: side, height: side)
+        .frame(width: width, height: height)
         .clipped()
-        // На паузе притухает только картинка: переход снизу должен совпадать с фоном, иначе виден край
+        // На паузе притухает только картинка, затемнения поверх остаются прежними
         .brightness(isActive ? 0 : -0.06)
         .animation(.easeInOut(duration: 0.4), value: isActive)
-        // Сверху: если обложка опущена — её край уходит в цвет плеера; если она под самыми часами —
-        // лёгкое затемнение, чтобы читались часы и кнопки. Снизу обложка растворяется в цвете плеера
+        // Сверху — лёгкое затемнение под часы и кнопки
         .overlay(alignment: .top) {
-            let lowered = min(max(top / 40, 0), 1)
-            ZStack(alignment: .top) {
-                LinearGradient(colors: [Color.black.opacity(0.3), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: side * 0.3)
-                    .opacity(1 - lowered)
-                LinearGradient(colors: [palette.tint, palette.tint.opacity(0)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: side * 0.16)
-                    .opacity(lowered)
-            }
-            .allowsHitTesting(false)
-        }
-        .overlay(alignment: .bottom) {
-            LinearGradient(colors: [palette.tint.opacity(0), palette.tint], startPoint: .top, endPoint: .bottom)
-                .frame(height: side * 0.34)
+            LinearGradient(colors: [Color.black.opacity(0.32), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 190)
                 .allowsHitTesting(false)
+        }
+        // Снизу — затемнение в тон обложки под название, волну и кнопки
+        .overlay {
+            LinearGradient(
+                stops: [
+                    .init(color: palette.deep.opacity(0), location: 0.34),
+                    .init(color: palette.deep.opacity(0.5), location: 0.56),
+                    .init(color: palette.deep.opacity(0.78), location: 0.76),
+                    .init(color: palette.deep.opacity(0.9), location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .animation(.easeInOut(duration: 0.6), value: palette)
+            .allowsHitTesting(false)
         }
         .offset(x: artworkOffset)
         .contentShape(Rectangle())
