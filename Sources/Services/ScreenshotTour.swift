@@ -92,8 +92,14 @@ enum ScreenshotTour {
         await shot("library-gallery-\(suffix)")
         UserDefaults.standard.set(false, forKey: "libraryGallery")
 
+        // Плеер открываем отдельно от смены вкладки и даём ему лишнее время: первый раз он строится дольше,
+        // и в светлом проходе снимок однажды поймал главную вместо плеера
         router.select(.home)
+        try? await Task.sleep(nanoseconds: 700_000_000)
         router.expandPlayer()
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        if !router.isPlayerExpanded { router.expandPlayer() }
+        emit("TOUR PLAYER expanded=\(router.isPlayerExpanded) hasTrack=\(AudioPlayerManager.shared.currentTrack != nil)")
         await shot("player-\(suffix)")
         router.collapsePlayer()
         try? await Task.sleep(nanoseconds: 900_000_000)
