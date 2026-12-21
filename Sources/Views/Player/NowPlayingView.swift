@@ -11,6 +11,8 @@ struct NowPlayingView: View {
     @ObservedObject private var playlists = PlaylistManager.shared
     @AppStorage("dynamicPlayerColor") private var dynamicColor = true
     @AppStorage(MotionArtwork.settingKey) private var motionEnabled = true
+    /// Обложка во весь экран (от края до края сверху) вместо квадрата посередине
+    @AppStorage(NowPlayingView.fullScreenArtworkKey) private var fullScreenArtwork = true
     @ObservedObject private var motion = MotionArtworkCenter.shared
     @ObservedObject private var appleInfo = NowPlayingAppleInfo.shared
     @ObservedObject private var radio = RadioPlayer.shared
@@ -51,13 +53,19 @@ struct NowPlayingView: View {
             GeometryReader { proxy in
                 if let track = player.currentTrack {
                     let topInset = proxy.safeAreaInsets.top
-                    let coverHeight = max(min(proxy.size.height - 380, proxy.size.width * 1.05), 220)
+                    let fullHeight = proxy.size.height + topInset + proxy.safeAreaInsets.bottom
+                    // Во весь экран — если под квадратом во всю ширину помещается управление (на SE — прежний вид)
+                    if fullScreenArtwork && fullHeight - proxy.size.width >= 400 {
+                        fullBleedLayout(track: track, size: proxy.size, topInset: topInset, bottomInset: proxy.safeAreaInsets.bottom)
+                    } else {
+                        let coverHeight = max(min(proxy.size.height - 380, proxy.size.width * 1.05), 220)
 
-                    ZStack(alignment: .top) {
-                        heroBackdrop(for: track, width: proxy.size.width, height: coverHeight + topInset + 90)
-                            .offset(y: -topInset)
+                        ZStack(alignment: .top) {
+                            heroBackdrop(for: track, width: proxy.size.width, height: coverHeight + topInset + 90)
+                                .offset(y: -topInset)
 
-                        content(track: track, coverHeight: coverHeight, width: proxy.size.width)
+                            content(track: track, coverHeight: coverHeight, width: proxy.size.width)
+                        }
                     }
                 }
             }
@@ -186,21 +194,106 @@ struct NowPlayingView: View {
             coverView(for: track, side: side)
                 .frame(height: areaHeight)
 
-            VStack(spacing: 18) {
-                titleRow(track: track, display: display)
-                if LiveRadio.isLive(track) {
-                    liveStrip(for: track)
-                } else {
-                    waveform(for: track)
-                }
-                transportControls
-                volumeRow
-                bottomActions
-            }
-            .padding(.horizontal, 24)
+            controlsBlock(track: track, display: display)
+                .padding(.horizontal, 24)
 
             Spacer(minLength: 8)
         }
+    }
+
+    /// Название, прогресс, управление, громкость и нижние кнопки — общие для обоих видов плеера
+    private func controlsBlock(track: PlayerTrack, display: TrackText.Display) -> some View {
+        VStack(spacing: 18) {
+            titleRow(track: track, display: display)
+            if LiveRadio.isLive(track) {
+                liveStrip(for: track)
+            } else {
+                waveform(for: track)
+            }
+            transportControls
+            volumeRow
+            bottomActions
+        }
+    }
+
+    // MARK: - Обложка во весь экран
+
+    static let fullScreenArtworkKey = "fullScreenArtwork"
+
+    /// Обложка от края до края сверху (под часами), внизу растворяется в цвете плеера; под ней — управление
+    private func fullBleedLayout(track: PlayerTrack, size: CGSize, topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        let display = appleInfo.display(for: track)
+        let width = size.width
+        let totalHeight = size.height + topInset + bottomInset
+
+        return VStack(spacing: 0) {
+            header(for: track)
+                .padding(.top, 6)
+            Spacer(minLength: 0)
+            controlsBlock(track: track, display: display)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 10)
+        }
+        .frame(width: width, height: size.height)
+        // Фон и обложка — подложкой: они не влияют на раскладку и уходят под строку состояния
+        .background(alignment: .top) {
+            ZStack(alignment: .top) {
+                VStack(spacing: 0) {
+                    palette.tint.frame(height: width)
+                    LinearGradient(colors: [palette.tint, palette.deep], startPoint: .top, endPoint: .bottom)
+                }
+                .frame(width: width, height: totalHeight)
+                .animation(.easeInOut(duration: 0.6), value: palette)
+
+                fullBleedCover(for: track, side: width)
+            }
+            .offset(y: -topInset)
+        }
+    }
+
+    private func fullBleedCover(for track: PlayerTrack, side: CGFloat) -> some View {
+        let isActive = player.playbackState == .playing || player.playbackState == .loading
+        let isPlaying = player.playbackState == .playing
+        let animate = motionEnabled && !reduceMotion
+
+        return ZStack {
+            NowPlayingArtworkView(track: track, cornerRadius: 0)
+                .frame(width: side, height: side)
+                .modifier(KenBurnsEffect(isActive: animate && isPlaying, side: side))
+
+            if animate, motion.trackID == track.id, let video = motion.squareVideo {
+                MotionVideoCover(url: video, isPlaying: isPlaying)
+                    .frame(width: side, height: side)
+            }
+        }
+        .frame(width: side, height: side)
+        .clipped()
+        // Сверху — лёгкое затемнение под часы и кнопки, снизу обложка растворяется в цвете плеера
+        .overlay(alignment: .top) {
+            LinearGradient(colors: [Color.black.opacity(0.3), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: side * 0.3)
+                .allowsHitTesting(false)
+        }
+        .overlay(alignment: .bottom) {
+            LinearGradient(colors: [palette.tint.opacity(0), palette.tint], startPoint: .top, endPoint: .bottom)
+                .frame(height: side * 0.34)
+                .allowsHitTesting(false)
+        }
+        // На паузе обложка чуть притухает (квадрат во всю ширину не «дышит» размером)
+        .brightness(isActive ? 0 : -0.06)
+        .animation(.easeInOut(duration: 0.4), value: isActive)
+        .offset(x: artworkOffset)
+        .contentShape(Rectangle())
+        .gesture(artworkGesture)
+        .onTapGesture(count: 2) {
+            if LiveRadio.isLive(track) {
+                live.saveCurrentSong()
+            } else {
+                playlists.toggleFavorite(track: track.toPlaylistTrack())
+            }
+            HapticManager.shared.triggerNotification(type: .success)
+        }
+        .accessibilityLabel("Обложка. Смахните, чтобы переключить трек")
     }
 
     // MARK: Шапка

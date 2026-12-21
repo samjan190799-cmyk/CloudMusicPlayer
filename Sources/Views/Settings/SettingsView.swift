@@ -18,6 +18,7 @@ struct SettingsView: View {
     @AppStorage(TrackPlaqueOverlay.settingKey) private var trackPlaque = true
     @AppStorage(ArtworkStyle.framesKey) private var artworkFrames = true
     @AppStorage(ArtworkStyle.glowKey) private var artworkGlow = true
+    @AppStorage(NowPlayingView.fullScreenArtworkKey) private var fullScreenArtwork = true
     @AppStorage("selectedAIProvider") private var selectedAIProvider = "gemini"
     @AppStorage("geminiApiKey") private var geminiApiKey = ""
     @AppStorage("openaiApiKey") private var openaiApiKey = ""
@@ -200,6 +201,13 @@ struct SettingsView: View {
                 SettingsLabel(
                     title: "Цветное свечение",
                     subtitle: "Тень под обложкой — цвета самой обложки"
+                )
+            }
+            SettingsDivider()
+            Toggle(isOn: $fullScreenArtwork) {
+                SettingsLabel(
+                    title: "Обложка во весь экран",
+                    subtitle: "В плеере — от края до края сверху. Выключите, чтобы вернуть квадрат посередине"
                 )
             }
         }
