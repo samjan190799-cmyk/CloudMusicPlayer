@@ -183,9 +183,8 @@ struct AppleArtistCircle: View {
             AppleArtistView(seed: artist)
         } label: {
             VStack(spacing: 8) {
-                ArtworkView(artwork: artist.artworkKey, cornerRadius: size / 2, maxPixel: 300, symbol: "music.mic")
+                FramedArtwork(artwork: artist.artworkKey, cornerRadius: size / 2, maxPixel: 300, symbol: "music.mic", mat: 0, glowRadius: 10)
                     .frame(width: size, height: size)
-                    .shadow(color: Palette.shadow, radius: 10, x: 0, y: 5)
                 Text(artist.name)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(Palette.textPrimary)

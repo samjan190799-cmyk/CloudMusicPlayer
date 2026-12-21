@@ -538,7 +538,7 @@ private struct ArtistCell: View {
                 .clipShape(Circle())
             }
             .aspectRatio(1, contentMode: .fit)
-            .shadow(color: Palette.shadow, radius: 10, x: 0, y: 5)
+            .overlay(Circle().strokeBorder(Palette.stroke, lineWidth: 0.8))
 
             VStack(spacing: 2) {
                 Text(artist.name)
@@ -565,10 +565,9 @@ struct ArtistDetailView: View {
             VStack(spacing: 22) {
                 VStack(spacing: 12) {
                     if let cover = artist.tracks.first(where: { $0.localCoverPath != nil }) ?? artist.tracks.first {
-                        ArtworkView(artwork: cover.artworkKey, cornerRadius: 90, maxPixel: 540)
-                            .frame(width: 180, height: 180)
-                            .clipShape(Circle())
-                            .shadow(color: Palette.shadow, radius: 24, x: 0, y: 12)
+                        // Как у шапок исполнителей YouTube: круглая рамка в тон и свечение из самой картинки
+                        FramedArtwork(artwork: cover.artworkKey, cornerRadius: 95, maxPixel: 540, mat: 8, glowRadius: 22)
+                            .frame(width: 190, height: 190)
                     }
                     Text(artist.name)
                         .font(.system(size: 28, weight: .bold))

@@ -145,7 +145,6 @@ struct TrackRow<Accessory: View>: View {
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(isCurrent ? (coverPalette?.soft.opacity(0.55) ?? Palette.highlight) : Color.clear)
-                .shadow(color: isCurrent ? Palette.shadow : .clear, radius: 10, x: 0, y: 4)
         )
         .padding(.horizontal, -8)
         .contentShape(Rectangle())
@@ -455,7 +454,6 @@ struct ChipButton: View {
                 .background(
                     Capsule()
                         .fill(isSelected ? accent : Palette.highlight)
-                        .shadow(color: isSelected ? accent.opacity(0.3) : Palette.shadow, radius: 8, x: 0, y: 3)
                 )
                 .overlay(Capsule().strokeBorder(Palette.glassEdge.opacity(isSelected ? 0 : 1), lineWidth: 0.8))
         }
@@ -482,7 +480,6 @@ struct CircleIconButton: View {
                 .background(
                     Circle()
                         .fill(background)
-                        .shadow(color: Palette.shadow, radius: 8, x: 0, y: 3)
                 )
                 .overlay(Circle().strokeBorder(Palette.glassEdge, lineWidth: 0.8))
         }
@@ -536,7 +533,6 @@ struct MediaCard: View {
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
                         .lineLimit(2)
-                        .shadow(color: Color.black.opacity(0.25), radius: 4, x: 0, y: 1)
                     Spacer(minLength: 0)
                     ZStack {
                         Circle()
@@ -604,7 +600,6 @@ struct PlaylistArtwork: View {
                 Image(systemName: "heart.fill")
                     .font(.system(size: side * 0.32, weight: .semibold))
                     .foregroundColor(.white)
-                    .shadow(color: Color.black.opacity(0.12), radius: 4, x: 0, y: 2)
             }
         } else if playlist.tracks.count >= 4 {
             let tiles = Array(playlist.tracks.prefix(4))
@@ -650,6 +645,6 @@ struct ToastView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .glass(cornerRadius: 24)
+        .glass(cornerRadius: 24, shadow: true)
     }
 }

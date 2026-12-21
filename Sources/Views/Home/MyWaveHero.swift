@@ -108,7 +108,6 @@ struct MyWaveHero: View {
                             .offset(x: isPlaying ? 0 : 2)
                     }
                 }
-                .shadow(color: Color.black.opacity(0.25), radius: 10, x: 0, y: 5)
             }
             .padding(18)
             .animation(.easeInOut(duration: 0.3), value: subtitle)
@@ -119,7 +118,7 @@ struct MyWaveHero: View {
             RoundedRectangle(cornerRadius: 28, style: .continuous)
                 .strokeBorder(Color.white.opacity(isActive ? 0.45 : 0.12), lineWidth: isActive ? 1.5 : 1)
         )
-        .shadow(color: Color(red: 0.35, green: 0.20, blue: 0.60).opacity(0.35), radius: 18, x: 0, y: 10)
+        .shadow(color: Color(red: 0.35, green: 0.20, blue: 0.60).opacity(0.2), radius: 14, x: 0, y: 8)
         .accessibilityLabel(isPlaying ? "Моя волна играет. Пауза" : "Моя волна. Слушать")
     }
 

@@ -815,7 +815,6 @@ private struct GenreTile: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(Color.white.opacity(isSelected ? 1 : 0.5), lineWidth: isSelected ? 3 : 0.8)
         )
-        .shadow(color: (genre.colors.last ?? Color.clear).opacity(isSelected ? 0.4 : 0.2), radius: isSelected ? 12 : 8, x: 0, y: 4)
         .scaleEffect(isSelected ? 1.02 : 1)
         .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isSelected)
     }

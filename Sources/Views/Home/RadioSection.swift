@@ -545,7 +545,6 @@ private struct RadioCard: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(Color.white.opacity(isActive ? 0.7 : 0.15), lineWidth: isActive ? 2 : 1)
         )
-        .shadow(color: (station.colors.last ?? .black).opacity(0.35), radius: 10, x: 0, y: 6)
         .accessibilityLabel("\(station.caption): \(station.title)")
     }
 }

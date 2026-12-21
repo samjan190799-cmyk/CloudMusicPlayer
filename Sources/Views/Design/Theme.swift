@@ -253,11 +253,13 @@ struct Eyebrow: View {
 
 // MARK: - Стекло
 
-/// Матовое стекло: размытие, белая вуаль, светлая кромка и мягкая тень
+/// Матовое стекло: размытие, белая вуаль и светлая кромка.
+/// Тень — только у того, что парит над экраном (таб-бар, мини-плеер, уведомления): карточки на странице
+/// плоские — их отделяют стекло и кромка, а стопка карточек с тенями сливалась в серые разводы
 private struct GlassModifier: ViewModifier {
     let cornerRadius: CGFloat
     var tint: Color? = nil
-    var shadow: Bool = true
+    var shadow: Bool = false
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -267,15 +269,15 @@ private struct GlassModifier: ViewModifier {
                     .fill(.ultraThinMaterial)
                     .overlay(shape.fill(Palette.glassFill))
                     .overlay(shape.fill((tint ?? Color.clear).opacity(0.22)))
-                    .shadow(color: shadow ? Palette.shadow : .clear, radius: 18, x: 0, y: 8)
+                    .shadow(color: shadow ? Palette.shadow : .clear, radius: 16, x: 0, y: 6)
             )
             .overlay(shape.strokeBorder(Palette.glassEdge, lineWidth: 0.8))
     }
 }
 
 extension View {
-    /// Карточка из матового стекла
-    func glass(cornerRadius: CGFloat = Metrics.cardRadius, tint: Color? = nil, shadow: Bool = true) -> some View {
+    /// Карточка из матового стекла. `shadow: true` — для плавающих панелей поверх экрана
+    func glass(cornerRadius: CGFloat = Metrics.cardRadius, tint: Color? = nil, shadow: Bool = false) -> some View {
         modifier(GlassModifier(cornerRadius: cornerRadius, tint: tint, shadow: shadow))
     }
 
@@ -369,7 +371,6 @@ struct PrimaryCapsuleButtonStyle: ButtonStyle {
             .background(
                 Capsule()
                     .fill(accent)
-                    .shadow(color: accent.opacity(0.35), radius: 12, x: 0, y: 6)
             )
             .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
             .opacity(configuration.isPressed ? 0.9 : 1.0)

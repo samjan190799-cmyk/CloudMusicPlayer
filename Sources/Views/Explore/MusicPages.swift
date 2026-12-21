@@ -354,7 +354,6 @@ struct MusicItemCard: View {
                         .font(.system(size: 14, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
                         .lineLimit(2)
-                        .shadow(color: Color.black.opacity(0.25), radius: 4, x: 0, y: 1)
                     Spacer(minLength: 0)
                     Image(systemName: "play.fill")
                         .font(.system(size: 10, weight: .bold))
@@ -388,7 +387,6 @@ struct MusicItemCard: View {
                         .scaleEffect(1.12)
                         .blur(radius: 14)
                 )
-                .shadow(color: Palette.shadow, radius: 10, x: 0, y: 5)
 
             VStack(alignment: .center, spacing: 2) {
                 Text(item.title)
@@ -422,19 +420,21 @@ struct TopResultCard: View {
         let side: CGFloat = isRound ? 96 : 92
 
         HStack(spacing: 16) {
-            ArtworkView(
+            // Свечение из самой обложки вместо серой тени — как у остальных обложек
+            FramedArtwork(
                 artwork: key,
                 cornerRadius: isRound ? side / 2 : 18,
                 maxPixel: 300,
-                symbol: isRound ? "music.mic" : nil
-            ) { image in
-                let loaded = ArtworkColor.palette(from: image, cacheKey: key.cacheID)
-                if loaded != palette {
-                    withAnimation(.easeOut(duration: 0.35)) { palette = loaded }
+                symbol: isRound ? "music.mic" : nil,
+                mat: 0,
+                glowRadius: 12,
+                onPalette: { loaded in
+                    if loaded != palette {
+                        withAnimation(.easeOut(duration: 0.35)) { palette = loaded }
+                    }
                 }
-            }
+            )
             .frame(width: side, height: side)
-            .shadow(color: Palette.shadow, radius: 10, x: 0, y: 5)
 
             VStack(alignment: .leading, spacing: 5) {
                 Eyebrow(text: item.kind.title, color: palette?.ink ?? Palette.textSecondary)
@@ -775,9 +775,8 @@ struct MusicCollectionView: View {
             MusicCollectionView(seed: album)
         } label: {
             HStack(spacing: 12) {
-                ArtworkView(artwork: album.artworkKey, cornerRadius: 12, maxPixel: 170)
+                FramedArtwork(artwork: album.artworkKey, cornerRadius: 12, maxPixel: 170, mat: 0, glowRadius: 8, glowOpacity: 0.6)
                     .frame(width: 54, height: 54)
-                    .shadow(color: Palette.shadow, radius: 6, x: 0, y: 3)
                 VStack(alignment: .leading, spacing: 3) {
                     Eyebrow(text: "Официальный альбом", color: accent)
                     Text(album.title)

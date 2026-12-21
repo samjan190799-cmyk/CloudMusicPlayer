@@ -37,7 +37,6 @@ struct MiniPlayerView: View {
         return HStack(spacing: 12) {
             NowPlayingArtworkView(track: track, cornerRadius: 14)
                 .frame(width: 46, height: 46)
-                .shadow(color: Palette.shadow, radius: 6, x: 0, y: 3)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(display.title)
@@ -87,7 +86,7 @@ struct MiniPlayerView: View {
             .padding(.horizontal, 22)
             .padding(.bottom, 5)
         }
-        .glass(cornerRadius: 24, tint: dynamicColor ? artwork.palette.soft : nil)
+        .glass(cornerRadius: 24, tint: dynamicColor ? artwork.palette.soft : nil, shadow: true)
         .animation(.easeInOut(duration: 0.5), value: artwork.palette)
         .offset(x: dragOffset)
         .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -160,7 +159,6 @@ struct MiniPlayerView: View {
                 Circle()
                     .fill(tint)
                     .frame(width: 42, height: 42)
-                    .shadow(color: tint.opacity(0.35), radius: 6, x: 0, y: 3)
                 if player.playbackState == .loading {
                     ProgressView()
                         .tint(.white)

@@ -33,6 +33,11 @@ struct ContentView: View {
                     Color.clear.frame(height: bottomInset)
                 }
 
+            // Края прокрутки: под строкой состояния и под плавающими панелями — мягкая дымка,
+            // чтобы прокручиваемое не налезало на часы и не просвечивало в щели между плеером и вкладками
+            ScrollEdgeFade(bottomHeight: bottomInset)
+                .allowsHitTesting(false)
+
             bottomBar
 
             if router.isPlayerExpanded && status.hasTrack {
@@ -164,7 +169,7 @@ struct PlaybackErrorBanner: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
-                .glass(cornerRadius: 18)
+                .glass(cornerRadius: 18, shadow: true)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     player.playbackErrorMessage = nil
@@ -213,7 +218,6 @@ struct AppTabBar: View {
                     .background(
                         Capsule()
                             .fill(isSelected ? accent : Color.clear)
-                            .shadow(color: isSelected ? accent.opacity(0.35) : .clear, radius: 8, x: 0, y: 4)
                     )
                     .contentShape(Capsule())
                 }
@@ -224,7 +228,47 @@ struct AppTabBar: View {
         }
         .padding(.horizontal, 9)
         .frame(height: Self.height)
-        .glass(cornerRadius: Self.height / 2)
+        .glass(cornerRadius: Self.height / 2, shadow: true)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: router.selectedTab)
+    }
+}
+
+// MARK: - Края прокрутки
+
+/// Размытая дымка у верхнего края (строка состояния) и у нижнего (за таб-баром и мини-плеером).
+/// Полупрозрачное стекло, плавно исчезающее к середине экрана, — как край прокрутки в системных приложениях
+struct ScrollEdgeFade: View {
+    /// Высота плавающих панелей снизу (без системного отступа)
+    let bottomHeight: CGFloat
+
+    var body: some View {
+        GeometryReader { proxy in
+            VStack(spacing: 0) {
+                fade(from: .top)
+                    .frame(height: proxy.safeAreaInsets.top + 14)
+                Spacer(minLength: 0)
+                fade(from: .bottom)
+                    .frame(height: bottomHeight + proxy.safeAreaInsets.bottom + 18)
+            }
+            .ignoresSafeArea(edges: [.top, .bottom])
+        }
+    }
+
+    private func fade(from edge: VerticalEdge) -> some View {
+        let solid = edge == .top ? UnitPoint.top : UnitPoint.bottom
+        let clear = edge == .top ? UnitPoint.bottom : UnitPoint.top
+        return Rectangle()
+            .fill(.ultraThinMaterial)
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: edge == .top ? 0.5 : 0.35),
+                        .init(color: .clear, location: 1)
+                    ],
+                    startPoint: solid,
+                    endPoint: clear
+                )
+            )
     }
 }

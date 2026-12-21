@@ -19,11 +19,10 @@ struct PlaylistCard: View {
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
                     .lineLimit(2)
-                    .shadow(color: Color.black.opacity(0.25), radius: 4, x: 0, y: 1)
                     .padding(12)
             }
             .frame(width: width, height: width)
-            .shadow(color: Palette.shadow, radius: 12, x: 0, y: 6)
+            .shadow(color: Palette.shadow, radius: 6, x: 0, y: 3)
 
             Text(Formatters.tracks(playlist.tracks.count))
                 .font(.system(size: 13, weight: .medium))

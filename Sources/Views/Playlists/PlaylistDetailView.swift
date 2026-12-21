@@ -131,7 +131,7 @@ struct PlaylistDetailView: View {
                                 .strokeBorder(pagePalette.accent.opacity(artworkFrames ? 0.5 : 0), lineWidth: 1)
                         )
                         .frame(width: 230, height: 230)
-                        .shadow(color: pagePalette.accent.opacity(0.3), radius: 26, x: 0, y: 14)
+                        .shadow(color: pagePalette.accent.opacity(0.22), radius: 18, x: 0, y: 10)
 
                     VStack(spacing: 4) {
                         Eyebrow(text: isFavorites ? "Ваше избранное" : "Ваш плейлист", color: pagePalette.ink.opacity(0.8))

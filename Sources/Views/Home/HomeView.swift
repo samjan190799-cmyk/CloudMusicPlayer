@@ -492,7 +492,6 @@ private struct QuickTile: View {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
                 )
-                .shadow(color: (colors.last ?? Color.clear).opacity(0.3), radius: 6, x: 0, y: 3)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
