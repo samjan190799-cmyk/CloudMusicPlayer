@@ -18,10 +18,10 @@ private func rgb(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGF
 }
 
 enum Palette {
-    /// Основа фона (под пастельными пятнами)
-    static let background = adaptiveColor(light: rgb(0.957, 0.960, 0.976), dark: rgb(0.051, 0.055, 0.075))
+    /// Фон приложения: однотонный, без цветных пятен. Светлая тема — белый, тёмная — тёмно-серый
+    static let background = adaptiveColor(light: .white, dark: UIColor(white: 0.06, alpha: 1))
     /// Непрозрачная поверхность (листы, баннеры)
-    static let backgroundRaised = adaptiveColor(light: .white, dark: rgb(0.10, 0.105, 0.13))
+    static let backgroundRaised = adaptiveColor(light: .white, dark: UIColor(white: 0.11, alpha: 1))
     /// Стекло карточек поверх фона
     static let surface = adaptiveColor(light: UIColor(white: 1, alpha: 0.62), dark: UIColor(white: 1, alpha: 0.07))
     /// Плотная поверхность: поля, второстепенные кнопки, чипы
@@ -31,9 +31,9 @@ enum Palette {
     /// Тонкие разделители
     static let stroke = adaptiveColor(light: UIColor(white: 0, alpha: 0.07), dark: UIColor(white: 1, alpha: 0.09))
     /// Светлая кромка стекла
-    static let glassEdge = adaptiveColor(light: UIColor(white: 1, alpha: 0.85), dark: UIColor(white: 1, alpha: 0.12))
+    static let glassEdge = adaptiveColor(light: UIColor(white: 0, alpha: 0.09), dark: UIColor(white: 1, alpha: 0.12))
     /// Вуаль стекла поверх размытия
-    static let glassFill = adaptiveColor(light: UIColor(white: 1, alpha: 0.42), dark: UIColor(white: 1, alpha: 0.04))
+    static let glassFill = adaptiveColor(light: UIColor(white: 0, alpha: 0.03), dark: UIColor(white: 1, alpha: 0.04))
     /// Мягкая тень под стеклом
     static let shadow = adaptiveColor(light: rgb(0.22, 0.24, 0.38, 0.12), dark: UIColor(white: 0, alpha: 0.45))
 
@@ -189,49 +189,15 @@ enum Metrics {
 
 // MARK: - Фон приложения
 
-/// Светлый фон с мягкими пятнами. С палитрой обложки пятна принимают её цвета.
+/// Однотонный фон приложения: белый в светлой теме, тёмный в тёмной. Без цветных пятен.
+/// Параметры `glow` и `palette` оставлены для совместимости со страницами альбомов, плейлистов и каналов, но фон они не красят.
 struct AppBackground: View {
-    /// Цвет одного из пятен (например, цвет играющего трека на главной)
     var glow: Color? = nil
-    /// Палитра обложки: страница альбома, плейлиста или канала окрашивается в «свой» цвет
     var palette: ArtworkPalette? = nil
 
     var body: some View {
-        let first = palette?.soft ?? Palette.mint
-        let second = palette?.wash ?? Palette.lavender
-        // Свечение экрана (цвет сервиса или играющего трека) — мягче, чем пятна палитры
-        let third = glow.map { $0.opacity(0.55) } ?? palette?.soft ?? Palette.blush
-
-        GeometryReader { proxy in
-            let width = proxy.size.width
-            let height = proxy.size.height
-            ZStack {
-                Palette.background
-
-                blob(first, diameter: width * 1.5)
-                    .position(x: width * 0.05, y: height * 0.08)
-                blob(second, diameter: width * 1.4)
-                    .position(x: width * 0.95, y: height * 0.38)
-                blob(third, diameter: width * 1.3)
-                    .position(x: width * 0.2, y: height * 0.92)
-            }
-        }
-        .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.6), value: palette)
-        .animation(.easeInOut(duration: 0.6), value: glow)
-    }
-
-    private func blob(_ color: Color, diameter: CGFloat) -> some View {
-        Circle()
-            .fill(
-                RadialGradient(
-                    colors: [color.opacity(0.85), color.opacity(0)],
-                    center: .center,
-                    startRadius: 0,
-                    endRadius: diameter / 2
-                )
-            )
-            .frame(width: diameter, height: diameter)
+        Palette.background
+            .ignoresSafeArea()
     }
 }
 
