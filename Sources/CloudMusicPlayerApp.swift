@@ -1,20 +1,57 @@
 import SwiftUI
 import AVFoundation
+import UserNotifications
 
 @main
 struct CloudMusicPlayerApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     
     init() {
+        // Отчёты iOS о сбоях и выгрузках приложения — в «Журнал воспроизведения»
+        AppDiagnostics.shared.start()
         setupBackgroundAudio()
+        // Подписки на исполнителей: фоновая проверка релизов и нажатия на уведомления
+        ArtistFollows.registerBackgroundTask()
+        UNUserNotificationCenter.current().delegate = NotificationRouter.shared
         _ = YouTubeSessionManager.shared
+        // История и цвет обложки следят за текущим треком с самого старта
+        _ = ListeningHistory.shared
+        _ = NowPlayingArtwork.shared
     }
     
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .themed()
                 .onOpenURL { url in
                     TelegramShareManager.shared.handleIncomingAudioURL(url)
                 }
+                .task {
+                    // CI в симуляторе: `-SelfTest` — прогнать самопроверку и выйти с кодом результата
+                    if AppSelfTest.isLaunchRequested {
+                        await AppSelfTest.shared.runFromLaunchArgument()
+                    } else if ScreenshotTour.isRequested {
+                        // CI: обойти экраны для скриншотов (светлая и тёмная тема) и выйти
+                        await ScreenshotTour.run()
+                    } else {
+                        // Холодный запуск: заряженный сюрприз — после первого кадра
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        SurpriseCenter.shared.checkPending()
+                    }
+                }
+        }
+        .onChange(of: scenePhase) { phase in
+            SurpriseCenter.shared.scenePhaseChanged(phase)
+            switch phase {
+            case .active:
+                ArtistFollows.shared.checkIfNeeded()
+                // Локальный прокси звука мог «уснуть» вместе с приложением
+                StreamProxy.shared.wake()
+            case .background:
+                ArtistFollows.scheduleBackgroundRefresh()
+            default:
+                break
+            }
         }
     }
     
@@ -22,7 +59,7 @@ struct CloudMusicPlayerApp: App {
     private func setupBackgroundAudio() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.allowAirPlay])
+            try session.setCategory(.playback, mode: .default)
             try session.setActive(true)
             print("AVAudioSession успешно настроен для фонового аудио.")
         } catch {

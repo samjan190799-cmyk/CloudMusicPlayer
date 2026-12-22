@@ -1,152 +1,287 @@
 import SwiftUI
+import Combine
 
-/// Основной контейнер с вкладками в стиле Liquid Glass 2026 (Точно по референсному дизайну)
+/// Корневой экран: вкладки, плавающие мини-плеер и таб-бар из стекла, полноэкранный плеер и общие листы
 struct ContentView: View {
-    @State private var selectedTab = 1 // 0: Explore, 1: Recent, 2: Search, 3: History, 4: Profile
-    @State private var isPlayerExpanded = false
-    @ObservedObject var playerManager = AudioPlayerManager.shared
-    @Namespace private var tabSelection
-    
-    init() {
-        let appearance = UITabBarAppearance()
-        appearance.configureWithTransparentBackground()
-        UITabBar.appearance().standardAppearance = appearance
-        if #available(iOS 15.0, *) {
-            UITabBar.appearance().scrollEdgeAppearance = appearance
-        }
+    @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var status = PlaybackStatus.shared
+    @ObservedObject private var surprise = SurpriseCenter.shared
+
+    /// Вкладки создаются при первом открытии и дальше живут в фоне —
+    /// так сохраняются прокрутка и навигация при переключении
+    @State private var visitedTabs: Set<AppTab> = [.home]
+
+    /// Высота плавающих панелей: контент получает такой отступ снизу и докручивается до конца
+    private var bottomInset: CGFloat {
+        Self.floatingPanelsHeight(hasTrack: status.hasTrack)
     }
-    
+
+    /// Таб-бар и (если что-то играет) мини-плеер — сколько места они занимают внизу
+    static func floatingPanelsHeight(hasTrack: Bool) -> CGFloat {
+        var height: CGFloat = AppTabBar.height + 14
+        if hasTrack {
+            height += MiniPlayerView.height + 10
+        }
+        return height
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
-            // Динамический глубокий обсидиановый фон
-            AmbientBackgroundView()
-            
-            // Контент активной вкладки
-            Group {
-                switch selectedTab {
-                case 0:
-                    LibraryView()
-                case 1:
-                    DownloadsView()
-                case 2:
-                    CloudHubView(selectedTab: $selectedTab)
-                case 3:
-                    YouTubeView()
-                case 4:
-                    SettingsView()
-                default:
-                    LibraryView()
+            AppBackground()
+
+            tabContent
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Color.clear.frame(height: bottomInset)
+                }
+
+            // Края прокрутки: под строкой состояния и под плавающими панелями — мягкая дымка,
+            // чтобы прокручиваемое не налезало на часы и не просвечивало в щели между плеером и вкладками
+            ScrollEdgeFade(bottomHeight: bottomInset)
+                .allowsHitTesting(false)
+
+            bottomBar
+
+            if router.isPlayerExpanded && status.hasTrack {
+                NowPlayingView()
+                    .transition(.move(edge: .bottom))
+                    .zIndex(2)
+            }
+
+            // Табличка с названием при старте песни (можно выключить в настройках)
+            TrackPlaqueOverlay()
+                .zIndex(2.5)
+
+            if let toast = router.toast {
+                VStack {
+                    ToastView(toast: toast)
+                        .padding(.top, 8)
+                    Spacer()
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(3)
+                .allowsHitTesting(false)
+            }
+
+            // Тайный сюрприз — поверх всего (см. SurpriseCenter)
+            if let note = surprise.presenting {
+                SurpriseOverlay(note: note) {
+                    surprise.finish()
+                }
+                .zIndex(10)
+            }
+        }
+        // Панели остаются внизу под клавиатурой, а не всплывают над ней
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: status.hasTrack)
+        .sheet(item: $router.addToPlaylistTrack) { track in
+            AddToPlaylistView(track: track)
+                .themed()
+        }
+        .sheet(item: $router.storyTrack) { track in
+            TrackStoryView(track: track)
+                .themed()
+        }
+        .sheet(item: $router.similarSeed) { seed in
+            SimilarSongsView(seed: seed)
+                .themed()
+        }
+        .sheet(isPresented: $router.isShazamPresented) {
+            ShazamView()
+                .themed()
+        }
+        .sheet(item: $router.releaseToOpen) { album in
+            NavigationStack {
+                AppleAlbumView(seed: album)
+            }
+            .themed()
+        }
+        .onChange(of: router.selectedTab) { tab in
+            visitedTabs.insert(tab)
+        }
+        .onReceive(DownloadManager.shared.$downloadErrorMessage.compactMap { $0 }.receive(on: DispatchQueue.main)) { message in
+            router.showToast(message, icon: "exclamationmark.triangle.fill")
+        }
+        .onChange(of: status.hasTrack) { hasTrack in
+            if !hasTrack {
+                router.isPlayerExpanded = false
+            }
+        }
+    }
+
+    // MARK: - Вкладки
+
+    private var tabContent: some View {
+        ZStack {
+            ForEach(AppTab.allCases) { tab in
+                if visitedTabs.contains(tab) || router.selectedTab == tab {
+                    tabView(for: tab)
+                        .opacity(router.selectedTab == tab ? 1 : 0)
+                        .allowsHitTesting(router.selectedTab == tab)
+                        .accessibilityHidden(router.selectedTab != tab)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.bottom, 90)
-            .ignoresSafeArea(edges: .top)
-            
-            // Полноценный стеклянный Мини-плеер + плавающий стеклянный TabBar внизу
-            VStack(spacing: 8) {
-                if let message = playerManager.playbackErrorMessage {
-                    HStack(spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(.yellow)
-                        Text(message)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(.white)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .liquidGlass(cornerRadius: 16, opacity: 0.65)
-                    .onTapGesture { playerManager.playbackErrorMessage = nil }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func tabView(for tab: AppTab) -> some View {
+        switch tab {
+        case .home:
+            HomeView()
+        case .search:
+            ExploreView()
+        case .assistant:
+            AssistantView()
+        case .library:
+            LibraryView()
+        case .settings:
+            SettingsView()
+        }
+    }
+
+    // MARK: - Плавающие панели
+
+    private var bottomBar: some View {
+        VStack(spacing: 10) {
+            PlaybackErrorBanner()
+
+            if status.hasTrack {
+                MiniPlayerView()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                
-                if playerManager.currentTrack != nil {
-                    MiniPlayerView(isPlayerExpanded: $isPlayerExpanded)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                
-                // Кастомный парящий стеклянный TabBar (Liquid Glass)
-                customTabBar
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
-            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: playerManager.playbackErrorMessage)
-            .ignoresSafeArea(.keyboard, edges: .bottom)
+
+            AppTabBar()
         }
-        .fullScreenCover(isPresented: $isPlayerExpanded) {
-            PlayerDetailView(isPlayerExpanded: $isPlayerExpanded)
-        }
-        .preferredColorScheme(.dark)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 4)
     }
-    
-    // MARK: - Кастомный стеклянный TabBar (Liquid Glass)
-    
-    private var customTabBar: some View {
-        HStack(spacing: 2) {
-            tabButton(title: "Медиатека", icon: "music.note.house.fill", index: 0)
-            tabButton(title: "Загрузки", icon: "arrow.down.circle.fill", index: 1)
-            tabButton(title: "Облако", icon: "cloud.fill", index: 2)
-            tabButton(title: "YouTube", icon: "play.rectangle.fill", index: 3)
-            tabButton(title: "Настройки", icon: "gearshape.fill", index: 4)
+}
+
+// MARK: - Баннер ошибки воспроизведения
+
+/// Понятное сообщение, если трек не удалось загрузить. Тап — скрыть.
+struct PlaybackErrorBanner: View {
+    @ObservedObject private var player = AudioPlayerManager.shared
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let message = player.playbackErrorMessage {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(Color(red: 0.92, green: 0.55, blue: 0.12))
+                    Text(message)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(Palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(Palette.textTertiary)
+                        .padding(.top, 2)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .glass(cornerRadius: 18, shadow: true)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    player.playbackErrorMessage = nil
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Скрыть сообщение")
+            }
         }
-        .padding(6)
-        .background(
-            ZStack {
-                VisualEffectBlur(material: .systemUltraThinMaterialDark)
-                Color.black.opacity(0.35)
-                LinearGradient(
-                    colors: [Color.white.opacity(0.10), Color.white.opacity(0.02)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-        )
-        .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .stroke(AppTheme.glassBorder, lineWidth: 0.9)
-        )
-        .shadow(color: Color.black.opacity(0.55), radius: 22, x: 0, y: 10)
+        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: player.playbackErrorMessage)
     }
-    
-    private func tabButton(title: String, icon: String, index: Int) -> some View {
-        let isSelected = selectedTab == index
-        
-        return Button(action: {
-            guard selectedTab != index else { return }
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.78)) {
-                selectedTab = index
-            }
-            HapticManager.shared.triggerSelection()
-        }) {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 17, weight: isSelected ? .semibold : .regular))
-                    .frame(height: 22)
-                
-                Text(title)
-                    .font(.system(size: 10, weight: isSelected ? .bold : .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .foregroundColor(isSelected ? .white : Color.white.opacity(0.42))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(
-                ZStack {
-                    if isSelected {
-                        Capsule()
-                            .fill(Color.white.opacity(0.16))
-                            .overlay(
-                                Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.8)
-                            )
-                            .matchedGeometryEffect(id: "tab-selection", in: tabSelection)
+}
+
+// MARK: - Таб-бар
+
+/// Стеклянная капсула: у выбранной вкладки — подсветка акцентом и подпись
+struct AppTabBar: View {
+    static let height: CGFloat = 64
+
+    @ObservedObject private var router = AppRouter.shared
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(AppTab.allCases) { tab in
+                let isSelected = router.selectedTab == tab
+                Button {
+                    if !isSelected {
+                        router.select(tab)
                     }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: tab.icon)
+                            .font(.system(size: 17, weight: .semibold))
+                        if isSelected {
+                            Text(tab.title)
+                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                    }
+                    .foregroundColor(isSelected ? .white : Palette.textSecondary)
+                    .padding(.horizontal, isSelected ? 14 : 0)
+                    .frame(maxWidth: isSelected ? nil : .infinity)
+                    .frame(height: 46)
+                    .background(
+                        Capsule()
+                            .fill(isSelected ? accent : Color.clear)
+                    )
+                    .contentShape(Capsule())
                 }
-            )
-            .contentShape(Capsule())
+                .buttonStyle(PressableButtonStyle(scale: 0.92))
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
         }
-        .buttonStyle(SpringScaleButtonStyle(scale: 0.95))
+        .padding(.horizontal, 9)
+        .frame(height: Self.height)
+        .glass(cornerRadius: Self.height / 2, shadow: true)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: router.selectedTab)
+    }
+}
+
+// MARK: - Края прокрутки
+
+/// Размытая дымка у верхнего края (строка состояния) и у нижнего (за таб-баром и мини-плеером).
+/// Полупрозрачное стекло, плавно исчезающее к середине экрана, — как край прокрутки в системных приложениях
+struct ScrollEdgeFade: View {
+    /// Высота плавающих панелей снизу (без системного отступа)
+    let bottomHeight: CGFloat
+
+    var body: some View {
+        GeometryReader { proxy in
+            VStack(spacing: 0) {
+                fade(from: .top)
+                    .frame(height: proxy.safeAreaInsets.top + 14)
+                Spacer(minLength: 0)
+                fade(from: .bottom)
+                    .frame(height: bottomHeight + proxy.safeAreaInsets.bottom + 18)
+            }
+            .ignoresSafeArea(edges: [.top, .bottom])
+        }
+    }
+
+    private func fade(from edge: VerticalEdge) -> some View {
+        let solid = edge == .top ? UnitPoint.top : UnitPoint.bottom
+        let clear = edge == .top ? UnitPoint.bottom : UnitPoint.top
+        return Rectangle()
+            .fill(.ultraThinMaterial)
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: edge == .top ? 0.5 : 0.35),
+                        .init(color: .clear, location: 1)
+                    ],
+                    startPoint: solid,
+                    endPoint: clear
+                )
+            )
     }
 }

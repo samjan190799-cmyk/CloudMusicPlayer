@@ -99,9 +99,10 @@ class PlaylistManager: ObservableObject {
         }
     }
     
-    /// Создание нового плейлиста
-    func createPlaylist(name: String) {
-        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    /// Создание нового плейлиста; возвращает его id
+    @discardableResult
+    func createPlaylist(name: String) -> UUID? {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let newPlaylist = Playlist(
             id: UUID(),
             name: name,
@@ -110,6 +111,7 @@ class PlaylistManager: ObservableObject {
         )
         playlists.append(newPlaylist)
         savePlaylists()
+        return newPlaylist.id
     }
     
     /// Установка кастомного фото/обложки для плейлиста
@@ -133,6 +135,14 @@ class PlaylistManager: ObservableObject {
         }
     }
     
+    /// Переименование плейлиста
+    func renamePlaylist(id: UUID, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[index].name = trimmed
+        savePlaylists()
+    }
+
     /// Удаление плейлиста
     func deletePlaylist(id: UUID) {
         guard id != PlaylistManager.favoritesUUID else { return } // Нельзя удалить Избранное
@@ -142,6 +152,11 @@ class PlaylistManager: ObservableObject {
     
     /// Добавление трека в плейлист
     func addTrack(_ track: PlaylistTrack, to playlistId: UUID) {
+        // Песня, для которой ещё ищется звук, — в плейлисте её не сыграть
+        guard !AppleSongPlayback.isPlaceholder(track.id) else {
+            AppRouter.shared.showToast("Песня ещё загружается — попробуйте через секунду", icon: "hourglass")
+            return
+        }
         guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
         if !playlists[index].tracks.contains(where: { $0.id == track.id }) {
             playlists[index].tracks.append(track)
@@ -149,6 +164,22 @@ class PlaylistManager: ObservableObject {
         }
     }
     
+    /// Свой порядок песен (перетаскивание в плейлисте)
+    func moveTracks(in playlistId: UUID, from source: IndexSet, to destination: Int) {
+        guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
+        // Как Array.move(fromOffsets:toOffset:) из SwiftUI (здесь без SwiftUI)
+        var tracks = playlists[index].tracks
+        let offsets = source.filter { tracks.indices.contains($0) }
+        let moving = offsets.map { tracks[$0] }
+        let before = offsets.filter { $0 < destination }.count
+        for offset in offsets.sorted(by: >) {
+            tracks.remove(at: offset)
+        }
+        tracks.insert(contentsOf: moving, at: min(max(destination - before, 0), tracks.count))
+        playlists[index].tracks = tracks
+        savePlaylists()
+    }
+
     /// Удаление трека из конкретного плейлиста
     func removeTrack(trackId: String, from playlistId: UUID) {
         guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
@@ -183,26 +214,27 @@ class PlaylistManager: ObservableObject {
         } else {
             addTrack(track, to: PlaylistManager.favoritesUUID)
             
-            let autoDownload = UserDefaults.standard.object(forKey: "autoDownloadFavorites") as? Bool ?? true
-            if autoDownload && !DownloadManager.shared.isDownloaded(trackId: track.id) {
-                if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
-                    let ytTrack = YouTubeTrack(
-                        id: track.id,
-                        title: track.title,
-                        uploader: track.artist,
-                        duration: Int(track.duration ?? 0),
-                        thumbnailUrl: "https://img.youtube.com/vi/\(track.id)/hqdefault.jpg"
-                    )
-                    DownloadManager.shared.downloadYouTubeTrack(ytTrack)
-                } else if track.sourceName.contains("Google") {
-                    if let googleTrack = GoogleDriveService.shared.tracks.first(where: { $0.id == track.id }) {
-                        DownloadManager.shared.downloadGoogleTrack(googleTrack)
-                    }
-                } else if track.sourceName.contains("Яндекс") || track.sourceName.contains("Yandex") {
-                    if let yandexTrack = YandexDiskService.shared.tracks.first(where: { $0.id == track.id }) {
-                        DownloadManager.shared.downloadYandexTrack(yandexTrack)
-                    }
-                }
+            if Self.autoDownloadFavorites {
+                startFavoriteDownload(track)
+            }
+        }
+    }
+
+    static var autoDownloadFavorites: Bool {
+        UserDefaults.standard.object(forKey: "autoDownloadFavorites") as? Bool ?? true
+    }
+
+    private func startFavoriteDownload(_ track: PlaylistTrack) {
+        if !DownloadManager.shared.isDownloaded(trackId: track.id) {
+            if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
+                let ytTrack = YouTubeTrack(
+                    id: track.id,
+                    title: track.title,
+                    uploader: track.artist,
+                    duration: Int(track.duration ?? 0),
+                    thumbnailUrl: "https://img.youtube.com/vi/\(track.id)/hqdefault.jpg"
+                )
+                DownloadManager.shared.downloadYouTubeTrack(ytTrack)
             }
         }
     }

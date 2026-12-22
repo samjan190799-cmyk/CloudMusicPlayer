@@ -70,6 +70,17 @@ class DownloadManager: NSObject, ObservableObject {
     
     @Published var localTracks: [LocalTrack] = []
     @Published var activeDownloads: [String: Double] = [:] // ID трека -> Прогресс (0.0 ... 1.0)
+    /// Неудачные загрузки (ID трека -> причина) — кнопка показывает «Повторить»
+    @Published var failedDownloads: [String: String] = [:]
+    /// Последнее сообщение об ошибке загрузки для показа пользователю
+    @Published var downloadErrorMessage: String? = nil
+
+    // Состояние загрузок YouTube (только главный поток)
+    private var preparingTitles: [String: String] = [:]      // ссылка ещё извлекается
+    private var cancelledPreparing: Set<String> = []          // отменены до начала скачивания
+    private var youTubeDownloadMeta: [String: YouTubeTrack] = [:]
+    private var youTubeRetried: Set<String> = []              // уже был автоповтор после ошибки сервера
+    private var rangedTasks: [String: Task<Void, Never>] = [:] // загрузки кусками (ссылки резервного клиента)
     
     private let libraryFileName = "Library.json"
     private let offlineFolder = "OfflineMusic"
@@ -100,7 +111,8 @@ class DownloadManager: NSObject, ObservableObject {
                     list.append(ActiveDownload(id: trackId, title: title, source: source, progress: progress))
                 }
             } else {
-                list.append(ActiveDownload(id: trackId, title: "Загрузка...", source: .youtube, progress: progress))
+                let title = preparingTitles[trackId] ?? "Загрузка..."
+                list.append(ActiveDownload(id: trackId, title: title, source: .youtube, progress: progress))
             }
         }
         return list.sorted { $0.title < $1.title }
@@ -111,8 +123,26 @@ class DownloadManager: NSObject, ObservableObject {
             task.cancel()
         }
         DispatchQueue.main.async {
+            if let ranged = self.rangedTasks.removeValue(forKey: trackId) {
+                ranged.cancel()
+                self.preparingTitles.removeValue(forKey: trackId)
+            } else if self.preparingTitles.removeValue(forKey: trackId) != nil {
+                self.cancelledPreparing.insert(trackId)
+            }
             self.activeDownloads.removeValue(forKey: trackId)
             self.downloadTasks.removeValue(forKey: trackId)
+            self.youTubeDownloadMeta.removeValue(forKey: trackId)
+        }
+    }
+
+    /// Отмечает загрузку неудачной и сообщает пользователю
+    private func markFailed(trackId: String, title: String, reason: String) {
+        DispatchQueue.main.async {
+            self.activeDownloads.removeValue(forKey: trackId)
+            self.downloadTasks.removeValue(forKey: trackId)
+            self.preparingTitles.removeValue(forKey: trackId)
+            self.failedDownloads[trackId] = reason
+            self.downloadErrorMessage = "Не удалось скачать «\(title)»: \(reason)"
         }
     }
     
@@ -250,65 +280,120 @@ class DownloadManager: NSObject, ObservableObject {
         if let progress = activeDownloads[trackId] {
             return .downloading(progress: progress)
         }
+        if let reason = failedDownloads[trackId] {
+            return .failed(error: reason)
+        }
         return .notDownloaded
-    }
-    
-    /// Запуск загрузки трека с Google Диска
-    func downloadGoogleTrack(_ track: GoogleTrack) {
-        let trackId = track.id
-        guard activeDownloads[trackId] == nil else { return }
-        
-        guard let request = GoogleDriveService.shared.makeDownloadRequest(forFileId: trackId) else {
-            print("Не удалось создать запрос для Google Drive")
-            return
-        }
-        
-        startDownload(trackId: trackId, title: track.name, source: .google, request: request, size: track.sizeInBytes)
-    }
-    
-    /// Запуск загрузки трека с Яндекс Диска
-    func downloadYandexTrack(_ track: YandexTrack) {
-        let trackId = track.id
-        guard activeDownloads[trackId] == nil else { return }
-        
-        // Яндекс Диск требует сначала получить URL на скачивание, затем выполнить GET
-        YandexDiskService.shared.getDownloadUrl(forPath: track.path) { [weak self] downloadUrl in
-            guard let downloadUrl = downloadUrl else {
-                print("Не удалось получить ссылку для скачивания с Яндекса")
-                return
-            }
-            
-            let request = URLRequest(url: downloadUrl)
-            self?.startDownload(trackId: trackId, title: track.name, source: .yandex, request: request, size: track.size ?? 0)
-        }
     }
     
     /// Запуск загрузки трека с YouTube
     func downloadYouTubeTrack(_ track: YouTubeTrack) {
+        if Thread.isMainThread {
+            beginYouTubeDownload(track, isRetry: false)
+        } else {
+            DispatchQueue.main.async { self.beginYouTubeDownload(track, isRetry: false) }
+        }
+    }
+
+    /// Вызывается только на главном потоке
+    private func beginYouTubeDownload(_ track: YouTubeTrack, isRetry: Bool) {
         let trackId = track.id
-        guard activeDownloads[trackId] == nil else { return }
-        
-        YouTubeService.shared.getAudioURL(for: trackId) { [weak self] audioUrl in
-            guard let audioUrl = audioUrl else {
-                print("Не удалось получить ссылку для скачивания с YouTube")
-                return
+        guard isRetry || activeDownloads[trackId] == nil else { return }
+        guard !isDownloaded(trackId: trackId) else { return }
+
+        // Индикатор появляется сразу: извлечение ссылки может занять несколько секунд
+        activeDownloads[trackId] = 0.0
+        preparingTitles[trackId] = track.title
+        failedDownloads.removeValue(forKey: trackId)
+        cancelledPreparing.remove(trackId)
+        youTubeDownloadMeta[trackId] = track
+        if !isRetry {
+            youTubeRetried.remove(trackId)
+        }
+
+        // Название и длительность помогут найти другую загрузку песни, если ролик недоступен
+        YouTubeService.shared.rememberTrack(track)
+
+        YouTubeService.shared.getAudioURL(for: trackId, urgent: true) { [weak self] audioUrl in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                // Пользователь отменил загрузку, пока извлекалась ссылка
+                if self.cancelledPreparing.remove(trackId) != nil {
+                    return
+                }
+                self.preparingTitles.removeValue(forKey: trackId)
+
+                guard let audioUrl = audioUrl else {
+                    print("DownloadManager: ❌ YouTube не отдал ссылку для \(trackId)")
+                    let explanation = YouTubeService.shared.userFacingFailureMessage(for: trackId)
+                    self.markFailed(trackId: trackId, title: track.title, reason: explanation.lowercasedFirstLetter)
+                    return
+                }
+
+                // Повторное нажатие во время извлечения ссылки не должно запускать вторую загрузку
+                guard self.downloadTasks[trackId] == nil,
+                      self.rangedTasks[trackId] == nil,
+                      !self.isDownloaded(trackId: trackId) else { return }
+
+                // YouTube всегда качаем кусками (Range): googlevideo режет скорость и обрывает
+                // запрос на весь файл, а у длинных треков (миксы, аудиокниги) файл большой.
+                // Куски идут без подмены заголовков — ссылка подписана под клиент YouTubeKit.
+                self.startRangedDownload(track: track, url: audioUrl)
             }
-            
-            // Ссылка googlevideo уже подписана под клиент YouTubeKit — чужой User-Agent может дать 403
-            let request = URLRequest(url: audioUrl)
-            self?.startDownload(
-                trackId: trackId,
-                title: track.title,
-                source: .youtube,
-                request: request,
-                size: 0,
-                artist: track.uploader,
-                duration: Double(track.duration),
-                thumbnailUrl: track.thumbnailUrl
-            )
         }
     }
     
+    /// Скачивание Range-запросами по 1 МБ (вызывается на главном потоке)
+    private func startRangedDownload(track: YouTubeTrack, url: URL) {
+        let trackId = track.id
+        preparingTitles[trackId] = track.title // название для списка загрузок
+        activeDownloads[trackId] = 0.01
+
+        let partial = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(trackId.uuidCompatible).part")
+
+        rangedTasks[trackId] = Task { [weak self] in
+            let success = await RangedDownloader.download(from: url, to: partial) { progress in
+                DispatchQueue.main.async {
+                    guard let self = self, self.rangedTasks[trackId] != nil else { return }
+                    self.activeDownloads[trackId] = max(progress, 0.01)
+                }
+            }
+            await MainActor.run {
+                guard let self = self else { return }
+                // Записи нет — загрузку отменил пользователь
+                guard self.rangedTasks.removeValue(forKey: trackId) != nil else {
+                    try? FileManager.default.removeItem(at: partial)
+                    return
+                }
+                self.preparingTitles.removeValue(forKey: trackId)
+                guard success else {
+                    try? FileManager.default.removeItem(at: partial)
+                    YouTubeService.shared.invalidateStreamCache(for: trackId)
+                    // Ссылка могла устареть посреди долгой загрузки — один раз пробуем со свежей
+                    if !self.youTubeRetried.contains(trackId), let meta = self.youTubeDownloadMeta[trackId] {
+                        self.youTubeRetried.insert(trackId)
+                        print("DownloadManager: 🔄 Повторная загрузка \(trackId) со свежей ссылкой")
+                        self.beginYouTubeDownload(meta, isRetry: true)
+                    } else {
+                        self.markFailed(trackId: trackId, title: track.title, reason: "YouTube прервал загрузку")
+                    }
+                    return
+                }
+                self.saveDownloadedFile(
+                    at: partial,
+                    trackId: trackId,
+                    title: track.title,
+                    source: .youtube,
+                    size: 0,
+                    artist: track.uploader,
+                    duration: Double(track.duration),
+                    thumbnailUrl: track.thumbnailUrl
+                )
+            }
+        }
+    }
+
     /// Внутренний метод запуска задачи скачивания
     private func startDownload(
         trackId: String,
@@ -390,12 +475,45 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 YouTubeService.shared.invalidateStreamCache(for: trackId)
             }
             DispatchQueue.main.async {
-                self.activeDownloads.removeValue(forKey: trackId)
                 self.downloadTasks.removeValue(forKey: trackId)
+                // Ссылка YouTube могла устареть — один раз пробуем заново со свежей
+                if source == .youtube,
+                   let meta = self.youTubeDownloadMeta[trackId],
+                   !self.youTubeRetried.contains(trackId) {
+                    self.youTubeRetried.insert(trackId)
+                    print("DownloadManager: 🔄 Повторная загрузка \(trackId) со свежей ссылкой")
+                    self.beginYouTubeDownload(meta, isRetry: true)
+                } else {
+                    self.markFailed(trackId: trackId, title: title, reason: "сервер отклонил запрос")
+                }
             }
             return
         }
         
+        saveDownloadedFile(
+            at: location,
+            trackId: trackId,
+            title: title,
+            source: source,
+            size: size,
+            artist: artist,
+            duration: duration,
+            thumbnailUrl: thumbnailUrl
+        )
+    }
+
+    /// Переносит скачанный файл в медиатеку, подбирает обложку и метаданные.
+    /// Вызывается синхронно: `location` удаляется системой после возврата из делегата.
+    private func saveDownloadedFile(
+        at location: URL,
+        trackId: String,
+        title: String,
+        source: TrackSource,
+        size: Int64,
+        artist: String?,
+        duration: Double?,
+        thumbnailUrl: String?
+    ) {
         // Генерируем уникальное локальное имя файла; расширение — по реальному содержимому (YouTube отдаёт M4A)
         let fileExtension = AudioFileSniffer.fileExtension(for: location)
         let safeFileName = "\(trackId.uuidCompatible).\(fileExtension)"
@@ -439,11 +557,37 @@ extension DownloadManager: URLSessionDownloadDelegate {
                     self.saveLibrary()
                     self.activeDownloads.removeValue(forKey: trackId)
                     self.downloadTasks.removeValue(forKey: trackId)
+                    self.failedDownloads.removeValue(forKey: trackId)
+                    self.youTubeDownloadMeta.removeValue(forKey: trackId)
+                    self.youTubeRetried.remove(trackId)
                 }
             }
             
             // Вспомогательная функция для продолжения сохранения
             func proceedSaving(finalTitle: String, finalArtist: String?, finalDuration: Double?, finalCoverPath: String?) {
+                // YouTube — только звук: название, исполнитель и обложка из Apple Music, если песня нашлась
+                if source == .youtube && AppleMusicCatalog.isActive {
+                    Task {
+                        let display = TrackText.display(title: finalTitle, artist: finalArtist)
+                        let apple = await AppleMusicCatalog.shared.song(title: display.title, artist: display.artist)
+                        let title = apple?.title ?? finalTitle
+                        let artist = apple?.artist ?? finalArtist
+                        if let appleCover = apple?.artworkURL(size: 1000)?.absoluteString {
+                            self.downloadCover(from: appleCover, filename: trackId) { coverPath in
+                                saveTrack(title, artist, finalDuration, coverPath ?? finalCoverPath)
+                            }
+                        } else if let coverPath = finalCoverPath {
+                            saveTrack(title, artist, finalDuration, coverPath)
+                        } else if let thumbUrl = thumbnailUrl {
+                            self.downloadCover(from: thumbUrl, filename: trackId) { coverPath in
+                                saveTrack(title, artist, finalDuration, coverPath)
+                            }
+                        } else {
+                            saveTrack(title, artist, finalDuration, nil)
+                        }
+                    }
+                    return
+                }
                 if let coverPath = finalCoverPath {
                     // Используем извлеченный кадр
                     saveTrack(finalTitle, finalArtist, finalDuration, coverPath)
@@ -512,7 +656,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
             }
         }
     }
-    
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error = error {
              print("Ошибка загрузки: \(error.localizedDescription)")
@@ -520,11 +664,16 @@ extension DownloadManager: URLSessionDownloadDelegate {
              let components = taskDescription.components(separatedBy: ":::")
              guard components.count >= 1 else { return }
              let trackId = components[0]
+             let title = components.count >= 2 ? components[1] : "трек"
              
-             DispatchQueue.main.async {
-                 self.activeDownloads.removeValue(forKey: trackId)
-                 self.downloadTasks.removeValue(forKey: trackId)
-            }
+             if (error as NSError).code == NSURLErrorCancelled {
+                 DispatchQueue.main.async {
+                     self.activeDownloads.removeValue(forKey: trackId)
+                     self.downloadTasks.removeValue(forKey: trackId)
+                 }
+             } else {
+                 markFailed(trackId: trackId, title: title, reason: "проверьте подключение к интернету")
+             }
         }
     }
     
@@ -581,6 +730,12 @@ extension DownloadManager: URLSessionDownloadDelegate {
 
 // Вспомогательное расширение для получения безопасного имени файла
 extension String {
+    /// «YouTube не ответил» остаётся как есть, «Сервер…» → «сервер…» (для вставки в середину фразы)
+    var lowercasedFirstLetter: String {
+        guard let first = first, first.isUppercase, !hasPrefix("YouTube") else { return self }
+        return first.lowercased() + dropFirst()
+    }
+
     var uuidCompatible: String {
         return self.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
     }

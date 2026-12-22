@@ -27,7 +27,7 @@ targets:
         CFBundleName: CloudPlayer
         CFBundleDisplayName: CloudPlayer
         CFBundleIdentifier: com.samvel.cloudmusicplayer.V7J345DY58
-        CFBundleVersion: "8"
+        CFBundleVersion: "7"
         CFBundleShortVersionString: "1.0"
         CFBundlePackageType: APPL
         CFBundleExecutable: CloudMusicPlayer
@@ -35,11 +35,18 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UIRequiresFullScreen: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsForMedia: true
+          NSAllowsLocalNetworking: true
         CFBundleIconName: AppIcon
         UIBackgroundModes:
           - audio
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.samvel.cloudmusicplayer.V7J345DY58.releases
         ITSAppUsesNonExemptEncryption: false
         NSAppleMusicUsageDescription: "Разрешите доступ к медиатеке для прослушивания локальных аудиофайлов и треков Apple Music."
+        NSMicrophoneUsageDescription: "Микрофон нужен, чтобы Shazam узнал песню, которая играет рядом."
     settings:
       SWIFT_VERSION: "5.9"
       PRODUCT_BUNDLE_IDENTIFIER: com.samvel.cloudmusicplayer.V7J345DY58
@@ -55,6 +62,7 @@ targets:
       GENERATE_INFOPLIST_FILE: "NO"
       INFOPLIST_FILE: Sources/Info.plist
       INFOPLIST_KEY_NSAppleMusicUsageDescription: "Разрешите доступ к медиатеке для прослушивания локальных аудиофайлов и треков Apple Music."
+      INFOPLIST_KEY_NSMicrophoneUsageDescription: "Микрофон нужен, чтобы Shazam узнал песню, которая играет рядом."
 
   CloudMusicPlayerWidget:
     type: app-extension
@@ -68,7 +76,7 @@ targets:
         CFBundleName: CloudMusicPlayerWidget
         CFBundleDisplayName: Player Widget
         CFBundleIdentifier: com.samvel.cloudmusicplayer.V7J345DY58.widget
-        CFBundleVersion: "8"
+        CFBundleVersion: "7"
         CFBundleShortVersionString: "1.0"
         CFBundlePackageType: "XPC!"
         NSExtension:

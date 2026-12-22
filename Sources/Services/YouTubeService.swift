@@ -62,24 +62,108 @@ class YouTubeService: ObservableObject {
     @Published var errorMessage: String?
     @Published var canLoadMore = false
 
+    // Песни из каталога YouTube Music (поиск с фильтром «Песни»)
+    @Published var songs: [YouTubeTrack] = []
+    @Published var isSongsLoading = false
+    @Published var canLoadMoreSongs = false
+
     private var currentQuery = ""
     private var currentPage = 1
     private var continuationToken: String? = nil
     private var searchTask: Task<Void, Never>?
     private var trendingTask: Task<Void, Never>?
+    private var songsQuery = ""
+    private var songsContinuation: String? = nil
+    private var songsTask: Task<Void, Never>?
+
+    // Метаданные известных треков (videoId -> трек), защищено cacheLock.
+    // Нужны, чтобы найти другую загрузку той же песни, если YouTube не отдал поток.
+    private var knownTracks: [String: YouTubeTrack] = [:]
+    // Ссылки резервного клиента: AVPlayer не открывает их напрямую, их нужно сначала скачать (защищено cacheLock)
+    private var downloadBeforePlaybackURLs: Set<URL> = []
 
     // Кэш прямых аудиопотоков (videoId -> (URL, Date))
     private var streamCache: [String: (url: URL, date: Date)] = [:]
     private let cacheLock = NSLock()
+    /// Почему последний поиск YouTube Music не удался (защищено cacheLock); nil — удался
+    private var musicSearchFailure: String?
+    /// Для самопроверки: причина последней неудачи поиска YouTube Music
+    var lastMusicSearchFailure: String? { cacheLock.withLock { musicSearchFailure } }
+    /// YouTube Music не отдаёт результаты поиска в этой стране (подряд пустые ответы без единой песни):
+    /// до этого времени пары для песен Apple Music ищутся сразу в обычном YouTube (защищено cacheLock)
+    private var musicSearchUnavailableUntil = Date.distantPast
+    private var emptyMusicAnswers = 0
+    var isMusicSearchUnavailable: Bool { cacheLock.withLock { Date() < musicSearchUnavailableUntil } }
+
+    private func noteMusicAvailability(hadItems: Bool) {
+        let switched: Bool = cacheLock.withLock {
+            if hadItems {
+                emptyMusicAnswers = 0
+                musicSearchUnavailableUntil = .distantPast
+                return false
+            }
+            emptyMusicAnswers += 1
+            guard emptyMusicAnswers >= 3 else { return false }
+            emptyMusicAnswers = 0
+            musicSearchUnavailableUntil = Date().addingTimeInterval(1800)
+            return true
+        }
+        if switched {
+            print("YouTubeService: YouTube Music не отдаёт результаты поиска (3 пустых ответа подряд) — 30 минут пары ищем в обычном YouTube")
+        }
+    }
+
+    /// Как получена ссылка на звук (videoId → «1.2 с, быстрый путь»), защищено cacheLock
+    private var resolveNotes: [String: String] = [:]
+    /// Для самопроверки: сколько заняло и каким путём получена ссылка на звук этой песни
+    func resolveNote(for videoId: String) -> String? { cacheLock.withLock { resolveNotes[videoId] } }
+    private func noteResolve(_ videoId: String, _ started: Date, _ path: String) {
+        let text = String(format: "%.1f с, ", Date().timeIntervalSince(started)) + path
+        cacheLock.withLock {
+            if resolveNotes.count > 200 { resolveNotes.removeAll() }
+            resolveNotes[videoId] = text
+        }
+    }
     private let streamTTL: TimeInterval = 3600 // 1 час (ссылки googlevideo живут от 2 до 6 часов)
     // Ожидающие завершения извлечения (videoId -> колбэки), защищено cacheLock
     private var pendingAudioRequests: [String: [(URL?) -> Void]] = [:]
     // Последняя причина отказа YouTube по videoId (для диагностики и смоук-теста), защищено cacheLock
     private var extractionFailureReasons: [String: String] = [:]
+    /// Быстрый путь (один запрос /player клиента IOS) подряд не сработал — на время возвращаемся к YouTubeKit первым
+    private var fastPathFailures = 0
+    /// Пауза быстрого пути переживает перезапуск приложения: иначе после каждого запуска первые песни
+    /// снова тратят по секунде на заведомо неработающий путь
+    private static let fastPathPauseKey = "fastPathPausedUntil"
+    private static let fastPathPauseLengthKey = "fastPathPauseLength"
+    private var fastPathPausedUntil: Date = UserDefaults.standard.object(forKey: YouTubeService.fastPathPauseKey) as? Date ?? .distantPast
+    /// Длина следующей паузы: 30 минут; не заработал и после паузы — вдвое дольше, до 6 часов
+    private var fastPathPauseLength: Double = UserDefaults.standard.object(forKey: YouTubeService.fastPathPauseLengthKey) as? Double ?? 1800
 
     /// Причина, по которой YouTube не отдал поток (например, «Sign in to confirm you’re not a bot»)
     func lastExtractionFailureReason(for videoId: String) -> String? {
         cacheLock.withLock { extractionFailureReasons[videoId] }
+    }
+
+    /// Понятное пользователю объяснение, почему трек не удалось получить
+    static let visitorDataKey = "com.samvel.cloudmusicplayer.visitorData"
+
+    /// Начать с чистого листа: новый идентификатор посетителя, без запомненных ссылок и причин отказа
+    func resetSession() {
+        UserDefaults.standard.removeObject(forKey: Self.visitorDataKey)
+        cacheLock.withLock {
+            streamCache.removeAll()
+            extractionFailureReasons.removeAll()
+        }
+        print("YouTubeService: сессия YouTube сброшена (visitorData и кэш ссылок)")
+    }
+
+    func userFacingFailureMessage(for videoId: String) -> String {
+        let reason = lastExtractionFailureReason(for: videoId) ?? ""
+        let restricted = ["LOGIN_REQUIRED", "not a bot", "1 МБ", "AGE", "UNPLAYABLE", "ERROR"]
+        if restricted.contains(where: { reason.localizedCaseInsensitiveContains($0) }) {
+            return "YouTube ограничил доступ к этому видео. Найдите песню в разделе «Песни» — там другая версия"
+        }
+        return "YouTube не ответил. Проверьте интернет и попробуйте ещё раз"
     }
 
     private init() {
@@ -117,9 +201,51 @@ class YouTubeService: ObservableObject {
 
     // MARK: - Нативное Извлечение Аудиопотока через YouTubeKit (InnerTube)
 
+    // MARK: - Очередь извлечений
+
+    /// Извлечения, которые сейчас идут (защищено cacheLock): срочные — песня, которую ждут, и фоновые — заранее, кэш.
+    /// YouTubeKit на каждую песню разбирает программу плеера YouTube (~2,5 МБ) — это секунды работы процессора,
+    /// и несколько извлечений сразу замедляют друг друга (на телефоне 5,7 с одно и 8,4 с — вместе с фоновыми).
+    private var urgentExtractions = 0
+    private var backgroundExtractions = 0
+    /// Песни, которые ждут сейчас: их фоновое извлечение, если ещё не началось, идёт без очереди
+    private var urgentIDs: Set<String> = []
+
+    /// Быстрый путь не работает (googlevideo отдаёт по его ссылкам только начало файла) — каждая ссылка
+    /// дорогая (YouTubeKit), и заранее стоит готовить меньше
+    var isExtractionExpensive: Bool { cacheLock.withLock { Date() < fastPathPausedUntil } }
+
+    /// Дождаться своей очереди. Срочное — сразу; фоновое — по одному и когда срочных нет (но не дольше 25 с)
+    private func enterExtraction(_ videoId: String) async -> Bool {
+        let deadline = Date().addingTimeInterval(25)
+        while true {
+            let decision: Bool? = cacheLock.withLock {
+                if urgentIDs.contains(videoId) {
+                    urgentExtractions += 1
+                    return true
+                }
+                if (urgentExtractions == 0 && backgroundExtractions == 0) || Date() > deadline {
+                    backgroundExtractions += 1
+                    return false
+                }
+                return nil
+            }
+            if let urgent = decision { return urgent }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+    }
+
+    private func leaveExtraction(_ videoId: String, urgent: Bool) {
+        cacheLock.withLock {
+            if urgent { urgentExtractions -= 1 } else { backgroundExtractions -= 1 }
+            urgentIDs.remove(videoId)
+        }
+    }
+
     /// Получение прямого потока через нативный YouTubeKit с приоритетом на M4A / AAC (itag 140).
     /// Одновременные запросы одного videoId (плеер, кэш, предзагрузка) объединяются в одно извлечение.
-    func getAudioURL(for videoId: String, completion: @escaping (URL?) -> Void) {
+    /// `urgent` — песню ждут прямо сейчас (запуск, скачивание): без очереди, фоновые подождут
+    func getAudioURL(for videoId: String, urgent: Bool = false, completion: @escaping (URL?) -> Void) {
         // 1. Проверка локального кэша
         if let cached = getCachedAudioURL(for: videoId) {
             print("YouTubeService: ⚡ Мгновенно извлечено из кэша: \(videoId)")
@@ -129,6 +255,7 @@ class YouTubeService: ObservableObject {
 
         // 2. Если извлечение уже идёт — просто ждём его результата
         let isAlreadyRunning: Bool = cacheLock.withLock {
+            if urgent { urgentIDs.insert(videoId) }
             if pendingAudioRequests[videoId] != nil {
                 pendingAudioRequests[videoId]?.append(completion)
                 return true
@@ -139,14 +266,14 @@ class YouTubeService: ObservableObject {
         if isAlreadyRunning { return }
 
         Task {
-            // 1. YouTubeKit (web/visionOS клиенты + дешифровка подписи)
-            var resolvedURL = await self.extractAudioURL(for: videoId, timeout: 20)
-            if resolvedURL != nil {
-                print("YouTubeService: ✅ Аудио URL через YouTubeKit: \(videoId)")
-            } else {
-                // 2. Официальные клипы лейблов YouTubeKit часто не отдаёт (extractError) —
-                //    запрашиваем плеер InnerTube напрямую клиентами, которые возвращают готовые ссылки
-                resolvedURL = await self.fetchAudioURLViaInnerTubePlayer(videoId: videoId)
+            let isUrgent = await self.enterExtraction(videoId)
+            // 1. YouTubeKit, затем прямой запрос плеера InnerTube
+            var resolvedURL = await self.resolveStreamURL(for: videoId)
+
+            // 2. Видео недоступно (например, официальный клип лейбла) — пробуем другую
+            //    загрузку той же песни из каталога YouTube Music
+            if resolvedURL == nil {
+                resolvedURL = await self.alternateUploadURL(for: videoId)
             }
 
             if let finalURL = resolvedURL {
@@ -154,6 +281,7 @@ class YouTubeService: ObservableObject {
             } else {
                 print("YouTubeService: ❌ Не удалось извлечь аудио URL для \(videoId)")
             }
+            self.leaveExtraction(videoId, urgent: isUrgent)
 
             let waiters = self.cacheLock.withLock {
                 self.pendingAudioRequests.removeValue(forKey: videoId) ?? []
@@ -219,32 +347,85 @@ class YouTubeService: ObservableObject {
         let extraContext: [String: Any]
     }
 
-    /// Клиенты, которым YouTube отдаёт прямые ссылки без шифрования подписи и без PO-токена
+    /// Клиенты, которым YouTube отдаёт прямые ссылки без шифрования подписи и без PO-токена.
+    /// IOS — первым: у ANDROID_VR googlevideo часто отдаёт только первый мегабайт (смоук-тест)
     private static let fallbackPlayerClients: [PlayerClient] = [
-        PlayerClient(
-            name: "ANDROID_VR",
-            id: 28,
-            version: "1.65.10",
-            userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            extraContext: ["androidSdkVersion": 32, "deviceMake": "Oculus", "deviceModel": "Quest 3", "osName": "Android", "osVersion": "12L"]
-        ),
         PlayerClient(
             name: "IOS",
             id: 5,
             version: "20.10.4",
             userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             extraContext: ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"]
+        ),
+        PlayerClient(
+            name: "ANDROID_VR",
+            id: 28,
+            version: "1.65.10",
+            userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            extraContext: ["androidSdkVersion": 32, "deviceMake": "Oculus", "deviceModel": "Quest 3", "osName": "Android", "osVersion": "12L"]
         )
     ]
 
     private func fetchAudioURLViaInnerTubePlayer(videoId: String) async -> URL? {
         for client in Self.fallbackPlayerClients {
-            if let url = await requestPlayer(videoId: videoId, client: client) {
-                print("YouTubeService: ✅ Аудио URL через InnerTube \(client.name): \(videoId)")
-                return url
+            guard let url = await requestPlayer(videoId: videoId, client: client) else { continue }
+
+            // Часто googlevideo отдаёт по такой ссылке только первый ~1 МБ, дальше — 403.
+            // Такая ссылка бесполезна: трек оборвётся. Проверяем заранее и не используем её.
+            guard await Self.isServedBeyondFirstChunk(url) else {
+                print("YouTubeService: InnerTube \(client.name) — googlevideo отдаёт только начало файла для \(videoId)")
+                cacheLock.withLock {
+                    extractionFailureReasons[videoId] = "googlevideo отдаёт только первый 1 МБ ссылки \(client.name)"
+                }
+                continue
             }
+
+            print("YouTubeService: ✅ Аудио URL через InnerTube \(client.name): \(videoId)")
+            cacheLock.withLock { _ = downloadBeforePlaybackURLs.insert(url) }
+            return url
         }
         return nil
+    }
+
+    /// Проверяет, что сервер отдаёт данные дальше первого мегабайта
+    private static func isServedBeyondFirstChunk(_ url: URL) async -> Bool {
+        let probeOffset: Int64 = 1_572_864 // 1.5 МБ
+        // Короткий файл целиком помещается в первый кусок — проверять нечего
+        if let length = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "clen" })?.value.flatMap({ Int64($0) }),
+           length <= probeOffset {
+            return true
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.setValue("bytes=\(probeOffset)-\(probeOffset + 1)", forHTTPHeaderField: "Range")
+        guard let result = try? await URLSession.shared.data(for: request),
+              let http = result.1 as? HTTPURLResponse else {
+            return false
+        }
+        return http.statusCode == 206 || http.statusCode == 200
+    }
+
+    /// Ссылку нельзя отдать AVPlayer как поток — сначала скачать файл целиком (см. смоук-тест)
+    func requiresDownloadBeforePlayback(_ url: URL) -> Bool {
+        cacheLock.withLock { downloadBeforePlaybackURLs.contains(url) }
+    }
+
+    /// Нужно ли играть поток через локальный прокси (куски по 1 МБ), а не отдавать AVPlayer ссылку напрямую.
+    /// googlevideo обрывает ответ на большой запрос, а AVPlayer просит файл целиком, поэтому большие
+    /// файлы (длинные треки, подкасты, аудиокниги) напрямую не играют. Короткие песни — как раньше.
+    func shouldUseStreamProxy(for url: URL, duration: Double?) -> Bool {
+        let length = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "clen" })?.value.flatMap({ Int64($0) })
+        if let length = length {
+            return length > 6_000_000
+        }
+        return (duration ?? 0) > 420
+    }
+
+    /// Прямой запрос плеера InnerTube в обход YouTubeKit (для смоук-теста)
+    func fallbackAudioURL(for videoId: String) async -> URL? {
+        await fetchAudioURLViaInnerTubePlayer(videoId: videoId)
     }
 
     private func requestPlayer(videoId: String, client: PlayerClient) async -> URL? {
@@ -272,7 +453,8 @@ class YouTubeService: ObservableObject {
         request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(String(client.id), forHTTPHeaderField: "X-YouTube-Client-Name")
         request.setValue(client.version, forHTTPHeaderField: "X-YouTube-Client-Version")
-        if let visitorData = UserDefaults.standard.string(forKey: "com.samvel.cloudmusicplayer.visitorData") {
+        let sentVisitor = UserDefaults.standard.string(forKey: Self.visitorDataKey)
+        if let visitorData = sentVisitor {
             request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
         }
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
@@ -293,6 +475,12 @@ class YouTubeService: ObservableObject {
                 let reason = playability?["reason"] as? String ?? ""
                 print("YouTubeService: InnerTube \(client.name) → \(playabilityStatus) \(reason) для \(videoId)")
                 cacheLock.withLock { extractionFailureReasons[videoId] = "\(playabilityStatus): \(reason)" }
+                // «Подтвердите, что вы не бот» с нашим идентификатором посетителя: YouTube мог пометить
+                // именно его (тогда смена сети не помогает) — дальше обходимся без него
+                if playabilityStatus == "LOGIN_REQUIRED", sentVisitor != nil {
+                    UserDefaults.standard.removeObject(forKey: Self.visitorDataKey)
+                    print("YouTubeService: сбросили visitorData после LOGIN_REQUIRED")
+                }
                 return nil
             }
 
@@ -516,6 +704,9 @@ class YouTubeService: ObservableObject {
         currentPage = 1
         continuationToken = nil
 
+        // Параллельно ищем песни в каталоге YouTube Music
+        searchSongs(query: q)
+
         DispatchQueue.main.async {
             self.isLoading = true
             self.errorMessage = nil
@@ -701,6 +892,7 @@ class YouTubeService: ObservableObject {
             }
         }
         
+        rememberTracks(extractedTracks)
         return (extractedTracks, nextContinuationToken)
     }
     
@@ -755,5 +947,400 @@ class YouTubeService: ObservableObject {
             return s
         }
         return 0
+    }
+    // MARK: - Поиск песен в каталоге YouTube Music
+
+    /// Фильтр «Песни» поиска YouTube Music (официальные аудиодорожки с исполнителем, альбомом и длительностью)
+    private static let musicSongsFilter = "EgWKAQIIAWoKEAoQAxAEEAkQBQ=="
+    private static let musicClientVersion = "1.20251110.01.00"
+
+    /// Поиск песен YouTube Music для экрана поиска (результаты — в `songs`)
+    func searchSongs(query: String) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+
+        songsTask?.cancel()
+        songsQuery = q
+        songsContinuation = nil
+
+        DispatchQueue.main.async {
+            self.isSongsLoading = true
+            self.canLoadMoreSongs = false
+        }
+
+        songsTask = Task { [weak self] in
+            guard let self else { return }
+            var result = await self.searchMusicSongs(query: q)
+            // Не ответил или пусто — повтор без идентификатора посетителя: сохранённый мог устареть
+            if result == nil || result?.tracks.isEmpty == true, !Task.isCancelled,
+               let retry = await self.searchMusicSongs(query: q, anonymous: true), !retry.tracks.isEmpty {
+                print("YouTubeService: поиск песен нашёлся только без идентификатора посетителя: «\(q)»")
+                result = retry
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self.isSongsLoading = false
+                self.songs = result?.tracks ?? []
+                self.songsContinuation = result?.nextToken
+                self.canLoadMoreSongs = result?.nextToken != nil && !(result?.tracks.isEmpty ?? true)
+            }
+        }
+    }
+
+    /// Следующая страница песен
+    func loadMoreSongs() {
+        guard !isSongsLoading, canLoadMoreSongs, let token = songsContinuation, !songsQuery.isEmpty else { return }
+        let query = songsQuery
+
+        DispatchQueue.main.async { self.isSongsLoading = true }
+
+        songsTask?.cancel()
+        songsTask = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.searchMusicSongs(query: query, continuation: token)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self.isSongsLoading = false
+                guard let result = result else {
+                    self.canLoadMoreSongs = false
+                    return
+                }
+                let existing = Set(self.songs.map(\.id))
+                self.songs.append(contentsOf: result.tracks.filter { !existing.contains($0.id) })
+                self.songsContinuation = result.nextToken
+                self.canLoadMoreSongs = result.nextToken != nil && !result.tracks.isEmpty
+            }
+        }
+    }
+
+    /// Запрос к поиску YouTube Music с фильтром «Песни». Возвращает nil при сетевой ошибке.
+    /// `anonymous`: без идентификатора посетителя — для фоновых запросов, чтобы не «засвечивать»
+    /// идентификатор, с которым приложение получает звук
+    func searchMusicSongs(query: String, continuation: String? = nil, anonymous: Bool = false) async -> (tracks: [YouTubeTrack], nextToken: String?)? {
+        var urlString = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
+        if let token = continuation {
+            let encoded = Self.encodeQueryValue(token)
+            urlString += "&ctoken=\(encoded)&continuation=\(encoded)&type=next"
+        }
+        guard let url = URL(string: urlString) else { return nil }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 10
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
+        request.setValue("https://music.youtube.com/", forHTTPHeaderField: "Referer")
+        if !anonymous, let visitorData = UserDefaults.standard.string(forKey: Self.visitorDataKey) {
+            request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        }
+
+        let payload: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": Self.musicClientVersion,
+                    "hl": "ru",
+                    "gl": "RU"
+                ]
+            ],
+            "query": query,
+            "params": Self.musicSongsFilter
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+        request.httpBody = body
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            guard status == 200,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                print("YouTubeService: YouTube Music поиск HTTP \(status)")
+                cacheLock.withLock { musicSearchFailure = status == 200 ? "ответ не разобран" : "HTTP \(status)" }
+                return nil
+            }
+            cacheLock.withLock { musicSearchFailure = nil }
+            let parsed = parseMusicSearch(root: root)
+            if continuation == nil { noteMusicAvailability(hadItems: parsed.hadItems) }
+            return (parsed.tracks, parsed.nextToken)
+        } catch {
+            print("YouTubeService: YouTube Music поиск ошибка: \(error.localizedDescription)")
+            cacheLock.withLock { musicSearchFailure = error.localizedDescription }
+            return nil
+        }
+    }
+
+    /// Разбор ответа YouTube Music. Обходим дерево целиком: Google часто меняет вложенность,
+    /// а сами элементы (`musicResponsiveListItemRenderer`) и токены продолжения стабильны.
+    private func parseMusicSearch(root: [String: Any]) -> (tracks: [YouTubeTrack], nextToken: String?, hadItems: Bool) {
+        var items: [[String: Any]] = []
+        var tokens: [String] = []
+        for key in ["contents", "continuationContents", "onResponseReceivedCommands", "onResponseReceivedActions"] {
+            if let node = root[key] {
+                Self.collectMusicItems(node, items: &items, tokens: &tokens)
+            }
+        }
+
+        var seen = Set<String>()
+        var tracks: [YouTubeTrack] = []
+        for item in items {
+            guard let track = parseMusicItem(item), !seen.contains(track.id) else { continue }
+            seen.insert(track.id)
+            tracks.append(track)
+        }
+        if tracks.isEmpty {
+            // Пустой ответ: записываем, что в нём было — элементы без длительности или вовсе ничего
+            let note = items.isEmpty
+                ? "в ответе нет песен (разделы: \(root.keys.sorted().joined(separator: ", ")))"
+                : "в ответе \(items.count) элементов, но ни у одного нет длительности"
+            print("YouTubeService: поиск YouTube Music пуст — \(note)")
+            cacheLock.withLock { musicSearchFailure = note }
+        }
+        rememberTracks(tracks)
+        return (tracks, tokens.first, !items.isEmpty)
+    }
+
+    private static func collectMusicItems(_ node: Any, items: inout [[String: Any]], tokens: inout [String]) {
+        if let dict = node as? [String: Any] {
+            if let item = dict["musicResponsiveListItemRenderer"] as? [String: Any] {
+                items.append(item)
+                return
+            }
+            if let next = dict["nextContinuationData"] as? [String: Any],
+               let token = next["continuation"] as? String {
+                tokens.append(token)
+            }
+            if let command = dict["continuationCommand"] as? [String: Any],
+               let token = command["token"] as? String {
+                tokens.append(token)
+            }
+            // Ключи сортируем, чтобы порядок обхода (и выдачи) не зависел от словаря
+            for key in dict.keys.sorted() {
+                if let value = dict[key], value is [String: Any] || value is [Any] {
+                    collectMusicItems(value, items: &items, tokens: &tokens)
+                }
+            }
+        } else if let array = node as? [Any] {
+            for value in array {
+                collectMusicItems(value, items: &items, tokens: &tokens)
+            }
+        }
+    }
+
+    /// Одна строка выдачи: «Название» и «Исполнитель • Альбом • 3:45»
+    private func parseMusicItem(_ item: [String: Any]) -> YouTubeTrack? {
+        guard let videoId = Self.musicItemVideoId(item) else { return nil }
+
+        let columns = item["flexColumns"] as? [[String: Any]] ?? []
+        func columnText(_ index: Int) -> String {
+            guard columns.indices.contains(index),
+                  let column = columns[index]["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any],
+                  let text = column["text"] as? [String: Any] else { return "" }
+            if let runs = text["runs"] as? [[String: Any]] {
+                return runs.compactMap { $0["text"] as? String }.joined()
+            }
+            return text["simpleText"] as? String ?? ""
+        }
+
+        let title = columnText(0).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+
+        var parts = columnText(1)
+            .components(separatedBy: " • ")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        var duration = 0
+        if let last = parts.last, last.contains(":") {
+            duration = parseDurationString(last)
+            if duration > 0 { parts.removeLast() }
+        }
+        if duration == 0, let fixed = (item["fixedColumns"] as? [[String: Any]])?.first,
+           let renderer = fixed["musicResponsiveListItemFixedColumnRenderer"] as? [String: Any],
+           let text = renderer["text"] as? [String: Any] {
+            let value = (text["runs"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined()
+                ?? (text["simpleText"] as? String ?? "")
+            duration = parseDurationString(value)
+        }
+        // Без длительности это не песня (эфир, плейлист и т.п.)
+        guard duration > 0 else { return nil }
+
+        let typeLabels: Set<String> = ["песня", "song", "видео", "video", "клип", "эпизод", "episode"]
+        if let first = parts.first, typeLabels.contains(first.lowercased()) {
+            parts.removeFirst()
+        }
+        let artist = parts.first ?? "YouTube Music"
+
+        return YouTubeTrack(
+            id: videoId,
+            title: title,
+            uploader: artist,
+            duration: duration,
+            thumbnailUrl: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
+        )
+    }
+
+    private static func musicItemVideoId(_ item: [String: Any]) -> String? {
+        if let data = item["playlistItemData"] as? [String: Any],
+           let id = data["videoId"] as? String, !id.isEmpty {
+            return id
+        }
+        return findWatchVideoId(in: item)
+    }
+
+    private static func findWatchVideoId(in node: Any) -> String? {
+        if let dict = node as? [String: Any] {
+            if let watch = dict["watchEndpoint"] as? [String: Any],
+               let id = watch["videoId"] as? String, !id.isEmpty {
+                return id
+            }
+            for key in dict.keys.sorted() {
+                if let value = dict[key], value is [String: Any] || value is [Any],
+                   let id = findWatchVideoId(in: value) {
+                    return id
+                }
+            }
+        } else if let array = node as? [Any] {
+            for value in array {
+                if let id = findWatchVideoId(in: value) {
+                    return id
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func encodeQueryValue(_ value: String) -> String {
+        // Токен уже может быть закодирован (%3D) — тогда не трогаем его
+        if value.contains("%") { return value }
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    // MARK: - Метаданные и другая загрузка той же песни
+
+    /// Запоминает название и длительность трека — пригодится, если сам ролик окажется недоступен
+    func rememberTrack(_ track: YouTubeTrack) {
+        rememberTracks([track])
+    }
+
+    private func rememberTracks(_ tracks: [YouTubeTrack]) {
+        guard !tracks.isEmpty else { return }
+        cacheLock.withLock {
+            if knownTracks.count > 3000 {
+                knownTracks.removeAll()
+            }
+            for track in tracks {
+                // Не затираем полные данные пустыми (например, без длительности)
+                if let existing = knownTracks[track.id], track.duration == 0, existing.duration > 0 {
+                    continue
+                }
+                knownTracks[track.id] = track
+            }
+        }
+    }
+
+    /// Сначала YouTubeKit, затем прямой запрос плеера InnerTube.
+    /// Порядок важен: ссылки YouTubeKit открываются в AVPlayer, а ссылки резервного клиента
+    /// AVFoundation открыть не может (проверено смоук-тестом) — годятся в основном для скачивания.
+    /// Ссылка на звук. Сначала быстрый путь — один запрос /player от клиента IOS (≈0,5–1 с, без расшифровки подписи;
+    /// играет через локальный прокси кусками). YouTubeKit скачивает страницу видео (~1 МБ), делает несколько запросов
+    /// и расшифровывает подпись — 3–5 с на телефоне (на раннере CI — 13 с), поэтому он второй.
+    /// Если быстрый путь трижды подряд не сработал — 30 минут YouTubeKit идёт первым
+    private func resolveStreamURL(for videoId: String) async -> URL? {
+        let started = Date()
+        func elapsed() -> String { String(format: "%.1f", Date().timeIntervalSince(started)) }
+
+        let fastFirst = cacheLock.withLock { Date() >= fastPathPausedUntil }
+        if fastFirst {
+            if let url = await fetchAudioURLViaInnerTubePlayer(videoId: videoId) {
+                cacheLock.withLock {
+                    fastPathFailures = 0
+                    if fastPathPauseLength != 1800 {
+                        fastPathPauseLength = 1800
+                        UserDefaults.standard.set(fastPathPauseLength, forKey: Self.fastPathPauseLengthKey)
+                    }
+                }
+                print("YouTubeService: ⏱ ссылка за \(elapsed()) с (быстрый путь): \(videoId)")
+                noteResolve(videoId, started, "быстрый путь")
+                return url
+            }
+            cacheLock.withLock {
+                fastPathFailures += 1
+                if fastPathFailures >= 3 {
+                    fastPathFailures = 0
+                    let length = fastPathPauseLength
+                    fastPathPausedUntil = Date().addingTimeInterval(length)
+                    fastPathPauseLength = min(length * 2, 6 * 3600)
+                    UserDefaults.standard.set(fastPathPausedUntil, forKey: Self.fastPathPauseKey)
+                    UserDefaults.standard.set(fastPathPauseLength, forKey: Self.fastPathPauseLengthKey)
+                    print("YouTubeService: быстрый путь не срабатывает — \(Int(length / 60)) мин сначала YouTubeKit")
+                }
+            }
+        }
+        if let url = await extractAudioURL(for: videoId, timeout: 20) {
+            print("YouTubeService: ✅ Аудио URL через YouTubeKit: \(videoId) (⏱ \(elapsed()) с)")
+            var path = "YouTubeKit (быстрый путь на паузе)"
+            if fastFirst {
+                path = "YouTubeKit после неудачи быстрого пути"
+                if let why = cacheLock.withLock({ extractionFailureReasons[videoId] }) {
+                    path += " (" + String(why.prefix(70)) + ")"
+                }
+            }
+            noteResolve(videoId, started, path)
+            return url
+        }
+        // Официальные клипы лейблов YouTubeKit часто не отдаёт (extractError) — пробуем /player, если ещё не пробовали
+        guard !fastFirst else { return nil }
+        let url = await fetchAudioURLViaInnerTubePlayer(videoId: videoId)
+        if url != nil {
+            print("YouTubeService: ⏱ ссылка за \(elapsed()) с (резервный клиент): \(videoId)")
+            noteResolve(videoId, started, "резервный клиент")
+        }
+        return url
+    }
+
+    /// Ищет ту же песню в каталоге YouTube Music (совпадение по длительности) и берёт её поток
+    private func alternateUploadURL(for videoId: String) async -> URL? {
+        guard let original = cacheLock.withLock({ knownTracks[videoId] }) else { return nil }
+
+        let query = Self.songSearchQuery(title: original.title, artist: original.uploader)
+        guard !query.isEmpty, let result = await searchMusicSongs(query: query) else { return nil }
+
+        let tolerance = max(8, original.duration / 20)
+        let candidates = result.tracks
+            .filter { $0.id != videoId }
+            .filter { original.duration <= 0 || abs($0.duration - original.duration) <= tolerance }
+            .prefix(2)
+
+        for candidate in candidates {
+            if let url = await resolveStreamURL(for: candidate.id) {
+                print("YouTubeService: ✅ Другая загрузка той же песни: \(candidate.id) вместо \(videoId)")
+                return url
+            }
+        }
+        print("YouTubeService: другая загрузка для \(videoId) не найдена (кандидатов: \(candidates.count))")
+        return nil
+    }
+
+    /// «Rammstein - Sonne (Official Video)» + «Rammstein Official» → «Rammstein - Sonne»
+    static func songSearchQuery(title: String, artist: String) -> String {
+        var cleanTitle = title.replacingOccurrences(
+            of: "\\s*[\\(\\[【][^\\)\\]】]*[\\)\\]】]",
+            with: "",
+            options: .regularExpression
+        )
+        cleanTitle = cleanTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var cleanArtist = artist
+        for suffix in [" - Topic", "VEVO", " Official", " official"] where cleanArtist.hasSuffix(suffix) {
+            cleanArtist = String(cleanArtist.dropLast(suffix.count))
+        }
+        cleanArtist = cleanArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if cleanArtist.isEmpty || cleanTitle.lowercased().contains(cleanArtist.lowercased()) {
+            return cleanTitle
+        }
+        return "\(cleanArtist) \(cleanTitle)"
     }
 }

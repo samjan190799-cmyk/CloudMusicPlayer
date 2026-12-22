@@ -1,0 +1,144 @@
+name: App Screenshots (iOS Simulator)
+
+# Фототур: настоящее приложение в симуляторе iPhone само обходит экраны (светлая и тёмная тема,
+# аргумент -ScreenshotTour), а здесь на каждой строке «TOUR SHOT <имя>» снимается скриншот.
+# Скриншоты — артефактом и уменьшенными JPEG в base64 прямо в журнале шага «Print screenshots»
+# (между строками SHOT-BEGIN/SHOT-END), чтобы их можно было получить и без доступа к артефактам.
+# Сам по себе при пушах не запускается (по просьбе владельца) — только вручную
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    name: Screenshot tour in iOS Simulator
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Cache Homebrew
+        id: cache-homebrew
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/Homebrew
+            /opt/homebrew/Cellar
+            /opt/homebrew/bin/xcodegen
+          key: ${{ runner.os }}-homebrew-xcodegen
+
+      - name: Install XcodeGen
+        if: steps.cache-homebrew.outputs.cache-hit != 'true'
+        run: |
+          brew update
+          brew install xcodegen
+
+      - name: Select Latest Xcode
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -n 1)
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Pick iPhone Simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          devices = json.load(sys.stdin)["devices"]
+          best = None
+          for runtime, items in devices.items():
+              match = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              if not match:
+                  continue
+              version = (int(match.group(1)), int(match.group(2)))
+              for item in items:
+                  name = item["name"]
+                  if not name.startswith("iPhone"):
+                      continue
+                  # Предпочитаем обычный «Pro» (не Max): типичный размер экрана
+                  rank = (version, 1 if ("Pro" in name and "Max" not in name) else 0)
+                  if best is None or rank > best[0]:
+                      best = (rank, item["udid"], name)
+          if best:
+              print(best[1])
+              print("Simulator: %s iOS %d.%d" % (best[2], best[0][0][0], best[0][0][1]), file=sys.stderr)
+          ')
+          if [ -z "$UDID" ]; then echo "::error::Нет доступного симулятора iPhone"; exit 1; fi
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          # Окно симулятора: без него приложение, запущенное из консоли, остаётся в фоне,
+          # и на скриншотах — домашний экран iPhone
+          open -a Simulator --args -CurrentDeviceUDID "$UDID"
+          sleep 12
+          # Чистая строка состояния, как на скриншотах App Store
+          xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
+            --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100 || true
+
+      - name: Build for Simulator
+        run: |
+          set +e
+          xcodebuild \
+            -project CloudMusicPlayer.xcodeproj \
+            -scheme CloudMusicPlayer \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build > build_log.txt 2>&1
+          STATUS=$?
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" build_log.txt | head -60
+          exit $STATUS
+
+      - name: Run screenshot tour
+        run: |
+          UDID="${{ steps.sim.outputs.udid }}"
+          APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p shots
+          ( sleep 600; echo "TOUR TIMEOUT"; xcrun simctl terminate "$UDID" "$BUNDLE_ID" ) &
+          WATCHDOG=$!
+          # Кадры снимает само приложение (в Documents/ScreenshotTour), здесь — только журнал
+          xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE_ID" -ScreenshotTour YES 2>&1 \
+            | tee tour.log | grep -a --line-buffered "TOUR " || true
+          kill "$WATCHDOG" 2>/dev/null || true
+          CONTAINER=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
+          cp "$CONTAINER/Documents/ScreenshotTour/"*.png shots/ 2>/dev/null || true
+          COUNT=$(ls shots/*.png 2>/dev/null | wc -l | tr -d ' ')
+          echo "Скриншотов: $COUNT"
+          echo "## Фототур: $COUNT скриншотов (артефакт screenshots)" >> "$GITHUB_STEP_SUMMARY"
+          test "$COUNT" -gt 0
+
+      - name: Print screenshots
+        if: always()
+        run: |
+          mkdir -p small
+          for f in shots/*.png; do
+            [ -e "$f" ] || continue
+            n=$(basename "$f" .png)
+            sips -Z 1400 -s format jpeg -s formatOptions 62 "$f" --out "small/$n.jpg" >/dev/null 2>&1 || continue
+            echo "SHOT-BEGIN $n"
+            base64 -b 120 -i "small/$n.jpg"
+            echo "SHOT-END $n"
+          done
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: |
+            shots/*.png
+            tour.log
+            build_log.txt
+          if-no-files-found: ignore
+          retention-days: 14

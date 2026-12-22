@@ -2,6 +2,11 @@ name: Deploy to App Store Connect / TestFlight
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Mac для сборки: macos-15 (Apple Silicon) или macos-15-intel (Intel — когда Apple Silicon не достать)"
+        required: false
+        default: macos-15
   push:
     tags:
       - 'v*'
@@ -12,7 +17,7 @@ permissions:
 jobs:
   deploy:
     name: Build & Upload to TestFlight
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
 
     steps:
       - name: Checkout Repository
@@ -38,10 +43,16 @@ jobs:
         run: |
           echo "Доступные версии Xcode:"
           ls -d /Applications/Xcode*.app
-          LATEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          # Самый новый стабильный Xcode (beta не годится для App Store), не ниже 26
+          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -n 1)
           echo "Using Xcode: $LATEST_XCODE"
           sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
           xcodebuild -version
+          MAJOR=$(xcodebuild -version | head -n 1 | awk '{print $2}' | cut -d. -f1)
+          if [ "$MAJOR" -lt 26 ]; then
+            echo "::error::Нужен Xcode 26 или новее (найден $MAJOR)"
+            exit 1
+          fi
 
       - name: Generate Xcode Project
         run: |
@@ -67,6 +78,18 @@ jobs:
           echo "$APPSTORE_API_KEY_BASE64" | base64 -d > ~/.appstoreconnect/private_keys/AuthKey_${APPSTORE_KEY_ID}.p8
           chmod 600 ~/.appstoreconnect/private_keys/AuthKey_${APPSTORE_KEY_ID}.p8
           echo "API Key развёрнут: AuthKey_${APPSTORE_KEY_ID}.p8"
+
+      - name: Revoke Old CI Certificates
+        # Каждый запуск создаёт новые сертификаты подписи, а Apple ограничивает их число.
+        # Отзываем созданные прошлыми запусками CI («Created via API»); при сбое сборка продолжается.
+        continue-on-error: true
+        env:
+          APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+          APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+        run: |
+          python3 -m venv /tmp/ascenv
+          /tmp/ascenv/bin/pip install --quiet pyjwt cryptography
+          /tmp/ascenv/bin/python Tools/CI/revoke_ci_certificates.py
 
       - name: Archive App
         env:

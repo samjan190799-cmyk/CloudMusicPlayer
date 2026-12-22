@@ -9,7 +9,7 @@
     <key>CFBundleIdentifier</key>
     <string>com.samvel.cloudmusicplayer.V7J345DY58</string>
     <key>CFBundleVersion</key>
-    <string>8</string>
+    <string>7</string>
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
     <key>CFBundlePackageType</key>
@@ -20,6 +20,13 @@
     <dict/>
     <key>UIRequiresFullScreen</key>
     <true/>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoadsForMedia</key>
+        <true/>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
     <key>UISupportedInterfaceOrientations</key>
     <array>
         <string>UIInterfaceOrientationPortrait</string>
@@ -29,11 +36,18 @@
     <key>UIBackgroundModes</key>
     <array>
         <string>audio</string>
+        <string>fetch</string>
+    </array>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>com.samvel.cloudmusicplayer.V7J345DY58.releases</string>
     </array>
     <key>UIFileSharingEnabled</key>
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Микрофон нужен, чтобы Shazam узнал песню, которая играет рядом.</string>
     <key>NSAppleMusicUsageDescription</key>
     <string>Разрешите доступ к медиатеке устройств для прослушивания локальной музыки из Apple Music и Файлов.</string>
     <key>CADisableMinimumFrameDurationOnPhone</key>

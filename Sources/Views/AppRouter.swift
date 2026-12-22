@@ -1,0 +1,114 @@
+import SwiftUI
+
+/// Вкладки приложения
+enum AppTab: Int, CaseIterable, Identifiable {
+    case home
+    case search
+    case assistant
+    case library
+    case settings
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .home: return "Главная"
+        case .search: return "Поиск"
+        case .assistant: return "Ассистент"
+        case .library: return "Медиатека"
+        case .settings: return "Настройки"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .home: return "house.fill"
+        case .search: return "magnifyingglass"
+        case .assistant: return "sparkles"
+        case .library: return "square.stack.fill"
+        case .settings: return "gearshape.fill"
+        }
+    }
+}
+
+/// Глобальная навигация: вкладки, плеер, общие листы и всплывающие уведомления
+final class AppRouter: ObservableObject {
+    static let shared = AppRouter()
+
+    struct Toast: Identifiable, Equatable {
+        let id = UUID()
+        let message: String
+        let icon: String
+    }
+
+    @Published var selectedTab: AppTab = .home
+    @Published var isPlayerExpanded = false
+    /// Экран Shazam: узнать песню вокруг
+    @Published var isShazamPresented = false
+    @Published var addToPlaylistTrack: PlaylistTrack? = nil
+    /// Трек, для которого открыта «История трека»
+    @Published var storyTrack: PlayerTrack? = nil
+    /// Песня, для которой открыт лист «Похожие на …»
+    @Published var similarSeed: SimilarSeed? = nil
+    /// Релиз из уведомления «Новый релиз» — открывается листом
+    @Published var releaseToOpen: AppleAlbumItem? = nil
+    @Published var toast: Toast? = nil
+
+    private var toastWorkItem: DispatchWorkItem?
+
+    private init() {}
+
+    func select(_ tab: AppTab) {
+        HapticManager.shared.triggerSelection()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            selectedTab = tab
+        }
+    }
+
+    func expandPlayer() {
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+            isPlayerExpanded = true
+        }
+    }
+
+    func collapsePlayer() {
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.9)) {
+            isPlayerExpanded = false
+        }
+    }
+
+    func addToPlaylist(_ track: PlaylistTrack) {
+        addToPlaylistTrack = track
+    }
+
+    func showStory(_ track: PlayerTrack) {
+        storyTrack = track
+    }
+
+    /// «Искать похожую»: лист с песнями того же исполнителя и похожих на него
+    func showSimilar(_ seed: SimilarSeed) {
+        HapticManager.shared.triggerSelection()
+        similarSeed = seed
+    }
+
+    func showToast(_ message: String, icon: String = "checkmark.circle.fill") {
+        // Сообщения приходят и из фоновых задач — интерфейс меняем только на главном потоке
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.showToast(message, icon: icon) }
+            return
+        }
+        toastWorkItem?.cancel()
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            toast = Toast(message: message, icon: icon)
+        }
+        let workItem = DispatchWorkItem { [weak self] in
+            withAnimation(.easeOut(duration: 0.25)) {
+                self?.toast = nil
+            }
+        }
+        toastWorkItem = workItem
+        // Длинное сообщение должно успеть прочитаться
+        let seconds = min(max(1.8, Double(message.count) * 0.055), 5)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: workItem)
+    }
+}

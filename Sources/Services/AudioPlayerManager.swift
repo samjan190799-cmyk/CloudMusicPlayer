@@ -25,7 +25,7 @@ struct PlayerTrack: Identifiable, Equatable {
     let id: String
     let title: String
     let artist: String
-    let sourceName: String // "Медиатека", "Google Drive", "Яндекс Диск"
+    let sourceName: String // "Медиатека", "YouTube Music", "Apple Music" (раньше ещё облака: Google Drive, Яндекс Диск — убраны)
     let localURL: URL?
     let remoteURL: URL?
     let googleFileId: String? // Для получения авторизованного запроса
@@ -68,25 +68,85 @@ class AudioPlayerManager: NSObject, ObservableObject {
     
     // Очередь треков
     @Published var playlist: [PlayerTrack] = []
-    private var shuffledPlaylist: [PlayerTrack] = []
+    @Published private var shuffledPlaylist: [PlayerTrack] = []
     private var currentTrackIndex: Int = -1
     
+    /// Технический код последнего сбоя (показывается в сообщении об ошибке)
+    private var lastFailureDetail: String? = nil
+
     // Ретрай при ошибках воспроизведения (макс 2 попытки)
     private var retryCount = 0
     private let maxRetries = 2
+    /// Сколько станций эфира подряд не открылось (без сети «вперёд» иначе крутило бы их по кругу)
+    private var liveFailureStreak = 0
 
     
     private var player: AVPlayer?
+
+    /// Скорость загрузки текущей песни из сети, Мбит/с (по журналу AVPlayer; nil — неизвестна или поток через локальный прокси)
+    var networkMbps: Double? {
+        guard let item = player?.currentItem,
+              let url = (item.asset as? AVURLAsset)?.url, !url.isFileURL, url.host != "127.0.0.1",
+              let event = item.accessLog()?.events.last, event.observedBitrate > 0 else { return nil }
+        return event.observedBitrate / 1_000_000
+    }
     private var timeObserverToken: Any?
+
+    /// Следующий трек, подготовленный заранее: ссылка получена, поток открыт или короткий файл уже скачан.
+    /// Тогда после окончания текущей песни следующая стартует без паузы на поиск и открытие потока.
+    /// Следующий трек, заранее открытый в отдельном беззвучном плеере с уже загруженным началом (preroll):
+    /// переключение на него мгновенное — плеер просто становится основным
+    private struct WarmNext {
+        let trackID: String
+        let player: AVPlayer
+        let item: AVPlayerItem
+        var createdAt = Date()
+    }
+    private var warmNext: WarmNext?
+    private var warmingID: String?
+    private var warmStatus: AnyCancellable?
+    private var warmWork: DispatchWorkItem?
+    /// Файлы YouTube (DASH m4a) AVFoundation читает с длительностью вдвое больше настоящей
+    /// (213 с звука, а файл «длится» 426 с). Часы плеера идут с обычной скоростью, звук играет
+    /// подряд и кончается на настоящей длине, дальше — тишина до «удвоенного» конца.
+    /// `timeScale = 2` отмечает такой файл: показываем настоящую длительность и заканчиваем трек на ней сами.
+    /// Перемотка — 1:1 (`timeOffset` остаётся 0; пересчёт «×2» уводил перемотку в тишину).
+    private var timeScale: Double = 1.0
+    private var timeOffset: Double = 0
+    /// Конец уже обработан (чтобы не переключить трек дважды)
+    private var endHandled = false
+    /// Настоящая длительность потоков YouTube (параметр `dur` в ссылке googlevideo), по id трека
+    private var streamDurations: [String: Double] = [:]
+    private let streamDurationsLock = NSLock()
+
+    /// «Сторож» конца трека: если позиция у самого конца перестала двигаться, переключаем на следующий.
+    /// Нужен, когда поток обрывается у конца и плеер ждёт данных, так и не сообщив об окончании.
+    private var endWatchdog: Timer?
+    /// Загрузка трека не должна крутиться вечно: через 35 с — понятная ошибка
+    private var loadingWatchdog: DispatchWorkItem?
+    private var lastObservedTime: Double = -1
+    private var lastProgressDate = Date()
     private var playerItemContext = 0
     private var cancellables = Set<AnyCancellable>()
     private var backgroundTaskIdentifier: UIBackgroundTaskIdentifier = .invalid
+    /// Играло ли что-то, когда началось прерывание (звонок): продолжаем только тогда
+    private var resumeAfterInterruption = false
+    /// Когда начали загружать текущий трек — для замера «через сколько пошёл звук»
+    private var loadStartedAt: (trackID: String, date: Date)?
+    /// Поток оборвался посреди песни — после переподключения продолжаем с того же места, а не сначала
+    private var retryResumePosition: (trackID: String, seconds: Double)?
+    /// Трек, восстановленный после перезапуска приложения: в историю второй раз не пишется
+    private(set) var restoredTrackID: String?
+    private var sessionCancellables = Set<AnyCancellable>()
     
     override init() {
         super.init()
         setupAudioSession()
         setupRemoteCommandCenter()
         setupWidgetSupport()
+        // iOS могла выгрузить приложение на паузе — возвращаем очередь и место в треке
+        restoreSession()
+        observeSession()
     }
     
     deinit {
@@ -131,20 +191,60 @@ class AudioPlayerManager: NSObject, ObservableObject {
     
     /// Настройка фонового аудио-сеанса
     private func setupAudioSession() {
+        let audioSession = AVAudioSession.sharedInstance()
+        // Для категории playback AirPlay и Bluetooth (A2DP) доступны и так; опции .allowBluetooth/.allowAirPlay
+        // допустимы только для записи — с ними iOS может отклонить настройку целиком
         do {
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [.allowAirPlay, .allowBluetooth])
-            try audioSession.setActive(true)
-            
-            // Подписка на прерывания (звонки, будильники)
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleAudioInterruption),
-                name: AVAudioSession.interruptionNotification,
-                object: nil
-            )
+            try audioSession.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         } catch {
-            print("Ошибка настройки AVAudioSession: \(error)")
+            print("AudioPlayerManager: longFormAudio недоступен (\(error.localizedDescription)) — обычная настройка")
+            try? audioSession.setCategory(.playback, mode: .default)
+        }
+        do {
+            try audioSession.setActive(true)
+        } catch {
+            print("Ошибка активации AVAudioSession: \(error)")
+        }
+
+        // Подписки — вне зависимости от того, как прошла настройка
+        // Прерывания (звонки, будильники)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
+        // Наушники выдернули / Bluetooth отключился — система ставит плеер на паузу
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleRouteChange),
+            name: AVAudioSession.routeChangeNotification,
+            object: nil
+        )
+        // Аудиосистема перезапустилась — настраиваем сессию заново
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMediaServicesReset),
+            name: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleMediaServicesReset(notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            print("AudioPlayerManager: аудиосистема перезапущена — восстанавливаем сессию")
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+            try? AVAudioSession.sharedInstance().setActive(true)
+            // Старый плеер после сброса не работает: создаём заново и продолжаем трек
+            self.cancelCrossfade()
+            self.removeTimeObserver()
+            self.player = nil
+            if let track = self.currentTrack, self.playbackState == .playing || self.playbackState == .loading {
+                self.loadAndPlay(track: track)
+            } else if self.currentTrack != nil {
+                self.playbackState = .stopped
+            }
         }
     }
     
@@ -155,20 +255,52 @@ class AudioPlayerManager: NSObject, ObservableObject {
         
         if type == .began {
             DispatchQueue.main.async { [weak self] in
-                self?.player?.pause()
-                self?.playbackState = .paused
-                self?.updateNowPlayingPlaybackState()
+                guard let self = self else { return }
+                // Звонок посреди плавного перехода: переходим к новому треку, чтобы на паузу встали оба
+                if self.crossfade != nil { self.finishCrossfade() }
+                // Музыку, поставленную на паузу до звонка, после звонка не включаем
+                self.resumeAfterInterruption = self.playbackState == .playing || self.playbackState == .loading
+                guard self.playbackState == .playing else { return }
+                self.player?.pause()
+                self.playbackState = .paused
+                self.updateNowPlayingPlaybackState()
+                self.updateSharedPlayerState()
             }
         } else if type == .ended {
             guard let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt else { return }
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-            if options.contains(.shouldResume) {
-                DispatchQueue.main.async { [weak self] in
-                    self?.player?.play()
-                    self?.playbackState = .playing
-                    self?.updateNowPlayingPlaybackState()
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let shouldResume = options.contains(.shouldResume) && self.resumeAfterInterruption
+                self.resumeAfterInterruption = false
+                guard shouldResume, self.playbackState == .paused, let track = self.currentTrack else { return }
+                try? AVAudioSession.sharedInstance().setActive(true)
+                StreamProxy.shared.wake()
+                if LiveRadio.isLive(track) {
+                    // Эфир за время звонка ушёл вперёд — подключаемся заново
+                    self.loadAndPlay(track: track)
+                    return
                 }
+                self.player?.playImmediately(atRate: self.playbackRate)
+                self.playbackState = .playing
+                self.updateNowPlayingPlaybackState()
+                self.updateSharedPlayerState()
             }
+        }
+    }
+
+    @objc private func handleRouteChange(notification: Notification) {
+        guard let value = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              AVAudioSession.RouteChangeReason(rawValue: value) == .oldDeviceUnavailable else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if self.crossfade != nil { self.finishCrossfade() }
+            guard self.playbackState == .playing else { return }
+            print("AudioPlayerManager: 🎧 Наушники отключены — пауза")
+            self.player?.pause()
+            self.playbackState = .paused
+            self.updateNowPlayingPlaybackState()
+            self.updateSharedPlayerState()
         }
     }
     
@@ -176,6 +308,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
     
     /// Воспроизведение конкретного трека
     func play(track: PlayerTrack, in queue: [PlayerTrack]) {
+        loadStartedAt = (track.id, Date())
         self.playlist = queue
         if isShuffleEnabled {
             generateShuffledPlaylist(keeping: track)
@@ -189,7 +322,24 @@ class AudioPlayerManager: NSObject, ObservableObject {
     
     /// Воспроизведение / Пауза текущего трека
     func togglePlayPause() {
+        // Пауза посреди плавного перехода — сразу переходим к новому треку и ставим его на паузу
+        if crossfade != nil { finishCrossfade() }
         guard let track = currentTrack else { return }
+
+        // Пауза в тишине между песнями: останавливаемся, а «Играть» включит уже следующую
+        if isInSongGap {
+            cancelSongGap()
+            advanceOnResume = true
+            playbackState = .paused
+            updateNowPlayingPlaybackState()
+            updateSharedPlayerState()
+            return
+        }
+        if playbackState == .paused, advanceOnResume {
+            advanceOnResume = false
+            nextTrack()
+            return
+        }
         
         // После сбоя загрузки кнопка Play повторяет попытку для текущего трека
         if playbackState == .stopped {
@@ -204,24 +354,51 @@ class AudioPlayerManager: NSObject, ObservableObject {
             playbackState = .paused
             updateNowPlayingPlaybackState()
         } else if playbackState == .paused {
+            // Приложение запущено заново (iOS выгрузила его на паузе): трек ещё не открыт —
+            // открываем и продолжаем с сохранённого места
+            guard player != nil else {
+                resumeRestoredSession(track)
+                return
+            }
+            // После долгой паузы с выключенным экраном iOS могла закрыть сокет локального прокси —
+            // поднимаем его на том же порту (плеер пока играет из буфера)
+            StreamProxy.shared.wake()
+            try? AVAudioSession.sharedInstance().setActive(true)
             player?.playImmediately(atRate: playbackRate)
             playbackState = .playing
             updateNowPlayingPlaybackState()
+            // Следующий трек могли выгрузить на паузе в фоне (экономия памяти) — готовим снова
+            if warmNext == nil { scheduleWarmUp(after: 2) }
         }
         updateSharedPlayerState()
     }
     
     /// Следующий трек
+    /// Сейчас играет живое радио (бесконечный эфир без перемотки)
+    var isLiveRadio: Bool {
+        currentTrack.map { LiveRadio.isLive($0) } ?? false
+    }
+
     func nextTrack() {
+        // «Вперёд» во время плавного перехода — следующий трек уже звучит, просто доводим переход
+        if crossfade != nil {
+            finishCrossfade()
+            return
+        }
         let activePlaylist = getPlaylist()
         guard !activePlaylist.isEmpty else { return }
         
         var nextIndex = currentTrackIndex + 1
         if nextIndex >= activePlaylist.count {
-            if repeatMode == .all {
+            // Станции эфира листаются по кругу
+            if repeatMode == .all || isLiveRadio {
                 nextIndex = 0
             } else {
-                return // Достигнут конец очереди
+                // Конец очереди; у радио и волны дальше могут быть песни, для которых пара ещё ищется
+                if let current = currentTrack {
+                    AppleSongPlayback.shared.continueAfterQueueEnd(currentTrackID: current.id)
+                }
+                return
             }
         }
         
@@ -236,15 +413,15 @@ class AudioPlayerManager: NSObject, ObservableObject {
         let activePlaylist = getPlaylist()
         guard !activePlaylist.isEmpty else { return }
         
-        // Если трек играет дольше 3 секунд, перематываем на начало
-        if currentTime > 3.0 {
+        // Если трек играет дольше 3 секунд, перематываем на начало (в эфире — предыдущая станция)
+        if currentTime > 3.0 && !isLiveRadio {
             seek(to: 0)
             return
         }
         
         var prevIndex = currentTrackIndex - 1
         if prevIndex < 0 {
-            if repeatMode == .all {
+            if repeatMode == .all || isLiveRadio {
                 prevIndex = activePlaylist.count - 1
             } else {
                 seek(to: 0)
@@ -258,12 +435,32 @@ class AudioPlayerManager: NSObject, ObservableObject {
         loadAndPlay(track: track)
     }
     
+    /// Точная позиция сейчас (с учётом масштаба шкалы файла) — для подсветки строк текста
+    var preciseTime: Double {
+        guard let player = player, playbackState != .loading else { return currentTime }
+        let seconds = CMTimeGetSeconds(player.currentTime()) - timeOffset
+        return seconds.isFinite ? seconds : currentTime
+    }
+
     /// Перемотка на указанное время (в секундах)
     func seek(to time: Double) {
-        guard let player = player else { return }
+        cancelCrossfade()
+        cancelSongGap()
+        advanceOnResume = false
+        guard let player = player else {
+            // Восстановленный трек ещё не открыт — запоминаем место, с него и начнём
+            if let track = currentTrack, playbackState == .paused, time.isFinite {
+                currentTime = max(time, 0)
+                savePosition(currentTime, for: track)
+            }
+            return
+        }
+        // Перемотка 1:1: плеер ищет место в файле YouTube правильно, хоть метки в нём и удвоены
         let cmTime = CMTime(seconds: time, preferredTimescale: 1000)
         playbackState = .loading
         currentTime = time
+        timeOffset = 0
+        endHandled = false
         player.seek(to: cmTime) { [weak self] finished in
             if finished {
                 DispatchQueue.main.async {
@@ -326,6 +523,143 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
 
     
+    // MARK: - Управление очередью
+
+    /// Текущая очередь в порядке воспроизведения (с учётом перемешивания)
+    var activeQueue: [PlayerTrack] {
+        getPlaylist()
+    }
+
+    /// Треки, которые прозвучат после текущего
+    var upNext: [PlayerTrack] {
+        let queue = getPlaylist()
+        let start = currentTrackIndex + 1
+        guard start >= 0, start < queue.count else { return [] }
+        return Array(queue[start...])
+    }
+
+    /// Воспроизвести набор треков по порядку, начиная с указанного
+    func playInOrder(_ tracks: [PlayerTrack], startingAt index: Int = 0) {
+        guard tracks.indices.contains(index) else { return }
+        isShuffleEnabled = false
+        play(track: tracks[index], in: tracks)
+    }
+
+    /// Перемешать и воспроизвести набор треков
+    func playShuffled(_ tracks: [PlayerTrack]) {
+        guard let first = tracks.randomElement() else { return }
+        isShuffleEnabled = true
+        play(track: first, in: tracks)
+    }
+
+    /// Поставить трек сразу после текущего
+    func playNext(_ track: PlayerTrack) {
+        guard let current = currentTrack else {
+            play(track: track, in: [track])
+            return
+        }
+        guard track.id != current.id else { return }
+        removeFromQueues(trackId: track.id)
+        syncCurrentIndex()
+        let insertIndex = max(currentTrackIndex + 1, 0)
+        if isShuffleEnabled {
+            shuffledPlaylist.insert(track, at: min(insertIndex, shuffledPlaylist.count))
+            playlist.append(track)
+        } else {
+            playlist.insert(track, at: min(insertIndex, playlist.count))
+        }
+        syncCurrentIndex()
+        queueChanged()
+    }
+
+    /// Добавить трек в конец очереди
+    func addToQueue(_ track: PlayerTrack) {
+        guard let current = currentTrack else {
+            play(track: track, in: [track])
+            return
+        }
+        guard track.id != current.id else { return }
+        removeFromQueues(trackId: track.id)
+        playlist.append(track)
+        if isShuffleEnabled {
+            shuffledPlaylist.append(track)
+        }
+        syncCurrentIndex()
+        queueChanged()
+    }
+
+    /// Убрать трек из очереди (текущий трек убрать нельзя)
+    func removeFromQueue(trackId: String) {
+        guard trackId != currentTrack?.id else { return }
+        removeFromQueues(trackId: trackId)
+        syncCurrentIndex()
+        queueChanged()
+    }
+
+    /// Перейти к треку из очереди
+    func jumpToQueueTrack(id: String) {
+        let queue = getPlaylist()
+        guard let index = queue.firstIndex(where: { $0.id == id }) else { return }
+        currentTrackIndex = index
+        currentTrack = queue[index]
+        loadAndPlay(track: queue[index])
+    }
+
+    /// Заменить список «Далее» новым порядком (после перетаскивания в очереди)
+    func replaceUpNext(with tracks: [PlayerTrack]) {
+        var queue = getPlaylist()
+        let start = max(currentTrackIndex + 1, 0)
+        guard start <= queue.count else { return }
+        queue.replaceSubrange(start..<queue.count, with: tracks)
+        if isShuffleEnabled {
+            shuffledPlaylist = queue
+        } else {
+            playlist = queue
+        }
+        queueChanged()
+    }
+
+    /// Очередь изменилась — следующий трек мог смениться: открываем заранее уже его
+    private func queueChanged() {
+        guard currentTrack != nil, playbackState == .playing || playbackState == .paused else { return }
+        scheduleWarmUp(after: 0.5)
+    }
+
+    /// Дописать треки в конец очереди (радио и волна дополняют свой список), без повторов
+    func appendTracks(_ tracks: [PlayerTrack]) {
+        let known = Set(playlist.map { $0.id })
+        let fresh = tracks.filter { !known.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        playlist.append(contentsOf: fresh)
+        if isShuffleEnabled {
+            shuffledPlaylist.append(contentsOf: fresh)
+        }
+        queueChanged()
+    }
+
+    /// Заглушку песни Apple Music заменить найденным треком YouTube (место в очереди сохраняется)
+    private func replaceInQueues(_ placeholderID: String, with track: PlayerTrack) {
+        if let index = playlist.firstIndex(where: { $0.id == placeholderID }) {
+            playlist[index] = track
+        }
+        if let index = shuffledPlaylist.firstIndex(where: { $0.id == placeholderID }) {
+            shuffledPlaylist[index] = track
+        }
+    }
+
+    private func removeFromQueues(trackId: String) {
+        playlist.removeAll { $0.id == trackId }
+        shuffledPlaylist.removeAll { $0.id == trackId }
+    }
+
+    private func syncCurrentIndex() {
+        guard let current = currentTrack else {
+            currentTrackIndex = -1
+            return
+        }
+        currentTrackIndex = getPlaylist().firstIndex(where: { $0.id == current.id }) ?? -1
+    }
+
     // MARK: - Вспомогательные методы
     
     private func getPlaylist() -> [PlayerTrack] {
@@ -346,6 +680,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         } else if let current = currentTrack {
             currentTrackIndex = playlist.firstIndex(of: current) ?? -1
         }
+        queueChanged()
     }
     
     func toggleRepeatMode() {
@@ -357,13 +692,33 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
     
     private func loadAndPlay(track: PlayerTrack) {
+        restoredTrackID = nil
+        // Песня Apple Music, для которой пара на YouTube ещё не найдена: находим и играем её
+        if AppleSongPlayback.isPlaceholder(track.id) {
+            loadPlaceholder(track)
+            return
+        }
+        if retryResumePosition?.trackID != track.id { retryResumePosition = nil }
+        cancelCrossfade()
+        cancelSongGap()
+        advanceOnResume = false
+        // Загрузки в кэш прошлых песен больше не нужны — вся сеть новой песне
+        cacheWork?.cancel()
+        cacheWork = nil
+        CacheManager.shared.cancelCaching(except: track.id)
         startBackgroundTask()
         playbackState = .loading
         currentTime = 0.0
         duration = track.duration ?? 0.0
+        timeScale = 1.0
+        timeOffset = 0
+        endHandled = false
+        startLoadingWatchdog(for: track)
         
         // Сброс старого плеера
         player?.pause()
+        endWatchdog?.invalidate()
+        endWatchdog = nil
         removeTimeObserver()
         NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
         NotificationCenter.default.removeObserver(self, name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
@@ -374,89 +729,68 @@ class AudioPlayerManager: NSObject, ObservableObject {
         
         var playerItem: AVPlayerItem? = nil
         
-        // 1. Офлайн файл из Медиатеки
-        if let localURL = track.localURL, FileManager.default.fileExists(atPath: localURL.path) {
+        // 1. Офлайн файл: из Медиатеки, из приложения «Музыка» (ipod-library://) или скачанный
+        //    раньше, чем трек попал в плейлист/историю (у такого трека пути к файлу в записи нет)
+        if let localURL = offlineFileURL(for: track) {
             playerItem = AVPlayerItem(url: localURL)
         }
         // 2. Локальный файл из Кэша (CacheManager)
         else if let cachedURL = CacheManager.shared.getCachedURL(for: track.id) {
             playerItem = AVPlayerItem(url: cachedURL)
         }
-        // 3. Google Drive онлайн стриминг (требуется заголовок OAuth)
-        else if let fileId = track.googleFileId, let token = GoogleDriveService.shared.getAccessToken() {
-            let urlString = "https://www.googleapis.com/drive/v3/files/\(fileId)?alt=media"
-            if let url = URL(string: urlString) {
-                let headers = ["Authorization": "Bearer \(token)"]
-                // AVURLAssetHTTPHeaderFieldsKey - недокументированный, но стабильный способ
-                let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-                playerItem = AVPlayerItem(asset: asset)
-                
-                // Запуск автоматического кэширования в фоне
-                triggerCaching(for: track)
-            }
+        // 4а. Живое радио: бесконечный поток — без кэширования
+        else if LiveRadio.isLive(track), let streamURL = track.remoteURL {
+            playerItem = AVPlayerItem(url: streamURL)
         }
-        // 4. Яндекс Диск онлайн стриминг (если предоставлен прямой URL)
+        // 4. Прямая ссылка на файл (если у трека она есть)
         else if let remoteURL = track.remoteURL {
             playerItem = AVPlayerItem(url: remoteURL)
-            // Запуск автоматического кэширования в фоне
-            triggerCaching(for: track)
         }
-        // 5. Запрос ссылки на ходу для Яндекса
-        else if track.sourceName.contains("Яндекс") || track.sourceName == "Yandex" {
-            YandexDiskService.shared.getDownloadUrl(forPath: track.id) { [weak self] downloadUrl in
-                guard let self = self else { return }
-                guard self.currentTrack?.id == track.id else { return }
-                guard let downloadUrl = downloadUrl else {
-                    DispatchQueue.main.async {
-                        self.playbackState = .stopped
-                        self.endBackgroundTask()
-                    }
-                    return
-                }
-                DispatchQueue.main.async {
-                    guard self.currentTrack?.id == track.id else { return }
-                    let item = AVPlayerItem(url: downloadUrl)
-                    self.setupPlayer(with: item, track: track)
-                    self.triggerCaching(for: track)
-                }
-            }
-            return
-        }
-        // 6. Стриминг с YouTube и Аудиокниг (быстрое получение ссылки через YouTubeService + кеш)
+        // 5. Стриминг с YouTube и Аудиокниг (быстрое получение ссылки через YouTubeService + кеш)
         else if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
+            if let warm = takeWarm(for: track) {
+                print("AudioPlayer: ⚡ Следующий трек уже загружен заранее — включаем сразу: \(track.id)")
+                player?.replaceCurrentItem(with: nil)
+                player = warm.player
+                setupPlayer(with: warm.item, track: track)
+                triggerCaching(for: track)
+                return
+            }
             print("AudioPlayer: запрос аудио URL для YouTube/Аудиокниги трека: \(track.id) — \(track.title)")
             
-            YouTubeService.shared.getAudioURL(for: track.id) { [weak self] audioUrl in
-                guard let self = self else { return }
-                guard self.currentTrack?.id == track.id else { return }
-                
+            // Название и длительность нужны, чтобы при недоступном ролике найти другую загрузку песни
+            YouTubeService.shared.rememberTrack(YouTubeTrack(
+                id: track.id,
+                title: track.title,
+                uploader: track.artist,
+                duration: Int(track.duration ?? 0),
+                thumbnailUrl: ""
+            ))
+            YouTubeService.shared.getAudioURL(for: track.id, urgent: true) { [weak self] audioUrl in
                 if let audioUrl = audioUrl {
-                    print("AudioPlayer: получен аудио URL: \(audioUrl.absoluteString.prefix(100))...")
-                    
-                    // Без подмены User-Agent: ссылка googlevideo подписана под клиент YouTubeKit,
-                    // и чужие заголовки приводят к 403 на части треков
-                    let assetOptions: [String: Any] = [
-                        AVURLAssetPreferPreciseDurationAndTimingKey: false
-                    ]
-                    let asset = AVURLAsset(url: audioUrl, options: assetOptions)
-                    let item = AVPlayerItem(asset: asset)
-                    item.preferredForwardBufferDuration = 30.0 // 30 секунд предбуферизации для стабильного фонового воспроизведения
-                    item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
-                    
-                    DispatchQueue.main.async {
-                        guard self.currentTrack?.id == track.id else { return }
-                        try? AVAudioSession.sharedInstance().setActive(true)
-                        self.setupPlayer(with: item, track: track)
-                        self.triggerCaching(for: track)
-                    }
-                } else {
-                    print("AudioPlayer: ОШИБКА — не удалось получить аудио URL для трека \(track.id)")
-                    DispatchQueue.main.async {
-                        guard self.currentTrack?.id == track.id else { return }
+                    self?.rememberStreamDuration(of: audioUrl, trackID: track.id)
+                }
+                // Ответ может прийти с фонового потока: текущий трек читаем только на главном
+                DispatchQueue.main.async {
+                    guard let self = self, self.currentTrack?.id == track.id else { return }
+                
+                    if let audioUrl = audioUrl,
+                       YouTubeService.shared.shouldUseStreamProxy(for: audioUrl, duration: track.duration)
+                        || YouTubeService.shared.requiresDownloadBeforePlayback(audioUrl) {
+                        // Большой файл или ссылка быстрого пути (клиент IOS: целиком googlevideo её не отдаёт) —
+                        // играем через локальный прокси кусками: звук идёт сразу, не дожидаясь скачивания файла
+                        self.playViaStreamProxy(track: track, remoteURL: audioUrl)
+                    } else if let audioUrl = audioUrl {
+                        self.playYouTubeDirectly(track: track, audioUrl: audioUrl)
+                    } else {
+                        print("AudioPlayer: ОШИБКА — не удалось получить аудио URL для трека \(track.id)")
+                        if self.healSessionAndRetry(track) { return }
                         self.playbackState = .stopped
                         self.isBuffering = false
-                        self.showPlaybackError("Не удалось загрузить «\(track.title)» с YouTube. Проверьте интернет и попробуйте ещё раз.")
                         self.endBackgroundTask()
+                        if self.skipAfterFailure("«\(track.title)» не воспроизводится") { return }
+                        let explanation = YouTubeService.shared.userFacingFailureMessage(for: track.id)
+                        self.showPlaybackError("«\(track.title)» не воспроизводится. \(explanation).")
                     }
                 }
             }
@@ -464,59 +798,104 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         guard let item = playerItem else {
             playbackState = .stopped
+            loadingWatchdog?.cancel()
+            isBuffering = false
+            // Песня из Google Диска, Яндекс Диска или Telegram-бота: подключения к облакам убраны
+            if Self.isRemovedCloudTrack(track) {
+                showPlaybackError("«\(track.title)» была в облаке, а облака в приложении убраны. Найдите песню в поиске и добавьте заново.")
+            }
             endBackgroundTask()
             return
         }
         setupPlayer(with: item, track: track)
     }
     
+    /// Заглушка в очереди: пара уже есть — подменяем и играем сразу; иначе ищем (крутилка), не нашли — следующая
+    private func loadPlaceholder(_ placeholder: PlayerTrack) {
+        if let resolved = AppleSongPlayback.shared.resolvedTrack(forPlaceholder: placeholder.id) {
+            replaceInQueues(placeholder.id, with: resolved)
+            currentTrack = resolved
+            loadAndPlay(track: resolved)
+            return
+        }
+        cancelCrossfade()
+        dropWarm()
+        player?.pause()
+        removeTimeObserver()
+        playbackState = .loading
+        isBuffering = true
+        currentTime = 0
+        duration = placeholder.duration ?? 0
+        startLoadingWatchdog(for: placeholder)
+        print("AudioPlayer: 🔎 Ищем звук песни Apple Music на YouTube: \(placeholder.title)")
+        let placeholderID = placeholder.id
+        Task { [weak self] in
+            let outcome = await AppleSongPlayback.shared.resolvePlaceholder(placeholderID)
+            await MainActor.run {
+                guard let self = self, self.currentTrack?.id == placeholderID else { return }
+                if let resolved = outcome.track {
+                    self.replaceInQueues(placeholderID, with: resolved)
+                    self.currentTrack = resolved
+                    self.loadAndPlay(track: resolved)
+                } else if outcome.reachable {
+                    // Этой песни на YouTube нет — не останавливаем альбом, идём дальше
+                    self.loadingWatchdog?.cancel()
+                    self.playbackState = .stopped
+                    self.isBuffering = false
+                    if self.skipAfterFailure("«\(placeholder.title)» нет на YouTube") { return }
+                    self.showPlaybackError("Несколько песен подряд не нашлись на YouTube — нажмите ▶︎, чтобы попробовать ещё")
+                } else {
+                    self.loadingWatchdog?.cancel()
+                    self.playbackState = .stopped
+                    self.isBuffering = false
+                    // Разовый сбой поиска (YouTube притормозил ответы) — не обрываем радио, а идём дальше
+                    if self.skipAfterFailure("YouTube не ответил на «\(placeholder.title)»") { return }
+                    self.showPlaybackError("YouTube не ответил — проверьте интернет и нажмите ▶︎")
+                }
+            }
+        }
+    }
+
+    /// Песня, которую раньше брали из облака (Google Диск, Яндекс Диск, Telegram-бот)
+    static func isRemovedCloudTrack(_ track: PlayerTrack) -> Bool {
+        let name = track.sourceName
+        return track.googleFileId != nil || name.contains("Google") || name.contains("Яндекс") || name.contains("Yandex") || name.contains("Telegram")
+    }
+
+    /// Через сколько секунд после старта песня начинает кэшироваться. Пропущенные раньше не качаются вовсе,
+    /// а звучащая сначала набирает свой буфер — вторая загрузка того же потока ей не мешает
+    static let cacheDelay: TimeInterval = 20
+    /// Отложенный запуск кэширования текущей песни
+    private var cacheWork: DispatchWorkItem?
+
     private func triggerCaching(for track: PlayerTrack) {
-        if track.googleFileId != nil {
-            if let driveTrack = GoogleDriveService.shared.tracks.first(where: { $0.id == track.id }) {
+        if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
+            // Длинные записи (миксы, аудиокниги) не кэшируем: файл огромный, кэш ограничен 100 МБ и
+            // сразу вычистит его, а вторая полная загрузка того же потока мешает самому воспроизведению
+            let seconds = track.duration ?? 0
+            guard track.sourceName != "Аудиокниги", seconds > 0, seconds <= 8 * 60 else { return }
+            cacheWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, self.currentTrack?.id == track.id else { return }
                 CacheManager.shared.cacheTrack(
                     trackId: track.id,
                     title: track.title,
-                    source: .google,
-                    size: driveTrack.sizeInBytes,
-                    googleFileId: track.googleFileId,
-                    yandexPath: nil
+                    source: .youtube,
+                    size: 0
                 )
             }
-        } else if track.sourceName.contains("Яндекс") || track.sourceName.contains("Yandex") {
-            if let yandexTrack = YandexDiskService.shared.tracks.first(where: { $0.id == track.id }) {
-                CacheManager.shared.cacheTrack(
-                    trackId: track.id,
-                    title: track.title,
-                    source: .yandex,
-                    size: yandexTrack.size ?? 0,
-                    googleFileId: nil,
-                    yandexPath: yandexTrack.path
-                )
-            } else {
-                CacheManager.shared.cacheTrack(
-                    trackId: track.id,
-                    title: track.title,
-                    source: .yandex,
-                    size: 0,
-                    googleFileId: nil,
-                    yandexPath: track.id
-                )
-            }
-        } else if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
-            CacheManager.shared.cacheTrack(
-                trackId: track.id,
-                title: track.title,
-                source: .youtube,
-                size: 0,
-                googleFileId: nil,
-                yandexPath: nil
-            )
+            cacheWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.cacheDelay, execute: work)
         }
     }
 
     
     private func setupPlayer(with item: AVPlayerItem, track: PlayerTrack) {
         cancellables.removeAll()
+        // Громкость звучащего — для «живой» полосы в плеере
+        AudioLevelMeter.shared.attach(to: item, trackID: track.id)
+        // Эфир радио: «что сейчас звучит» из метаданных потока
+        LiveRadio.shared.observe(item, isLive: LiveRadio.isLive(track))
         
         // Для онлайн-потоков буфер задан при создании (YouTube — 30 с); остальным — быстрый старт
         if item.preferredForwardBufferDuration == 0 {
@@ -524,7 +903,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         
         if let existingPlayer = player {
-            existingPlayer.replaceCurrentItem(with: item)
+            // После плавного перехода элемент уже играет в этом плеере — не перезапускаем
+            if existingPlayer.currentItem !== item {
+                existingPlayer.replaceCurrentItem(with: item)
+            }
         } else {
             player = AVPlayer(playerItem: item)
         }
@@ -563,20 +945,37 @@ class AudioPlayerManager: NSObject, ObservableObject {
         item.publisher(for: \.status)
             .sink { [weak self] status in
                 if status == .readyToPlay {
-                    let itemDuration = CMTimeGetSeconds(item.duration)
-                    if let trackDuration = track.duration, trackDuration > 0 {
-                        self?.duration = trackDuration
-                    } else if !itemDuration.isNaN {
-                        self?.duration = itemDuration
+                    // Длительность: `dur` из ссылки потока, иначе файл/каталог (см. resolveTiming —
+                    // файлы YouTube AVFoundation читает с удвоенной длительностью)
+                    if let timing = self?.resolveTiming(item: item, track: track) {
+                        self?.timeScale = timing.scale
+                        self?.timeOffset = 0
+                        if let resolved = timing.duration {
+                            self?.duration = resolved
+                        }
                     }
+                    self?.loadingWatchdog?.cancel()
                     self?.updateNowPlayingInfo(for: track)
                     self?.playbackState = .playing
                     self?.isBuffering = false
                     self?.retryCount = 0 // Сброс счётчика попыток при успехе
+                    self?.failedStartStreak = 0
+                    self?.liveFailureStreak = 0
+                    // Текущий трек пошёл — через пару секунд открываем следующий заранее
+                    self?.scheduleWarmUp(after: 2)
+                    if let started = self?.loadStartedAt, started.trackID == track.id {
+                        print("AudioPlayer: ⏱ «\(track.title)» заиграла через \(String(format: "%.1f", Date().timeIntervalSince(started.date))) с после нажатия")
+                        self?.loadStartedAt = nil
+                    }
                     self?.player?.playImmediately(atRate: self?.playbackRate ?? 1.0) // Моментальный запуск с выбранной скоростью
                     
-                    // 📌 Автоматическое возобновление позиции для Аудиокниг и Подкастов
-                    if let savedPos = self?.getSavedPlayheadPosition(for: track.id), savedPos > 5 {
+                    // После переподключения — с того места, где оборвалось
+                    if let resume = self?.retryResumePosition, resume.trackID == track.id {
+                        self?.retryResumePosition = nil
+                        print("AudioPlayerManager: ↩️ Продолжаем «\(track.title)» с \(Int(resume.seconds)) с")
+                        self?.seek(to: resume.seconds)
+                    } else if let savedPos = self?.getSavedPlayheadPosition(for: track), savedPos > 5 {
+                        // 📌 Автоматическое возобновление позиции для Аудиокниг и Подкастов
                         print("AudioPlayerManager: 📌 Возобновление с сохраненной позиции: \(savedPos) сек")
                         self?.seek(to: savedPos)
                     }
@@ -585,7 +984,12 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     self?.endBackgroundTask()
                 } else if status == .failed {
                     print("AudioPlayerManager: ❌ Ошибка воспроизведения элемента: \(String(describing: item.error))")
+                    self?.lastFailureDetail = AudioPlayerManager.failureDetail(for: item, error: item.error)
                     self?.dropBrokenCacheIfNeeded(item: item, track: track)
+                    if let urlAsset = item.asset as? AVURLAsset, urlAsset.url.isFileURL, let self = self {
+                        // Файл на устройстве не открылся — повторные попытки не помогут
+                        self.retryCount = self.maxRetries
+                    }
                     if track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" {
                         // Сбрасываем кеш невалидного/просроченного аудио URL для YouTube
                         YouTubeService.shared.invalidateStreamCache(for: track.id)
@@ -633,31 +1037,512 @@ class AudioPlayerManager: NSObject, ObservableObject {
 
         // Обсервация текущего времени проигрывания и автосохранение позиции
         removeTimeObserver()
-        let interval = CMTime(seconds: 1.0, preferredTimescale: 1000)
+        let interval = CMTime(seconds: 0.5, preferredTimescale: 1000)
         timeObserverToken = player?.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self = self else { return }
             guard self.playbackState != .loading else { return }
-            let seconds = CMTimeGetSeconds(time)
+            let seconds = CMTimeGetSeconds(time) - self.timeOffset
             if !seconds.isNaN {
-                self.currentTime = seconds
+                self.currentTime = min(seconds, self.duration > 0 ? self.duration : seconds)
+                // Файл YouTube с «удвоенной» шкалой: настоящий звук кончился — дальше только тишина,
+                // поэтому переключаем трек сами, не дожидаясь «конца» файла
+                if self.timeScale > 1, self.duration > 0, seconds >= self.duration - 0.4, !self.endHandled {
+                    self.endHandled = true
+                    print("AudioPlayerManager: ⏭ Настоящий звук закончился (\(Int(self.duration)) с) — следующий трек")
+                    self.playerItemDidReachEnd()
+                    return
+                }
+                // Позиция ушла дальше длительности — значит, длительность занижена: берём из файла
+                if self.timeScale == 1, self.duration > 0, seconds > self.duration + 3,
+                   let item = self.player?.currentItem {
+                    let itemDuration = CMTimeGetSeconds(item.duration)
+                    self.duration = itemDuration.isFinite && itemDuration > seconds ? itemDuration : seconds
+                }
                 // Сохраняем позицию каждые 2 секунды прослушивания
                 if Int(seconds) % 2 == 0 {
-                    self.savePlayheadPosition(for: track.id, position: seconds)
+                    self.savePlayheadPosition(for: track, position: seconds)
                 }
+                // За 25 секунд до конца готовим следующий трек
+                self.prepareNextIfNeeded(current: track)
+                // За несколько секунд до конца — плавный переход к следующему
+                self.maybeStartCrossfade(current: track)
             }
         }
-        
+
+        startEndWatchdog()
         updateNowPlayingInfo(for: track)
     }
 
-    private func savePlayheadPosition(for trackId: String, position: Double) {
-        guard position > 5 else { return }
-        UserDefaults.standard.set(position, forKey: "playhead_\(trackId)")
+    // MARK: - Плавный переход между треками
+
+    /// Настройка «Плавный переход», секунд (0 — выключен)
+    static let crossfadeKey = "crossfadeSeconds"
+    static var crossfadeSetting: Double {
+        UserDefaults.standard.object(forKey: crossfadeKey) as? Double ?? 6
     }
-    
-    private func getSavedPlayheadPosition(for trackId: String) -> Double? {
-        let val = UserDefaults.standard.double(forKey: "playhead_\(trackId)")
-        return val > 5 ? val : nil
+
+    /// Идущий переход: следующий трек уже играет во втором плеере и нарастает, текущий затихает
+    private struct Crossfade {
+        let player: AVPlayer
+        let item: AVPlayerItem
+        let track: PlayerTrack
+        let index: Int
+        let start: Date
+        let length: Double
+    }
+    private var crossfade: Crossfade?
+    private var crossfadeTimer: Timer?
+    /// Для какого трека переход уже пробовали (чтобы не пытаться каждые полсекунды)
+    private var crossfadeTriedFor: String?
+
+    /// Начать переход, если до конца осталось меньше заданного и следующий трек можно запустить мгновенно
+    /// (скачан, в кэше или подготовлен заранее). Иначе обычное переключение в конце.
+    private func maybeStartCrossfade(current track: PlayerTrack) {
+        let setting = Self.crossfadeSetting
+        guard setting > 0, crossfade == nil, crossfadeTriedFor != track.id,
+              playbackState == .playing, repeatMode != .one,
+              duration > setting * 2 + 10,
+              !isLongForm(track, duration: duration), !LiveRadio.isLive(track) else { return }
+        let remaining = duration - currentTime
+        guard remaining > 1, remaining <= setting else { return }
+        crossfadeTriedFor = track.id
+
+        let list = getPlaylist()
+        var nextIndex = currentTrackIndex + 1
+        if nextIndex >= list.count {
+            guard repeatMode == .all, !list.isEmpty else { return }
+            nextIndex = 0
+        }
+        guard list.indices.contains(nextIndex) else { return }
+        let next = list[nextIndex]
+        guard next.id != track.id, !LiveRadio.isLive(next), next.sourceName != "Аудиокниги" else { return }
+        let incoming: AVPlayer
+        let item: AVPlayerItem
+        if let warm = takeWarm(for: next) {
+            // Начало уже загружено — переход стартует без задержки
+            incoming = warm.player
+            item = warm.item
+        } else if let ready = readyItem(for: next) {
+            incoming = AVPlayer(playerItem: ready)
+            item = ready
+        } else {
+            return
+        }
+        incoming.automaticallyWaitsToMinimizeStalling = false
+        incoming.isMuted = isMuted
+        incoming.volume = 0
+        AudioLevelMeter.shared.attach(to: item, trackID: next.id)
+        incoming.playImmediately(atRate: 1.0)
+        crossfade = Crossfade(player: incoming, item: item, track: next, index: nextIndex, start: Date(), length: remaining)
+        print("AudioPlayer: 🎚 Плавный переход \(String(format: "%.1f", remaining)) с → \(next.title)")
+
+        crossfadeTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            self?.crossfadeTick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        crossfadeTimer = timer
+    }
+
+    /// Элемент следующего трека, который стартует без ожидания сети
+    private func readyItem(for track: PlayerTrack) -> AVPlayerItem? {
+        if let url = offlineFileURL(for: track) {
+            return AVPlayerItem(url: url)
+        }
+        if let url = CacheManager.shared.getCachedURL(for: track.id) {
+            return AVPlayerItem(url: url)
+        }
+        return nil
+    }
+
+    private func crossfadeTick() {
+        guard let fade = crossfade else {
+            crossfadeTimer?.invalidate()
+            crossfadeTimer = nil
+            return
+        }
+        if fade.item.status == .failed {
+            print("AudioPlayer: плавный переход отменён — следующий трек не открылся")
+            cancelCrossfade()
+            return
+        }
+        // Пока следующий трек не начал звучать, текущий не глушим
+        let started = fade.player.currentTime().seconds > 0.05
+        let elapsed = Date().timeIntervalSince(fade.start)
+        let progress = started ? min(max(elapsed / max(fade.length, 0.5), 0), 1) : 0
+        // Равная мощность: громкость в сумме не проседает посередине
+        player?.volume = Float(cos(progress * .pi / 2)) * volume
+        fade.player.volume = Float(sin(progress * .pi / 2)) * volume
+        if progress >= 1 {
+            finishCrossfade()
+        }
+    }
+
+    /// Следующий трек становится текущим: старый плеер останавливаем, новый «усыновляем» со всеми наблюдателями
+    private func finishCrossfade() {
+        guard let fade = crossfade else { return }
+        crossfadeTimer?.invalidate()
+        crossfadeTimer = nil
+        crossfade = nil
+
+        let outgoing = player
+        removeTimeObserver()
+        endWatchdog?.invalidate()
+        endWatchdog = nil
+        loadingWatchdog?.cancel()
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemPlaybackStalled, object: nil)
+        outgoing?.pause()
+        outgoing?.replaceCurrentItem(with: nil)
+        if let finished = currentTrack {
+            clearPlayheadPosition(for: finished.id)
+        }
+
+        player = fade.player
+        currentTrackIndex = fade.index
+        currentTrack = fade.track
+        let position = fade.player.currentTime().seconds
+        currentTime = position.isFinite ? max(position, 0) : 0
+        duration = fade.track.duration ?? 0
+        timeScale = 1.0
+        timeOffset = 0
+        endHandled = false
+        retryCount = 0
+        setupPlayer(with: fade.item, track: fade.track)
+    }
+
+    /// Отменить переход (перемотка, другой трек): следующий плеер глушим, текущему возвращаем громкость
+    private func cancelCrossfade() {
+        guard let fade = crossfade else { return }
+        crossfadeTimer?.invalidate()
+        crossfadeTimer = nil
+        crossfade = nil
+        fade.player.pause()
+        fade.player.replaceCurrentItem(with: nil)
+        player?.volume = volume
+    }
+
+    // MARK: - Подготовка следующего трека и «сторож» конца
+
+    /// Подстраховка у конца трека: если следующий ещё не открыт заранее — открываем сейчас
+    private func prepareNextIfNeeded(current: PlayerTrack) {
+        guard duration > 0, repeatMode != .one else { return }
+        let remaining = duration - currentTime
+        guard remaining > 0, remaining <= 25 else { return }
+        warmUpNext()
+    }
+
+    // MARK: - Следующий трек заранее
+
+    /// Открыть следующий трек заранее — через `delay` секунд (текущему сначала даём набрать буфер)
+    private func scheduleWarmUp(after delay: TimeInterval) {
+        warmWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.warmUpNext() }
+        warmWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Следующий трек по очереди (с учётом «повторять всё»)
+    private func upcomingTrack() -> PlayerTrack? {
+        let list = getPlaylist()
+        guard !list.isEmpty else { return nil }
+        var nextIndex = currentTrackIndex + 1
+        if nextIndex >= list.count {
+            guard repeatMode == .all else { return nil }
+            nextIndex = 0
+        }
+        guard list.indices.contains(nextIndex) else { return nil }
+        return list[nextIndex]
+    }
+
+    /// Получить ссылку, открыть поток и загрузить начало следующего трека в отдельном беззвучном плеере.
+    /// Скачанное и кэшированное и так стартует мгновенно — их не трогаем
+    private func warmUpNext() {
+        guard let current = currentTrack, repeatMode != .one, !LiveRadio.isLive(current),
+              var next = upcomingTrack(), next.id != current.id, !LiveRadio.isLive(next) else {
+            dropWarm()
+            return
+        }
+        // Следующая — песня Apple Music без пары: сначала находим пару (заранее), потом открываем
+        if AppleSongPlayback.isPlaceholder(next.id) {
+            if let resolved = AppleSongPlayback.shared.resolvedTrack(forPlaceholder: next.id) {
+                replaceInQueues(next.id, with: resolved)
+                next = resolved
+            } else {
+                guard warmingID != next.id, playbackState != .loading else { return }
+                let placeholderID = next.id
+                warmingID = placeholderID
+                Task { [weak self] in
+                    _ = await AppleSongPlayback.shared.resolvePlaceholder(placeholderID)
+                    await MainActor.run {
+                        guard let self = self, self.warmingID == placeholderID else { return }
+                        self.warmingID = nil
+                        self.scheduleWarmUp(after: 0.3)
+                    }
+                }
+                return
+            }
+        }
+        if warmNext?.trackID == next.id || warmingID == next.id { return }
+        // Текущий ещё грузится — не отнимаем у него сеть
+        if playbackState == .loading {
+            scheduleWarmUp(after: 2)
+            return
+        }
+        // Очередь поменялась — прогретый трек больше не следующий
+        dropWarm()
+        guard offlineFileURL(for: next) == nil,
+              CacheManager.shared.getCachedURL(for: next.id) == nil,
+              next.sourceName.contains("YouTube") || next.sourceName == "Аудиокниги" else { return }
+
+        warmingID = next.id
+        print("AudioPlayer: ⏩ Открываем следующий трек заранее: \(next.id) — \(next.title)")
+        // Название и длительность нужны, чтобы при недоступном ролике найти другую загрузку песни
+        YouTubeService.shared.rememberTrack(YouTubeTrack(
+            id: next.id,
+            title: next.title,
+            uploader: next.artist,
+            duration: Int(next.duration ?? 0),
+            thumbnailUrl: ""
+        ))
+        YouTubeService.shared.getAudioURL(for: next.id) { [weak self] audioUrl in
+            if let audioUrl = audioUrl {
+                self?.rememberStreamDuration(of: audioUrl, trackID: next.id)
+            }
+            guard let audioUrl = audioUrl else {
+                DispatchQueue.main.async {
+                    if self?.warmingID == next.id { self?.warmingID = nil }
+                }
+                return
+            }
+            Task { [weak self] in
+                let item = await AudioPlayerManager.makeYouTubeItem(remoteURL: audioUrl, track: next)
+                await MainActor.run {
+                    guard let self = self, self.warmingID == next.id else { return }
+                    self.warmingID = nil
+                    // Пока открывали, его уже включили (или очередь поменялась)
+                    guard let item = item, self.currentTrack?.id != next.id,
+                          self.upcomingTrack()?.id == next.id else { return }
+                    let warm = AVPlayer(playerItem: item)
+                    warm.automaticallyWaitsToMinimizeStalling = false
+                    warm.isMuted = true
+                    warm.volume = 0
+                    AudioLevelMeter.shared.prepare(item: item, trackID: next.id)
+                    self.warmNext = WarmNext(trackID: next.id, player: warm, item: item)
+                    self.prerollWhenReady(warm, item: item, trackID: next.id)
+                    // Ссылку на трек после следующего — тоже в кэш (если листают подряд)
+                    self.prefetchURL(after: next)
+                }
+            }
+        }
+    }
+
+    /// Когда плеер готов — загружаем начало (preroll), чтобы звук пошёл без ожидания сети.
+    /// preroll можно звать только у готового плеера (иначе исключение), поэтому следим за статусом самого плеера
+    private func prerollWhenReady(_ warm: AVPlayer, item: AVPlayerItem, trackID: String) {
+        warmStatus = warm.publisher(for: \.status)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak warm] status in
+                guard let self = self, let warm = warm, self.warmNext?.trackID == trackID else { return }
+                switch status {
+                case .readyToPlay:
+                    self.warmStatus = nil
+                    guard warm.status == .readyToPlay, warm.rate == 0, warm.currentItem === item else { return }
+                    warm.preroll(atRate: 1.0) { finished in
+                        print("AudioPlayer: ⏩ Начало следующего трека загружено\(finished ? "" : " (частично)"): \(trackID)")
+                    }
+                case .failed:
+                    print("AudioPlayer: следующий трек заранее не открылся: \(trackID)")
+                    self.dropWarm()
+                default:
+                    break
+                }
+            }
+    }
+
+    /// Забрать прогретый плеер, если он для этого трека и поток жив
+    private func takeWarm(for track: PlayerTrack) -> WarmNext? {
+        guard let warm = warmNext, warm.trackID == track.id else { return nil }
+        warmNext = nil
+        warmStatus = nil
+        // Поток упал или открыт слишком давно (ссылка могла устареть, пока стояла пауза) — откроем заново
+        guard warm.item.status != .failed, Date().timeIntervalSince(warm.createdAt) < 40 * 60 else {
+            warm.player.replaceCurrentItem(with: nil)
+            return nil
+        }
+        warm.player.cancelPendingPrerolls()
+        return warm
+    }
+
+    private func dropWarm() {
+        warmStatus = nil
+        if let warm = warmNext {
+            warm.player.cancelPendingPrerolls()
+            warm.player.replaceCurrentItem(with: nil)
+        }
+        warmNext = nil
+        warmingID = nil
+    }
+
+    /// Только ссылка (без открытия потока) для трека после `track`
+    private func prefetchURL(after track: PlayerTrack) {
+        let list = getPlaylist()
+        guard let index = list.firstIndex(where: { $0.id == track.id }), index + 1 < list.count else { return }
+        let afterNext = list[index + 1]
+        guard afterNext.id != currentTrack?.id, offlineFileURL(for: afterNext) == nil,
+              !CacheManager.shared.isCached(trackId: afterNext.id),
+              afterNext.sourceName.contains("YouTube") || afterNext.sourceName == "Аудиокниги" else { return }
+        // Каждая ссылка дорогая (быстрый путь не работает) — трек «через один» не готовим
+        guard !YouTubeService.shared.isExtractionExpensive else { return }
+        YouTubeService.shared.getAudioURL(for: afterNext.id) { [weak self] url in
+            if let url = url { self?.rememberStreamDuration(of: url, trackID: afterNext.id) }
+        }
+    }
+
+    /// Элемент плеера для ссылки YouTube тем же способом, что и при обычном запуске:
+    /// большой файл — через локальный прокси, ссылка резервного клиента — скачанный файл, иначе напрямую
+    private static func makeYouTubeItem(remoteURL: URL, track: PlayerTrack) async -> AVPlayerItem? {
+        if YouTubeService.shared.shouldUseStreamProxy(for: remoteURL, duration: track.duration)
+            || YouTubeService.shared.requiresDownloadBeforePlayback(remoteURL) {
+            guard let localURL = await StreamProxy.shared.localURL(for: remoteURL) else {
+                // Прокси не поднялся — ссылку быстрого пути можно только скачать целиком
+                if YouTubeService.shared.requiresDownloadBeforePlayback(remoteURL),
+                   let fileURL = await downloadToTemporaryFile(remoteURL, trackId: track.id) {
+                    return AVPlayerItem(url: fileURL)
+                }
+                return nil
+            }
+            let asset = AVURLAsset(url: localURL)
+            _ = try? await asset.load(.isPlayable)
+            let item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = 30.0
+            item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+            return item
+        }
+        let asset = AVURLAsset(url: remoteURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+        // Открываем поток заранее: заголовки файла уже прочитаны к моменту переключения
+        _ = try? await asset.load(.isPlayable)
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 30.0
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        return item
+    }
+
+    // MARK: - Длительность
+
+    /// В ссылке googlevideo есть `dur=213.061` — точная длительность именно этого потока
+    static func streamDuration(of url: URL) -> Double? {
+        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let value = items.first(where: { $0.name == "dur" })?.value,
+              let seconds = Double(value), seconds > 1 else { return nil }
+        return seconds
+    }
+
+    private func rememberStreamDuration(of url: URL, trackID: String) {
+        guard let seconds = Self.streamDuration(of: url) else { return }
+        streamDurationsLock.withLock {
+            if streamDurations.count > 300 { streamDurations.removeAll() }
+            streamDurations[trackID] = seconds
+        }
+    }
+
+    /// Настоящая длительность и масштаб шкалы файла (см. `timeScale`).
+    /// Файл YouTube (DASH m4a) AVFoundation видит вдвое длиннее (CI: `dur=213.089`, файл и метки — 426 с,
+    /// по кадрам — 213 с). Эталон — `dur` из ссылки, для скачанных и кэшированных — длительность из каталога.
+    private func resolveTiming(item: AVPlayerItem, track: PlayerTrack) -> (duration: Double?, scale: Double) {
+        // Эфир бесконечен; у некоторых HLS-станций «длительность» — окно в сутки, её не берём
+        if LiveRadio.isLive(track) { return (nil, 1) }
+        let itemDuration = CMTimeGetSeconds(item.duration)
+        let itemValid = itemDuration.isFinite && itemDuration > 1
+        let stream = streamDurationsLock.withLock { streamDurations[track.id] }
+        let meta = track.duration ?? 0
+        let reference = stream ?? (meta > 1 ? meta : nil)
+
+        if itemValid, let reference = reference {
+            let ratio = itemDuration / reference
+            if ratio > 1.85 && ratio < 2.15 {
+                return (stream ?? itemDuration / 2, 2)
+            }
+            return (stream ?? itemDuration, 1)
+        }
+        if itemValid { return (itemDuration, 1) }
+        return (reference, 1)
+    }
+
+    private func startEndWatchdog() {
+        endWatchdog?.invalidate()
+        lastObservedTime = -1
+        lastProgressDate = Date()
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.checkStuckAtEnd()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        endWatchdog = timer
+    }
+
+    private func checkStuckAtEnd() {
+        guard crossfade == nil, !isInSongGap, playbackState == .playing, let player = player, let item = player.currentItem else { return }
+        let now = CMTimeGetSeconds(player.currentTime()) - timeOffset
+        guard now.isFinite else { return }
+        if abs(now - lastObservedTime) > 0.05 {
+            lastObservedTime = now
+            lastProgressDate = Date()
+            return
+        }
+        // Позиция стоит: если это у самого конца дольше 2 секунд — трек закончился
+        let itemDuration = CMTimeGetSeconds(item.duration) / timeScale
+        let total = duration > 0 ? duration : (itemDuration.isFinite ? itemDuration : 0)
+        guard total > 0, now >= total - 2.5,
+              Date().timeIntervalSince(lastProgressDate) >= 2.0 else { return }
+        print("AudioPlayerManager: ⏭ Позиция у конца не двигается — переключаем на следующий трек")
+        lastProgressDate = Date()
+        playerItemDidReachEnd()
+    }
+
+    /// Запоминать место остановки нужно только для длинных записей (аудиокниги, подкасты, миксы).
+    /// Обычная песня всегда играет с начала: раньше позиция сохранялась у всех треков, и песня,
+    /// дослушанная до конца, при следующем нажатии возобновлялась за пару секунд до конца
+    /// и тут же сменялась следующей.
+    private func isLongForm(_ track: PlayerTrack, duration: Double) -> Bool {
+        track.sourceName == "Аудиокниги" || duration >= 20 * 60
+    }
+
+    private func savePlayheadPosition(for track: PlayerTrack, position: Double) {
+        guard position > 5, isLongForm(track, duration: duration), position < duration - 15 else { return }
+        UserDefaults.standard.set(position, forKey: "playhead_\(track.id)")
+    }
+
+    private func clearPlayheadPosition(for trackId: String) {
+        UserDefaults.standard.removeObject(forKey: "playhead_\(trackId)")
+    }
+
+    private func getSavedPlayheadPosition(for track: PlayerTrack) -> Double? {
+        let val = UserDefaults.standard.double(forKey: "playhead_\(track.id)")
+        guard val > 5 else { return nil }
+        // Старые записи (песни, дослушанные до конца) и позиции у самого конца не восстанавливаем
+        guard isLongForm(track, duration: duration), val < duration - 15 else {
+            clearPlayheadPosition(for: track.id)
+            return nil
+        }
+        return val
+    }
+
+    /// Файл трека на устройстве: путь, записанный в самом треке, а если его нет или файл удалён —
+    /// скачанный файл из Медиатеки, найденный по ID. Без этого трек из плейлиста, истории или поиска,
+    /// который уже скачан, снова стримился бы с YouTube (долгий старт и риск блокировки).
+    private func offlineFileURL(for track: PlayerTrack) -> URL? {
+        if let url = track.localURL,
+           url.scheme == "ipod-library" || FileManager.default.fileExists(atPath: url.path) {
+            return url
+        }
+        if let downloaded = DownloadManager.shared.localTracks.first(where: { $0.id == track.id }) {
+            let url = downloaded.localURL
+            if FileManager.default.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        return nil
     }
 
     /// Предзагрузка URL следующего трека в очереди для 0.01s мгновенного переключения
@@ -667,6 +1552,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
         guard nextIndex >= 0 && nextIndex < activePlaylist.count else { return }
         let nextTrack = activePlaylist[nextIndex]
         let isCached = CacheManager.shared.isCached(trackId: nextTrack.id)
+        // Скачанному треку ссылка не нужна — он играет с диска
+        guard offlineFileURL(for: nextTrack) == nil else { return }
         if !isCached && (nextTrack.sourceName.contains("YouTube") || nextTrack.sourceName == "Аудиокниги") {
             YouTubeService.shared.getAudioURL(for: nextTrack.id) { _ in }
         }
@@ -677,9 +1564,191 @@ class AudioPlayerManager: NSObject, ObservableObject {
 
 
     
+    /// Обычное воспроизведение короткого трека: ссылка googlevideo напрямую
+    private func playYouTubeDirectly(track: PlayerTrack, audioUrl: URL) {
+        print("AudioPlayer: получен аудио URL: \(audioUrl.absoluteString.prefix(100))...")
+
+        // Без подмены User-Agent: ссылка googlevideo подписана под клиент YouTubeKit,
+        // и чужие заголовки приводят к 403 на части треков
+        let assetOptions: [String: Any] = [
+            AVURLAssetPreferPreciseDurationAndTimingKey: false
+        ]
+        let asset = AVURLAsset(url: audioUrl, options: assetOptions)
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 30.0 // 30 секунд предбуферизации для стабильного фонового воспроизведения
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+
+        DispatchQueue.main.async {
+            guard self.currentTrack?.id == track.id else { return }
+            try? AVAudioSession.sharedInstance().setActive(true)
+            self.setupPlayer(with: item, track: track)
+            self.triggerCaching(for: track)
+        }
+    }
+
+    /// Играет поток через локальный прокси: плеер видит обычный HTTP с Range,
+    /// а прокси берёт у googlevideo короткие куски (большой запрос YouTube обрывает)
+    private func playViaStreamProxy(track: PlayerTrack, remoteURL: URL) {
+        print("AudioPlayer: ▶️ Играем через локальный прокси: \(track.id)")
+        Task { [weak self] in
+            let localURL = await StreamProxy.shared.localURL(for: remoteURL)
+            await MainActor.run {
+                guard let self = self, self.currentTrack?.id == track.id else { return }
+                guard let localURL = localURL else {
+                    print("AudioPlayer: ⚠️ Прокси недоступен для \(track.id), запасной путь")
+                    if YouTubeService.shared.requiresDownloadBeforePlayback(remoteURL) {
+                        self.playViaTemporaryFile(track: track, remoteURL: remoteURL)
+                    } else {
+                        self.playYouTubeDirectly(track: track, audioUrl: remoteURL)
+                    }
+                    return
+                }
+                let item = AVPlayerItem(asset: AVURLAsset(url: localURL))
+                item.preferredForwardBufferDuration = 30.0
+                item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+                try? AVAudioSession.sharedInstance().setActive(true)
+                self.setupPlayer(with: item, track: track)
+                self.triggerCaching(for: track)
+            }
+        }
+    }
+
+    /// Скачивает поток во временный файл и играет его (для ссылок, которые AVPlayer не открывает напрямую)
+    private func playViaTemporaryFile(track: PlayerTrack, remoteURL: URL) {
+        print("AudioPlayer: ⬇️ Скачиваем трек перед воспроизведением: \(track.id)")
+        Task { [weak self] in
+            let fileURL = await AudioPlayerManager.downloadToTemporaryFile(remoteURL, trackId: track.id)
+            await MainActor.run {
+                guard let self = self, self.currentTrack?.id == track.id else { return }
+                guard let fileURL = fileURL else {
+                    YouTubeService.shared.invalidateStreamCache(for: track.id)
+                    self.playbackState = .stopped
+                    self.isBuffering = false
+                    if self.skipAfterFailure("Не удалось загрузить «\(track.title)»") {
+                        self.endBackgroundTask()
+                        return
+                    }
+                    self.showPlaybackError("Не удалось загрузить «\(track.title)» с YouTube. Попробуйте ещё раз.")
+                    self.endBackgroundTask()
+                    return
+                }
+                try? AVAudioSession.sharedInstance().setActive(true)
+                self.setupPlayer(with: AVPlayerItem(url: fileURL), track: track)
+            }
+        }
+    }
+
+    private static func downloadToTemporaryFile(_ url: URL, trackId: String) async -> URL? {
+        let fileManager = FileManager.default
+        let folder = fileManager.temporaryDirectory.appendingPathComponent("YouTubeStreams", isDirectory: true)
+        try? fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        // Уже скачивали в этой сессии
+        let baseName = trackId.uuidCompatible
+        if let existing = (try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))?
+            .first(where: { $0.deletingPathExtension().lastPathComponent == baseName && $0.pathExtension != "part" }) {
+            return existing
+        }
+
+        // googlevideo отдаёт такие ссылки только кусками — запрос файла целиком получает 403
+        let partial = folder.appendingPathComponent("\(baseName).part")
+        guard await RangedDownloader.download(from: url, to: partial) else {
+            print("AudioPlayer: ❌ Не удалось скачать поток \(trackId)")
+            try? fileManager.removeItem(at: partial)
+            return nil
+        }
+        let ext = AudioFileSniffer.fileExtension(for: partial, fallback: "m4a")
+        let destination = folder.appendingPathComponent("\(baseName).\(ext)")
+        try? fileManager.removeItem(at: destination)
+        do {
+            try fileManager.moveItem(at: partial, to: destination)
+            return destination
+        } catch {
+            print("AudioPlayer: ❌ Не удалось сохранить поток: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// Технический код причины сбоя плеера: код ошибки AVFoundation и HTTP-статус сервера (если был)
+    private static func failureDetail(for item: AVPlayerItem, error: Error?) -> String? {
+        var parts: [String] = []
+        if let nsError = error as NSError? {
+            parts.append("\(nsError.code)")
+            if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+                parts.append("\(underlying.code)")
+            }
+        }
+        if let event = item.errorLog()?.events.last, event.errorStatusCode != 0 {
+            parts.append("HTTP \(event.errorStatusCode)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "/")
+    }
+
+    /// Самовосстановление: YouTube иногда помечает идентификатор посетителя как «бота» — тогда звук
+    /// перестаёт грузиться у всех песен, а смена сети не помогает. Сбрасываем сессию и пробуем ещё раз
+    /// (не чаще раза в 5 минут и один раз на трек).
+    private var lastSessionHeal: Date = .distantPast
+    private var healedTrackID: String?
+
+    /// Сколько песен подряд не удалось включить (нет на YouTube, ссылка не получена, не загрузилась)
+    private var failedStartStreak = 0
+
+    /// Песня не включилась, а в очереди есть следующая — идём к ней: радио и списки не должны замолкать
+    /// из-за одной песни. Четыре неудачи подряд — останавливаемся (скорее всего, нет сети). true — перешли дальше
+    private func skipAfterFailure(_ reason: String) -> Bool {
+        failedStartStreak += 1
+        guard failedStartStreak < 4, upcomingTrack() != nil else {
+            failedStartStreak = 0
+            return false
+        }
+        print("AudioPlayer: ⏭ \(reason) — следующая песня (неудач подряд: \(failedStartStreak))")
+        showPlaybackError("\(reason) — следующая песня")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.nextTrack()
+        }
+        return true
+    }
+
+    private func healSessionAndRetry(_ track: PlayerTrack) -> Bool {
+        guard track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги",
+              healedTrackID != track.id,
+              Date().timeIntervalSince(lastSessionHeal) > 300 else { return false }
+        lastSessionHeal = Date()
+        healedTrackID = track.id
+        print("AudioPlayer: 🩹 Звук не получен — сбрасываем сессию YouTube и пробуем ещё раз: \(track.id)")
+        YouTubeService.shared.resetSession()
+        AppRouter.shared.showToast("Обновляем соединение с YouTube…", icon: "arrow.clockwise")
+        loadAndPlay(track: track)
+        return true
+    }
+
+    private func startLoadingWatchdog(for track: PlayerTrack) {
+        loadingWatchdog?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.currentTrack?.id == track.id, self.playbackState == .loading else { return }
+            print("AudioPlayer: ⏱ Трек не загрузился за 35 с: \(track.id) — \(track.title)")
+            if self.healSessionAndRetry(track) { return }
+            self.player?.pause()
+            self.playbackState = .stopped
+            self.isBuffering = false
+            if self.skipAfterFailure("«\(track.title)» не загрузилась") {
+                self.endBackgroundTask()
+                return
+            }
+            let isYouTube = track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги"
+            let explanation = isYouTube
+                ? YouTubeService.shared.userFacingFailureMessage(for: track.id)
+                : "Источник не ответил"
+            self.showPlaybackError("«\(track.title)» не загрузилась. \(explanation). Если так со всеми песнями — попробуйте другую сеть (Wi‑Fi ↔ мобильный интернет).")
+            self.endBackgroundTask()
+        }
+        loadingWatchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 35, execute: work)
+    }
+
     private func showPlaybackError(_ message: String) {
         playbackErrorMessage = message
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + (message.count > 80 ? 8 : 4)) { [weak self] in
             if self?.playbackErrorMessage == message {
                 self?.playbackErrorMessage = nil
             }
@@ -708,7 +1777,22 @@ class AudioPlayerManager: NSObject, ObservableObject {
     private func retryPlayback(track: PlayerTrack) {
         guard retryCount < maxRetries else {
             print("AudioPlayerManager: ❌ Исчерпаны все \(maxRetries) попытки для трека: \(track.title)")
-            showPlaybackError("Трек «\(track.title)» недоступен — переключаемся на следующий.")
+            if LiveRadio.isLive(track) {
+                liveFailureStreak += 1
+                if liveFailureStreak >= 4 {
+                    liveFailureStreak = 0
+                    retryCount = 0
+                    lastFailureDetail = nil
+                    playbackState = .stopped
+                    isBuffering = false
+                    endBackgroundTask()
+                    showPlaybackError("Радиостанции не отвечают — проверьте интернет и нажмите ▶︎ ещё раз.")
+                    return
+                }
+            }
+            let detail = lastFailureDetail.map { " (\($0))" } ?? ""
+            showPlaybackError("Трек «\(track.title)» недоступен\(detail) — переключаемся на следующий.")
+            lastFailureDetail = nil
             retryCount = 0
             playbackState = .stopped
             isBuffering = false
@@ -722,6 +1806,11 @@ class AudioPlayerManager: NSObject, ObservableObject {
         
         retryCount += 1
         print("AudioPlayerManager: 🔄 Повторная попытка \(retryCount)/\(maxRetries) для трека: \(track.title)")
+        // Обрыв посреди песни — запомним место (эфир не перематывается)
+        if !LiveRadio.isLive(track), currentTrack?.id == track.id, currentTime > 3 {
+            retryResumePosition = (track.id, currentTime)
+        }
+        StreamProxy.shared.wake()
         playbackState = .loading
         isBuffering = true
         
@@ -733,14 +1822,90 @@ class AudioPlayerManager: NSObject, ObservableObject {
     @objc private func playerItemDidReachEnd() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            // Идёт плавный переход: следующий трек уже звучит — завершаем переход, а не грузим заново
+            if self.crossfade != nil {
+                self.finishCrossfade()
+                return
+            }
+            // Конец уже обработан: идёт тишина перед следующей песней или ждём «Играть»
+            if self.isInSongGap || self.advanceOnResume { return }
+            // Дослушано до конца — в следующий раз начнём сначала
+            if let finished = self.currentTrack {
+                self.clearPlayheadPosition(for: finished.id)
+            }
+            // Эфир «закончился» — значит, станция оборвала связь: переподключаемся
+            if let current = self.currentTrack, LiveRadio.isLive(current) {
+                print("AudioPlayerManager: 📻 Эфир прервался — переподключаемся к «\(current.title)»")
+                self.retryPlayback(track: current)
+                return
+            }
             if self.repeatMode == .one {
                 self.seek(to: 0)
                 self.player?.play()
                 self.playbackState = .playing
-            } else {
-                self.nextTrack()
+                return
             }
+            let list = self.getPlaylist()
+            if self.repeatMode != .all && self.currentTrackIndex + 1 >= list.count {
+                // Очередь закончилась: ставим на паузу в начале трека
+                self.player?.pause()
+                self.seek(to: 0)
+                self.currentTime = 0
+                self.playbackState = .paused
+                self.updateNowPlayingPlaybackState()
+                self.updateSharedPlayerState()
+                // Радио, волна, альбом из Apple Music: дальше есть песни, для которых пара ещё не найдена
+                if let current = self.currentTrack {
+                    AppleSongPlayback.shared.continueAfterQueueEnd(currentTrackID: current.id)
+                }
+                return
+            }
+            self.advanceAfterEnd()
         }
+    }
+
+    // MARK: - Тишина между песнями
+
+    /// Настройка «Тишина между песнями», секунд (0 — выключена). Работает, только когда плавный переход выключен.
+    static let songGapKey = "songGapSeconds"
+    static var songGapSetting: Double {
+        UserDefaults.standard.object(forKey: songGapKey) as? Double ?? 0
+    }
+
+    /// Сейчас идёт пауза перед следующей песней
+    @Published private(set) var isInSongGap = false
+    private var songGapWork: DispatchWorkItem?
+    /// Пауза нажата во время тишины — «Играть» включит следующую песню
+    private var advanceOnResume = false
+
+    /// Песня закончилась: следующая — сразу или после короткой тишины, чтобы песня «отзвучала»
+    private func advanceAfterEnd() {
+        let gap = Self.songGapSetting
+        guard gap > 0, Self.crossfadeSetting <= 0,
+              let current = currentTrack, !LiveRadio.isLive(current),
+              !isLongForm(current, duration: duration) else {
+            nextTrack()
+            return
+        }
+        cancelSongGap()
+        // В фоне iOS может приостановить приложение, пока звук молчит, — держим его живым до следующей песни
+        startBackgroundTask()
+        player?.pause()
+        isInSongGap = true
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isInSongGap else { return }
+            self.isInSongGap = false
+            self.songGapWork = nil
+            self.nextTrack()
+        }
+        songGapWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + gap, execute: work)
+    }
+
+    private func cancelSongGap() {
+        songGapWork?.cancel()
+        songGapWork = nil
+        if isInSongGap { isInSongGap = false }
     }
     
     @objc private func playerItemFailedToPlayToEndTime(_ notification: Notification) {
@@ -748,6 +1913,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
             guard let self = self, let current = self.currentTrack else { return }
             print("AudioPlayerManager: ⚠️ Сбой стриминга (FailedToPlayToEndTime) для трека \(current.title)")
             if let item = notification.object as? AVPlayerItem {
+                let streamError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                self.lastFailureDetail = AudioPlayerManager.failureDetail(for: item, error: streamError)
                 self.dropBrokenCacheIfNeeded(item: item, track: current)
             }
             if current.sourceName.contains("YouTube") || current.sourceName == "Аудиокниги" {
@@ -774,6 +1941,14 @@ class AudioPlayerManager: NSObject, ObservableObject {
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: track.sourceName
         ]
+        // Подписи из Apple Music, если трек уже нашёлся в каталоге
+        if let apple = NowPlayingAppleInfo.shared.cached(for: track.id) {
+            nowPlayingInfo[MPMediaItemPropertyTitle] = apple.title
+            nowPlayingInfo[MPMediaItemPropertyArtist] = apple.artist
+            if let album = apple.album, !album.isEmpty {
+                nowPlayingInfo[MPMediaItemPropertyAlbumTitle] = album
+            }
+        }
         
         if duration > 0 {
             nowPlayingInfo[MPMediaItemPropertyPlaybackDuration] = duration
@@ -781,10 +1956,15 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         
         nowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate] = 1.0
+        if LiveRadio.isLive(track) {
+            nowPlayingInfo[MPNowPlayingInfoPropertyIsLiveStream] = true
+        }
         
         // Обложка для Lock Screen: локальная или YouTube
+        var localCover: UIImage? = nil
         if let coverURL = track.localCoverURL, let image = UIImage(contentsOfFile: coverURL.path) {
             // Используем локальную обложку (скачанные треки)
+            localCover = image
             nowPlayingInfo[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         } else if let image = drawPlaceholderImage(title: track.title) {
             // Временная заглушка, пока грузится обложка с YouTube
@@ -792,16 +1972,29 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
         
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nowPlayingInfo
+        updateRemoteCommands(for: track)
+        if LiveRadio.isLive(track) {
+            LiveRadio.shared.updateLockScreen()
+        }
+        
+        // Живые обложки: видео Apple Music для плеера и анимация на экране блокировки (iOS 26)
+        MotionArtworkCenter.shared.trackChanged(track)
+        NowPlayingAppleInfo.shared.trackChanged(track)
+        AppleSongPlayback.shared.currentTrackChanged(track.id)
+        if let localCover = localCover {
+            LockScreenMotion.apply(track: track, cover: localCover)
+        }
         
         // Асинхронно загружаем реальную обложку YouTube-трека для Lock Screen
-        if track.localCoverURL == nil && (track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги") {
-            RemoteCoverUtility.loadCover(for: track.id) { [weak self] coverImage in
+        if track.localCoverURL == nil && (track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" || LiveRadio.isLive(track)) {
+            RemoteCoverUtility.loadCover(for: track.artworkKey) { [weak self] coverImage in
                 guard let coverImage = coverImage else { return }
                 DispatchQueue.main.async {
                     // Обновляем обложку в Lock Screen, только если этот трек ещё играет
                     guard self?.currentTrack?.id == track.id else { return }
                     MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyArtwork] =
                         MPMediaItemArtwork(boundsSize: coverImage.size) { _ in coverImage }
+                    LockScreenMotion.apply(track: track, cover: coverImage)
                 }
             }
         }
@@ -904,9 +2097,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
             return .success
         }
         
-        // Skip Forward (30 сек для аудиокниг и подкастов)
+        // Skip Forward (30 сек для аудиокниг и подкастов). Включается только у длинных записей:
+        // пока он включён, iOS показывает на экране блокировки «+30/−15» вместо «⏮ ⏭»
         commandCenter.skipForwardCommand.preferredIntervals = [30]
-        commandCenter.skipForwardCommand.isEnabled = true
+        commandCenter.skipForwardCommand.isEnabled = false
         commandCenter.skipForwardCommand.addTarget { [weak self] _ in
             self?.skipForward30()
             return .success
@@ -914,7 +2108,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         
         // Skip Backward (15 сек для аудиокниг и подкастов)
         commandCenter.skipBackwardCommand.preferredIntervals = [15]
-        commandCenter.skipBackwardCommand.isEnabled = true
+        commandCenter.skipBackwardCommand.isEnabled = false
         commandCenter.skipBackwardCommand.addTarget { [weak self] _ in
             self?.skipBackward15()
             return .success
@@ -929,6 +2123,20 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
     }
     
+    /// Кнопки экрана блокировки под текущий трек: песни и эфир — «⏮ ⏯ ⏭» (у песен — ползунок перемотки),
+    /// аудиокниги и записи длиннее 20 минут — «−15 ⏯ +30»
+    private func updateRemoteCommands(for track: PlayerTrack) {
+        let commandCenter = MPRemoteCommandCenter.shared()
+        let longForm = isLongForm(track, duration: duration)
+        let live = LiveRadio.isLive(track)
+        commandCenter.skipForwardCommand.isEnabled = longForm && !live
+        commandCenter.skipBackwardCommand.isEnabled = longForm && !live
+        commandCenter.nextTrackCommand.isEnabled = true
+        commandCenter.previousTrackCommand.isEnabled = true
+        // Прямой эфир перематывать некуда
+        commandCenter.changePlaybackPositionCommand.isEnabled = !live
+    }
+
     // MARK: - Widget Support
     
     /// Регистрирует Darwin-уведомление для получения команд от Widget Extension.
@@ -1003,6 +2211,184 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
 }
 
+
+// MARK: - Сохранение сеанса: очередь, трек и место (переживают выгрузку приложения)
+
+extension AudioPlayerManager {
+    /// Вернуть то, что играло до выгрузки приложения: трек на паузе, очередь, режимы
+    fileprivate func restoreSession() {
+        guard currentTrack == nil, let session = PlaybackSessionStore.load() else { return }
+        // Заглушки Apple Music без данных песни не восстановить — пропускаем их
+        let saved = session.tracks.filter { !AppleSongPlayback.isPlaceholder($0.id) || $0.appleSong != nil }
+        let tracks = saved.map { $0.playerTrack }
+        guard let current = tracks.first(where: { $0.id == session.currentID }) else { return }
+
+        isShuffleEnabled = session.shuffle
+        repeatMode = RepeatMode(sessionValue: session.repeatMode)
+        if session.shuffle {
+            let byID = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let original = (session.originalOrder ?? []).compactMap { byID[$0] }
+            playlist = original.isEmpty ? tracks : original
+            shuffledPlaylist = tracks
+        } else {
+            playlist = tracks
+            shuffledPlaylist = []
+        }
+
+        restoredTrackID = current.id
+        currentTrack = current
+        currentTrackIndex = getPlaylist().firstIndex(of: current) ?? 0
+        let isLive = LiveRadio.isLive(current)
+        let length = session.duration > 0 ? session.duration : (current.duration ?? 0)
+        var position = PlaybackSessionStore.position(for: current.id) ?? 0
+        // Эфир — с текущего момента; дослушанный трек — с начала
+        if isLive || (length > 0 && position > length - 5) { position = 0 }
+        duration = isLive ? 0 : length
+        currentTime = position
+        playbackState = .paused
+        print("AudioPlayerManager: ↩️ Восстановлено после перезапуска: «\(current.title)» с \(Int(position)) с, в очереди \(tracks.count)")
+
+        // Песни Apple Music без найденного звука — вернуть их данные (после запуска: без обращения к другим синглтонам в init)
+        let songs = saved.compactMap { $0.appleSong }
+        DispatchQueue.main.async { [weak self] in
+            songs.forEach { AppleSongPlayback.shared.registerPlaceholder($0) }
+            self?.updateSharedPlayerState()
+        }
+    }
+
+    /// ▶︎ на восстановленном треке: открываем его и продолжаем с сохранённого места
+    fileprivate func resumeRestoredSession(_ track: PlayerTrack) {
+        let position = currentTime
+        if position > 3, !LiveRadio.isLive(track), !AppleSongPlayback.isPlaceholder(track.id) {
+            retryResumePosition = (track.id, position)
+        }
+        print("AudioPlayerManager: ▶︎ Продолжаем восстановленный трек «\(track.title)» с \(Int(position)) с")
+        loadAndPlay(track: track)
+    }
+
+    /// Следим за очередью, треком и местом — сохраняем при изменениях, на паузе и при уходе в фон
+    fileprivate func observeSession() {
+        let queue = $playlist.map { _ in Void() }.eraseToAnyPublisher()
+        let shuffledQueue = $shuffledPlaylist.map { _ in Void() }.eraseToAnyPublisher()
+        let track = $currentTrack.map { $0?.id }.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher()
+        let shuffle = $isShuffleEnabled.removeDuplicates().map { _ in Void() }.eraseToAnyPublisher()
+        let repeating = $repeatMode.map { _ in Void() }.eraseToAnyPublisher()
+        Publishers.MergeMany([queue, shuffledQueue, track, shuffle, repeating])
+            .debounce(for: .seconds(1.5), scheduler: DispatchQueue.main)
+            .sink { [weak self] in self?.saveSession() }
+            .store(in: &sessionCancellables)
+
+        // Место в треке — раз в 5 с, пока играет
+        $currentTime
+            .throttle(for: .seconds(5), scheduler: DispatchQueue.main, latest: true)
+            .sink { [weak self] seconds in
+                guard let self = self, let track = self.currentTrack, self.playbackState == .playing else { return }
+                self.savePosition(seconds, for: track)
+            }
+            .store(in: &sessionCancellables)
+
+        // Пауза — сохраняем сразу: в фоне приложение вскоре усыпят и могут выгрузить
+        $playbackState
+            .removeDuplicates()
+            .filter { $0 == .paused }
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.saveSessionNow() }
+            }
+            .store(in: &sessionCancellables)
+
+        let center = NotificationCenter.default
+        _ = center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.didEnterBackground()
+        }
+        _ = center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.saveSessionNow()
+        }
+        _ = center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.releaseMemory(dropCovers: true)
+        }
+    }
+
+    fileprivate func savePosition(_ seconds: Double, for track: PlayerTrack) {
+        guard seconds.isFinite, !LiveRadio.isLive(track), !AppleSongPlayback.isPlaceholder(track.id) else { return }
+        PlaybackSessionStore.savePosition(trackID: track.id, seconds: seconds)
+    }
+
+    fileprivate func saveSessionNow() {
+        if let track = currentTrack { savePosition(currentTime, for: track) }
+        saveSession()
+    }
+
+    /// Очередь и текущий трек — в файл (очень длинные списки — окном вокруг текущего трека)
+    fileprivate func saveSession() {
+        guard let current = currentTrack else { return }
+        let active = getPlaylist()
+        var window = [current]
+        if let index = active.firstIndex(of: current) {
+            let lower = max(0, index - 300)
+            let upper = min(active.count, index + 1700)
+            window = Array(active[lower..<upper])
+        }
+        let apple = AppleSongPlayback.shared
+        let tracks = window.map { track in
+            PlaybackSession.Track(
+                track,
+                appleSong: AppleSongPlayback.isPlaceholder(track.id) ? apple.placeholderSong(for: track.id) : nil
+            )
+        }
+        var original: [String]? = nil
+        if isShuffleEnabled {
+            let included = Set(window.map { $0.id })
+            original = playlist.map { $0.id }.filter { included.contains($0) }
+        }
+        let session = PlaybackSession(
+            tracks: tracks,
+            originalOrder: original,
+            currentID: current.id,
+            duration: duration.isFinite ? duration : 0,
+            shuffle: isShuffleEnabled,
+            repeatMode: repeatMode.sessionValue,
+            savedAt: Date()
+        )
+        PlaybackSessionStore.save(session)
+    }
+
+    /// Ушли в фон: сохраняем всё; если ничего не играет — освобождаем память,
+    /// чтобы iOS реже выгружала приложение, пока оно стоит на паузе
+    fileprivate func didEnterBackground() {
+        saveSessionNow()
+        if playbackState != .playing {
+            releaseMemory(dropCovers: true)
+        }
+    }
+
+    fileprivate func releaseMemory(dropCovers: Bool) {
+        if playbackState != .playing, crossfade == nil {
+            // Заранее открытый следующий трек держит буфер звука — на паузе он не нужен
+            dropWarm()
+        }
+        if dropCovers {
+            ThumbnailCache.shared.removeAll()
+        }
+    }
+}
+
+extension RepeatMode {
+    var sessionValue: String {
+        switch self {
+        case .none: return "none"
+        case .all: return "all"
+        case .one: return "one"
+        }
+    }
+
+    init(sessionValue: String) {
+        switch sessionValue {
+        case "all": self = .all
+        case "one": self = .one
+        default: self = .none
+        }
+    }
+}
 
 // MARK: - Конвертация в формат трека плейлиста
 extension PlayerTrack {

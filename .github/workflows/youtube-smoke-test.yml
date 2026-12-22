@@ -14,6 +14,14 @@ on:
     paths:
       - "Sources/Services/YouTubeService.swift"
       - "Sources/Services/AudioFileSniffer.swift"
+      - "Sources/Services/RangedDownloader.swift"
+      - "Sources/Services/StreamProxy.swift"
+      - "Sources/Services/YouTubeMusic.swift"
+      - "Sources/Services/YouTubeChannels.swift"
+      - "Sources/Services/LiveRadio.swift"
+      - "Sources/Services/AudioLevelMeter.swift"
+      - "Sources/Services/Equalizer.swift"
+      - "Sources/Services/NameMatching.swift"
       - "Tools/YouTubeSmokeTest/**"
       - ".github/workflows/youtube-smoke-test.yml"
   schedule:

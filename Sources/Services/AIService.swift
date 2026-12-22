@@ -7,11 +7,21 @@ enum AIProvider: String, CaseIterable {
     
     var displayName: String {
         switch self {
-        case .gemini: return "Gemini 3.5 Flash"
+        case .gemini: return "Gemini 3.8 Flash"
         case .chatgpt: return "GPT-5"
-        case .claude: return "Claude 5 Sonnet"
+        case .claude: return "Claude Sonnet 5.5"
         }
     }
+
+    /// Модели (общие для очистки названий и ассистента)
+    /// Новейшая Flash (декабрь 2026); `gemini-3.5-flash` устарела — Google перенаправлял её на 3.6
+    static let geminiModel = "gemini-3.8-flash"
+    /// Если основная модель Gemini перегружена или недоступна (или её нет у ключа) — по очереди эти
+    static let geminiFallbackModels = ["gemini-flash-latest", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-flash-lite-latest"]
+    /// Модели Gemini для картинок (дорисовка обложек), новейшая первой; только платный тариф
+    static let geminiImageModels = ["gemini-nano-banana-3", "gemini-3.1-flash-image", "gemini-2.5-flash-image"]
+    static let openAIModel = "gpt-5"
+    static let claudeModel = "claude-sonnet-5-5"
 }
 
 /// Сервис интеграции ИИ для обработки названий и метаданных
@@ -41,7 +51,7 @@ class AIService {
             return
         }
         
-        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=\(apiKey)"
+        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(AIProvider.geminiModel):generateContent?key=\(apiKey)"
         guard let url = URL(string: urlString) else {
             completion(nil, nil)
             return
@@ -100,7 +110,7 @@ class AIService {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         
         let requestBody: [String: Any] = [
-            "model": "gpt-5",
+            "model": AIProvider.openAIModel,
             "messages": [
                 ["role": "user", "content": prompt]
             ],
@@ -145,7 +155,7 @@ class AIService {
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         
         let requestBody: [String: Any] = [
-            "model": "claude-5-sonnet",
+            "model": AIProvider.claudeModel,
             "max_tokens": 150,
             "messages": [
                 ["role": "user", "content": prompt]
