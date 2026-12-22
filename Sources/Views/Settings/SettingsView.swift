@@ -21,6 +21,9 @@ struct SettingsView: View {
     @AppStorage(NowPlayingView.fullScreenArtworkKey) private var fullScreenArtwork = true
     @AppStorage(ContentFilter.explicitKey) private var filterExplicit = true
     @AppStorage(ContentFilter.darkKey) private var filterDark = true
+    @AppStorage(CoverExtender.settingKey) private var aiCoverExtend = true
+    @State private var keyReport: [GeminiKeyCheck.Item] = []
+    @State private var checkingKey = false
     @AppStorage("selectedAIProvider") private var selectedAIProvider = "gemini"
     @AppStorage("geminiApiKey") private var geminiApiKey = ""
     @AppStorage("openaiApiKey") private var openaiApiKey = ""
@@ -413,6 +416,52 @@ struct SettingsView: View {
                 AppTextField(title: "Anthropic API Key", text: $anthropicApiKey, isSecure: true)
             default:
                 AppTextField(title: "Gemini API Key", text: $geminiApiKey, isSecure: true)
+
+                Button {
+                    checkingKey = true
+                    keyReport = []
+                    let key = geminiApiKey
+                    Task {
+                        let report = await GeminiKeyCheck.run(apiKey: key)
+                        await MainActor.run {
+                            keyReport = report
+                            checkingKey = false
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        if checkingKey {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "checkmark.shield")
+                        }
+                        Text(checkingKey ? "Проверяем ключ…" : "Проверить ключ")
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(accent)
+                }
+                .disabled(checkingKey || geminiApiKey.isEmpty)
+
+                ForEach(keyReport) { item in
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: item.state == .ok ? "checkmark.circle.fill"
+                              : (item.state == .warning ? "exclamationmark.triangle.fill" : "xmark.octagon.fill"))
+                            .foregroundColor(item.state == .ok ? .green : (item.state == .warning ? .orange : Palette.danger))
+                        Text(item.text)
+                            .font(.appCaption)
+                            .foregroundColor(Palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                SettingsDivider()
+
+                Toggle(isOn: $aiCoverExtend) {
+                    SettingsLabel(
+                        title: "Дорисовывать обложки",
+                        subtitle: "Обложка во весь экран: Gemini продолжает картинку вверх и вниз, сама обложка не меняется. Каждая — один раз, только песни, открытые в плеере. Платно: около 4 центов за обложку, нужен платный тариф Gemini"
+                    )
+                }
             }
         }
     }

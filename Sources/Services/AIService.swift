@@ -7,16 +7,19 @@ enum AIProvider: String, CaseIterable {
     
     var displayName: String {
         switch self {
-        case .gemini: return "Gemini 3.5 Flash"
+        case .gemini: return "Gemini 3.8 Flash"
         case .chatgpt: return "GPT-5"
         case .claude: return "Claude Sonnet 5.5"
         }
     }
 
     /// Модели (общие для очистки названий и ассистента)
-    static let geminiModel = "gemini-3.5-flash"
-    /// Если основная модель Gemini перегружена или недоступна — по очереди эти
-    static let geminiFallbackModels = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest"]
+    /// Новейшая Flash (декабрь 2026); `gemini-3.5-flash` устарела — Google перенаправлял её на 3.6
+    static let geminiModel = "gemini-3.8-flash"
+    /// Если основная модель Gemini перегружена или недоступна (или её нет у ключа) — по очереди эти
+    static let geminiFallbackModels = ["gemini-flash-latest", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-flash-lite-latest"]
+    /// Модели Gemini для картинок (дорисовка обложек), новейшая первой; только платный тариф
+    static let geminiImageModels = ["gemini-nano-banana-3", "gemini-3.1-flash-image", "gemini-2.5-flash-image"]
     static let openAIModel = "gpt-5"
     static let claudeModel = "claude-sonnet-5-5"
 }

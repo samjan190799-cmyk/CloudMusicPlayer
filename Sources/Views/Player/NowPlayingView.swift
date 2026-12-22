@@ -8,6 +8,7 @@ import AVKit
 struct NowPlayingView: View {
     @ObservedObject private var player = AudioPlayerManager.shared
     @ObservedObject private var artwork = NowPlayingArtwork.shared
+    @ObservedObject private var extender = CoverExtender.shared
     @ObservedObject private var playlists = PlaylistManager.shared
     @AppStorage("dynamicPlayerColor") private var dynamicColor = true
     @AppStorage(MotionArtwork.settingKey) private var motionEnabled = true
@@ -242,6 +243,10 @@ struct NowPlayingView: View {
         }
         .onAppear { revealSource() }
         .onChange(of: player.currentTrack?.id) { _ in revealSource() }
+        // Обложка загрузилась — дорисовка ИИ (если включена и ещё не готова)
+        .task(id: "\(artwork.trackID ?? "")|\(artwork.image != nil)") {
+            prepareExtension(track: track, width: width, topInset: topInset)
+        }
         .frame(width: width, height: size.height)
         // Обложка — подложкой: не влияет на раскладку и уходит под строку состояния и полосу внизу
         .background(alignment: .top) {
@@ -277,8 +282,29 @@ struct NowPlayingView: View {
         // Смена цвета сверху на цвет снизу — за обложкой, её не видно
         let switchStart = min(0.97, (coverTop + side * 0.35) / height)
         let switchEnd = min(0.98, max(switchStart + 0.01, (coverTop + side * 0.65) / height))
+        // Дорисованная ИИ обложка 9:16 (квадрат в ней — на месте `topInset + 56`), если готова
+        let extended = artwork.trackID == track.id ? extender.image(for: extensionKey(track: track, width: width, topInset: topInset)) : nil
 
         return ZStack(alignment: .top) {
+            if let extended = extended {
+                bottomColor
+                    .frame(width: width, height: height)
+                Image(uiImage: extended)
+                    .resizable()
+                    .frame(width: width, height: width * 16 / 9)
+                    .modifier(KenBurnsEffect(isActive: animate && isPlaying, side: width))
+                    .frame(width: width, height: width * 16 / 9)
+                    .clipped()
+                    // Если экран выше 9:16 — низ картинки мягко уходит в цвет нижнего края
+                    .mask(
+                        LinearGradient(
+                            stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .transition(.opacity)
+            } else {
             LinearGradient(
                 stops: [
                     .init(color: topColor, location: 0),
@@ -320,7 +346,9 @@ struct NowPlayingView: View {
             )
             .frame(width: width, height: side)
             .offset(y: coverTop)
+            }
         }
+        .animation(.easeInOut(duration: 0.8), value: extended != nil)
         .frame(width: width, height: height)
         .clipped()
         // На паузе притухает только картинка, затемнения поверх остаются прежними
@@ -362,6 +390,17 @@ struct NowPlayingView: View {
         // Один тап — показать (или спрятать) надпись сверху
         .onTapGesture { toggleSource() }
         .accessibilityLabel("Обложка. Смахните, чтобы переключить трек")
+    }
+
+    /// Ключ дорисовки: обложка + место квадрата на экране (доля ширины)
+    private func extensionKey(track: PlayerTrack, width: CGFloat, topInset: CGFloat) -> String {
+        CoverExtender.key(cacheID: track.artworkKey.cacheID, coverTop: width > 0 ? (topInset + 56) / width : 0)
+    }
+
+    private func prepareExtension(track: PlayerTrack, width: CGFloat, topInset: CGFloat) {
+        guard width > 0, let image = artwork.image, artwork.trackID == track.id, !LiveRadio.isLive(track) else { return }
+        extender.prepare(key: extensionKey(track: track, width: width, topInset: topInset), cover: image,
+                         coverTop: (topInset + 56) / width)
     }
 
     /// Показать надпись сверху; через 4 с она снова исчезнет (при VoiceOver — не исчезает)
