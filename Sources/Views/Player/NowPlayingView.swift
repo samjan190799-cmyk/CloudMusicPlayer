@@ -260,21 +260,35 @@ struct NowPlayingView: View {
         let isPlaying = player.playbackState == .playing
         let animate = motionEnabled && !reduceMotion
 
-        // Сама обложка — целиком, во всю ширину (не увеличена), между шапкой и названием: так видна вся картинка
-        // и она чёткая. Весь экран заполняет та же обложка, сильно размытая
+        // Сама обложка — целиком, во всю ширину (не увеличена), под шапкой. Без размытия: выше и ниже квадрата
+        // экран продолжается цветом её собственных краёв (у каждой обложки — свой), переход в него мягкий;
+        // если край однотонный (фон, бумага, небо) — переход короткий, и обложка будто занимает весь экран
         let side = min(width, height * 0.5)
         let coverTop = topInset + 56
+        let edges = artwork.trackID == track.id ? artwork.edges : nil
+        let topColor = edges?.top ?? palette.tint
+        let bottomColor = edges?.bottom ?? palette.deep
+        let topFade = edges?.topUniform == true ? 0.05 : 0.14
+        let bottomFade = edges?.bottomUniform == true ? 0.12 : 0.32
+        // Смена цвета сверху на цвет снизу — за обложкой, её не видно
+        let switchStart = min(0.97, (coverTop + side * 0.35) / height)
+        let switchEnd = min(0.98, max(switchStart + 0.01, (coverTop + side * 0.65) / height))
 
         return ZStack(alignment: .top) {
-            // Фон: размытая обложка на весь экран, плывёт в другую сторону — глубина
-            NowPlayingArtworkView(track: track, cornerRadius: 0, showsTitle: false)
-                .frame(width: width, height: height)
-                .scaleEffect(1.3)
-                .blur(radius: 40)
-                .saturation(1.15)
-                .modifier(DriftEffect(isActive: animate && isPlaying, distance: width * 0.05))
+            LinearGradient(
+                stops: [
+                    .init(color: topColor, location: 0),
+                    .init(color: topColor, location: switchStart),
+                    .init(color: bottomColor, location: switchEnd),
+                    .init(color: bottomColor, location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(width: width, height: height)
+            .animation(.easeInOut(duration: 0.6), value: edges)
 
-            // Обложка: медленный «наезд камеры», края сверху и снизу растворяются в размытом фоне
+            // Обложка: медленный «наезд камеры», края сверху и снизу растворяются в цвете своих краёв
             ZStack {
                 NowPlayingArtworkView(track: track, cornerRadius: 0, showsTitle: false)
                     .frame(width: side, height: side)
@@ -292,8 +306,8 @@ struct NowPlayingView: View {
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.08),
-                        .init(color: .black, location: 0.75),
+                        .init(color: .black, location: topFade),
+                        .init(color: .black, location: 1 - bottomFade),
                         .init(color: .clear, location: 1)
                     ],
                     startPoint: .top,
@@ -308,9 +322,10 @@ struct NowPlayingView: View {
         // На паузе притухает только картинка, затемнения поверх остаются прежними
         .brightness(isActive ? 0 : -0.06)
         .animation(.easeInOut(duration: 0.4), value: isActive)
-        // Сверху — лёгкое затемнение под часы и кнопки
+        // Сверху — лёгкое затемнение под белые часы и кнопки: заметнее, только если верх обложки светлый
         .overlay(alignment: .top) {
-            LinearGradient(colors: [Color.black.opacity(0.28), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Color.black.opacity(edges?.topIsLight == true ? 0.26 : 0.1), Color.black.opacity(0)],
+                           startPoint: .top, endPoint: .bottom)
                 .frame(height: 170)
                 .allowsHitTesting(false)
         }

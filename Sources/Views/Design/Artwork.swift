@@ -612,6 +612,62 @@ struct ArtworkView: View {
 
 // MARK: - Цвет из обложки
 
+/// Края обложки — чтобы «продолжить» её за пределы квадрата её же цветом (обложка во весь экран, без размытия)
+struct CoverEdges: Equatable {
+    /// Средний цвет верхнего и нижнего края
+    let top: Color
+    let bottom: Color
+    /// Край почти однотонный (фон, небо, бумага) — продолжение цветом незаметно, переход можно сделать коротким
+    let topUniform: Bool
+    let bottomUniform: Bool
+    /// Верх светлый — под белыми часами и кнопками нужна лёгкая тень
+    let topIsLight: Bool
+
+    /// Обложка 32×32: средний цвет двух верхних и двух нижних строк и насколько они ровные
+    static func from(_ image: UIImage) -> CoverEdges? {
+        guard let cgImage = image.cgImage else { return nil }
+        let side = 32
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return nil }
+
+        // Строки буфера идут сверху вниз
+        func strip(_ rows: [Int]) -> (red: Double, green: Double, blue: Double, spread: Double) {
+            var samples: [(Double, Double, Double)] = []
+            for row in rows {
+                for column in 0..<side {
+                    let offset = (row * side + column) * 4
+                    samples.append((Double(pixels[offset]) / 255, Double(pixels[offset + 1]) / 255, Double(pixels[offset + 2]) / 255))
+                }
+            }
+            let count = Double(samples.count)
+            let red = samples.reduce(0) { $0 + $1.0 } / count
+            let green = samples.reduce(0) { $0 + $1.1 } / count
+            let blue = samples.reduce(0) { $0 + $1.2 } / count
+            let spread = samples.reduce(0) { $0 + (abs($1.0 - red) + abs($1.1 - green) + abs($1.2 - blue)) / 3 } / count
+            return (red, green, blue, spread)
+        }
+        let top = strip([0, 1])
+        let bottom = strip([side - 2, side - 1])
+        let topLuma = 0.299 * top.red + 0.587 * top.green + 0.114 * top.blue
+        return CoverEdges(
+            top: Color(red: top.red, green: top.green, blue: top.blue),
+            bottom: Color(red: bottom.red, green: bottom.green, blue: bottom.blue),
+            topUniform: top.spread < 0.06,
+            bottomUniform: bottom.spread < 0.06,
+            topIsLight: topLuma > 0.6
+        )
+    }
+}
+
 enum ArtworkColor {
     private static let cache = NSCache<NSString, UIColor>()
     private static let rawCache = NSCache<NSString, UIColor>()
@@ -731,6 +787,8 @@ final class NowPlayingArtwork: ObservableObject {
     @Published private(set) var color: Color = Color(white: 0.35)
     /// Палитра обложки текущего трека (фон плеера, «история трека»)
     @Published private(set) var palette: ArtworkPalette = .neutral
+    /// Края обложки (для продолжения её цветом во весь экран); nil — обложки нет
+    @Published private(set) var edges: CoverEdges? = nil
     @Published private(set) var trackID: String? = nil
 
     /// Размер обложки для плеера в пикселях
@@ -753,6 +811,7 @@ final class NowPlayingArtwork: ObservableObject {
         loadTask?.cancel()
         guard let track = track else {
             image = nil
+            edges = nil
             trackID = nil
             return
         }
@@ -765,9 +824,11 @@ final class NowPlayingArtwork: ObservableObject {
             image = cached
             let uiColor = ArtworkColor.dominant(from: cached, cacheKey: key.cacheID)
             let cachedPalette = ArtworkColor.palette(from: cached, cacheKey: key.cacheID)
+            let cachedEdges = CoverEdges.from(cached)
             withAnimation(.easeInOut(duration: 0.5)) {
                 color = Color(uiColor)
                 palette = cachedPalette
+                edges = cachedEdges
             }
             return
         }
@@ -778,6 +839,7 @@ final class NowPlayingArtwork: ObservableObject {
         withAnimation(.easeInOut(duration: 0.5)) {
             color = fallbackColor
             palette = fallbackPalette
+            edges = nil
         }
 
         guard key.hasRemoteOrLocalImage else { return }
@@ -787,12 +849,14 @@ final class NowPlayingArtwork: ObservableObject {
             guard !Task.isCancelled, let loaded = loaded else { return }
             let uiColor = ArtworkColor.dominant(from: loaded, cacheKey: key.cacheID)
             let loadedPalette = ArtworkColor.palette(from: loaded, cacheKey: key.cacheID)
+            let loadedEdges = CoverEdges.from(loaded)
             await MainActor.run {
                 guard let self = self, self.trackID == track.id else { return }
                 self.image = loaded
                 withAnimation(.easeInOut(duration: 0.6)) {
                     self.color = Color(uiColor)
                     self.palette = loadedPalette
+                    self.edges = loadedEdges
                 }
             }
         }
