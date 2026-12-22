@@ -19,6 +19,8 @@ struct SettingsView: View {
     @AppStorage(ArtworkStyle.framesKey) private var artworkFrames = true
     @AppStorage(ArtworkStyle.glowKey) private var artworkGlow = true
     @AppStorage(NowPlayingView.fullScreenArtworkKey) private var fullScreenArtwork = true
+    @AppStorage(ContentFilter.explicitKey) private var filterExplicit = true
+    @AppStorage(ContentFilter.darkKey) private var filterDark = true
     @AppStorage("selectedAIProvider") private var selectedAIProvider = "gemini"
     @AppStorage("geminiApiKey") private var geminiApiKey = ""
     @AppStorage("openaiApiKey") private var openaiApiKey = ""
@@ -48,6 +50,7 @@ struct SettingsView: View {
                     appearanceSection
                     coversSection
                     playbackSection
+                    filterSection
                     regionSection
                     AppleMusicSettingsSection()
                     aiSection
@@ -343,6 +346,33 @@ struct SettingsView: View {
     }
 
     // MARK: - Регион
+
+    /// Фильтр содержания для того, что приложение подбирает само
+    private var filterSection: some View {
+        SettingsGroup(
+            title: "Фильтр песен",
+            footer: "Действует там, где песни подбирает приложение: радио по жанру и настроению, «Моя волна», «Похожие». Поиск, чарты и ваша медиатека не фильтруются."
+        ) {
+            Toggle(isOn: $filterExplicit) {
+                SettingsLabel(
+                    title: "Без ненормативной лексики",
+                    subtitle: "Пропускать песни с пометкой Explicit в Apple Music"
+                )
+            }
+
+            SettingsDivider()
+
+            Toggle(isOn: $filterDark) {
+                SettingsLabel(
+                    title: "Без сатанинского и оккультного",
+                    subtitle: "Пропускать песни с такой тематикой в названии и такие группы; скрыть станцию «Метал»"
+                )
+            }
+            .onChange(of: filterDark) { _ in
+                RadioPlayer.shared.reloadGenres()
+            }
+        }
+    }
 
     private var regionSection: some View {
         SettingsGroup(

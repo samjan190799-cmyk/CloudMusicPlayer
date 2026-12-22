@@ -111,7 +111,7 @@ final class RadioPlayer: ObservableObject {
     @Published private(set) var activeStation: RadioStation? = nil
     @Published private(set) var loadingStationID: String? = nil
     /// Жанры, для которых в стране пользователя есть чарт (сначала — все известные)
-    @Published private(set) var genres: [RadioStation] = RadioStation.genres
+    @Published private(set) var genres: [RadioStation] = RadioStation.genres.filter { ContentFilter.allows($0) }
 
     /// Песни станции, которые ещё не попали в очередь
     private var pool: [AppleSong] = []
@@ -146,12 +146,16 @@ final class RadioPlayer: ObservableObject {
         loadingStationID = station.id
         HapticManager.shared.triggerImpact(style: .medium)
         Task { [weak self] in
-            let songs = Self.curate(await Self.loadSongs(for: station))
+            let raw = await Self.loadSongs(for: station)
+            let songs = Self.curate(raw)
             await MainActor.run {
                 guard let self = self else { return }
                 self.loadingStationID = nil
                 guard !songs.isEmpty else {
-                    AppRouter.shared.showToast("Радио «\(station.title)» сейчас недоступно", icon: "exclamationmark.triangle.fill")
+                    let message = raw.isEmpty
+                        ? "Радио «\(station.title)» сейчас недоступно"
+                        : "В «\(station.title)» не нашлось подходящих песен — фильтр в Настройках → Фильтр песен"
+                    AppRouter.shared.showToast(message, icon: "exclamationmark.triangle.fill")
                     return
                 }
                 let shuffled = Self.popularFirstShuffle(songs)
@@ -194,7 +198,7 @@ final class RadioPlayer: ObservableObject {
         var seen = Set<String>()
         var perArtist: [String: Int] = [:]
         return songs.filter { song in
-            guard !TrackQuality.isJunkVersion(song.title) else { return false }
+            guard !TrackQuality.isJunkVersion(song.title), ContentFilter.allows(song) else { return false }
             if song.durationSeconds > 0 && (song.durationSeconds < 75 || song.durationSeconds > 600) { return false }
             guard seen.insert(WaveBuilder.songKey(artist: song.artist, title: song.title)).inserted else { return false }
             let artist = WaveBuilder.artistKey(song.artist)
@@ -223,7 +227,7 @@ final class RadioPlayer: ObservableObject {
     /// Страна сменилась («Мой регион»): жанры каталога нужно узнать заново
     func reloadGenres() {
         genresLoaded = false
-        genres = RadioStation.genres
+        genres = RadioStation.genres.filter { ContentFilter.allows($0) }
         loadGenresIfNeeded()
     }
 
@@ -235,6 +239,7 @@ final class RadioPlayer: ObservableObject {
             guard let ids = await Self.storefrontGenreIDs(), !ids.isEmpty else { return }
             await MainActor.run {
                 let available = RadioStation.genres.filter { station in
+                    guard ContentFilter.allows(station) else { return false }
                     if case .genre(let id) = station.kind { return ids.contains(id) }
                     return true
                 }
@@ -382,7 +387,8 @@ final class RadioPlayer: ObservableObject {
                 artist: artist,
                 album: attributes["albumName"] as? String,
                 durationSeconds: (attributes["durationInMillis"] as? Int ?? 0) / 1000,
-                artworkTemplate: artwork?["url"] as? String
+                artworkTemplate: artwork?["url"] as? String,
+                isExplicit: (attributes["contentRating"] as? String) == "explicit"
             )
         }
     }

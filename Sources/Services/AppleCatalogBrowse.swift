@@ -303,6 +303,7 @@ enum AppleCatalog {
                     artworkTemplate: artwork?["url"] as? String
                 )
                 song.trackNumber = attributes["trackNumber"] as? Int
+                song.isExplicit = (attributes["contentRating"] as? String) == "explicit"
                 return song
             }
         }

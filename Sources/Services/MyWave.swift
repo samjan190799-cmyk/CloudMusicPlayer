@@ -394,6 +394,7 @@ enum WaveBuilder {
             var seen = Set<String>()
             let base = list.map { $0.song }.filter { song in
                 !taste.dislikedSongs.contains(song.id)
+                    && ContentFilter.allows(song)
                     && !taste.dislikedArtists.contains(artistKey(song.artist))
                     && (!dropKnown || !taste.knownSongs.contains(songKey(artist: song.artist, title: song.title)))
                     && seen.insert(song.id).inserted
@@ -573,7 +574,8 @@ actor WaveCatalog {
                 artist: artist,
                 album: attributes["albumName"] as? String,
                 durationSeconds: millis / 1000,
-                artworkTemplate: artwork?["url"] as? String
+                artworkTemplate: artwork?["url"] as? String,
+                isExplicit: (attributes["contentRating"] as? String) == "explicit"
             )
             // «Музыка» — общий жанр у всех, по нему не сравниваем
             let genres = (attributes["genreNames"] as? [String] ?? []).filter { $0 != "Music" && $0 != "Музыка" }
