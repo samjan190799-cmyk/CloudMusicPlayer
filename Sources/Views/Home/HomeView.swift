@@ -150,6 +150,10 @@ struct HomeView: View {
                 Text(greeting)
                     .font(.appLargeTitle)
                     .foregroundColor(Palette.textPrimary)
+                    // Тайное место: долгое нажатие на приветствие — встроенный сюрприз (если он есть)
+                    .onLongPressGesture(minimumDuration: 1.2) {
+                        SurpriseCenter.shared.openBuiltIn()
+                    }
                 Text(trackCount > 0 ? "В медиатеке \(Formatters.tracks(trackCount))" : "Ваша музыка — без подписок")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundColor(Palette.textSecondary)

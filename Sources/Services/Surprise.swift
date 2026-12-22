@@ -99,6 +99,30 @@ final class SurpriseCenter: ObservableObject {
         presenting = note
     }
 
+    // MARK: Встроенный сюрприз
+
+    /// Встроенное послание: JSON `SurpriseNote` в base64 — чтобы текст не читался в коде с первого взгляда
+    /// и не находился поиском (репозиторий открытый). Пусто — встроенного сюрприза нет
+    private static let builtInEncoded = ""
+
+    static var builtIn: SurpriseNote? {
+        guard !builtInEncoded.isEmpty,
+              let data = Data(base64Encoded: builtInEncoded),
+              let note = try? JSONDecoder().decode(SurpriseNote.self, from: data) else { return nil }
+        return note
+    }
+
+    /// Тайное место — долгое нажатие на приветствие на главной («Добрый день» и т. п.).
+    /// Показывается каждый раз, сколько ни открывай
+    @discardableResult
+    func openBuiltIn() -> Bool {
+        guard presenting == nil, let note = Self.builtIn else { return false }
+        HapticManager.shared.triggerNotification(type: .success)
+        presentingIsReal = false
+        presenting = note
+        return true
+    }
+
     // MARK: Показ
 
     func scenePhaseChanged(_ phase: ScenePhase) {
