@@ -1,31 +1,30 @@
 import Foundation
 
-/// Отсев «плохих» версий песен: караоке, каверы, ускоренные/замедленные, живые записи, часовые повторы и т. п.
+/// Отсев «плохих» версий песен: ускоренные/замедленные, живые записи, часовые повторы, реакции и т. п.
+/// Каверы, караоке и ремиксы — НЕ отсеиваются (владелец попросил их оставить).
 /// Для радио (песни из Apple Music) и для подбора звука на YouTube к песне Apple Music
 enum TrackQuality {
     /// Версии, которых не должно быть в радио, даже если они есть в каталоге Apple Music
     private static let poolMarkers: [String] = [
-        "karaoke", "караоке", "instrumental", "инструментал", "минус", "minus one", "backing track",
-        "sped up", "speed up", "speedup", "slowed", "reverb", "8d", "nightcore", "acapella", "a cappella",
+        "sped up", "speed up", "speedup", "slowed", "reverb", "8d", "nightcore",
         "tiktok version", "bass boosted", "daycore"
     ]
 
     /// Чего не должно быть в ролике YouTube, если этого нет в названии самой песни
     private static let videoMarkers: [String] = poolMarkers + [
-        "cover", "кавер", "covered by", "live", "концерт", "concert", "живое", "вживую", "acoustic", "акустика",
-        "remix", "ремикс", "mashup", "мэшап", "megamix", "parody", "пародия", "reaction", "реакция", "разбор",
-        "tutorial", "урок", "lesson", "piano version", "guitar cover", "drum cover", "fan made", "fanmade",
-        "1 hour", "1 час", "10 hours", "loop", "edit audio", "type beat", "перевод", "translation", "shorts"
+        "live", "концерт", "concert", "живое", "вживую", "parody", "пародия", "reaction", "реакция", "разбор",
+        "tutorial", "урок", "lesson", "1 hour", "1 час", "10 hours", "loop", "type beat", "перевод",
+        "translation", "shorts"
     ]
 
-    /// Версия песни, которой не место в радио (караоке, ускоренная и т. п.)
+    /// Версия песни, которой не место в радио (ускоренная, замедленная и т. п.)
     static func isJunkVersion(_ title: String) -> Bool {
         let words = normalizedWords(title)
         return poolMarkers.contains { contains(words, $0) }
     }
 
     /// В названии ролика есть пометка «плохой» версии, которой нет в названии песни
-    /// («Song (Cover)» к «Song», но не «Live Forever (Live)» к «Live Forever (Live)»)
+    /// («Song (Live)» к «Song», но не «Live Forever» к «Live Forever»)
     static func introducesJunk(candidate: String, original: String) -> Bool {
         let have = normalizedWords(candidate)
         let wanted = normalizedWords(original)
