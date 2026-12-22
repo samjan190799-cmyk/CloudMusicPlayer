@@ -21,6 +21,7 @@ struct NowPlayingView: View {
     @ObservedObject private var equalizer = Equalizer.shared
     @Environment(\.accent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     @State private var dragOffset: CGFloat = 0
     @State private var artworkOffset: CGFloat = 0
@@ -35,6 +36,9 @@ struct NowPlayingView: View {
     @State private var artistChoices: [String] = []
     @State private var showArtistChoice = false
     @State private var openingArtist = false
+    /// Обложка во весь экран: надписи и кнопки прячутся через 4 с во время игры, тап по обложке — снова видны
+    @State private var chromeVisible = true
+    @State private var chromeHideWork: DispatchWorkItem? = nil
 
     /// Палитра экрана — из обложки (или спокойная нейтральная, если динамический цвет выключен)
     private var palette: ArtworkPalette {
@@ -235,6 +239,15 @@ struct NowPlayingView: View {
                 .padding(.horizontal, 24)
                 .padding(.bottom, 10)
         }
+        // Остаётся одна обложка с движением; любое касание кнопок и ползунков продлевает показ
+        .opacity(chromeVisible ? 1 : 0)
+        .allowsHitTesting(chromeVisible)
+        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in revealChrome() })
+        .onAppear { revealChrome() }
+        .onChange(of: player.playbackState) { state in
+            if state == .playing { scheduleChromeHide() } else { revealChrome() }
+        }
+        .onChange(of: player.currentTrack?.id) { _ in revealChrome() }
         .frame(width: width, height: size.height)
         // Обложка — подложкой: не влияет на раскладку и уходит под строку состояния и полосу внизу
         .background(alignment: .top) {
@@ -300,10 +313,11 @@ struct NowPlayingView: View {
         // На паузе притухает только картинка, затемнения поверх остаются прежними
         .brightness(isActive ? 0 : -0.06)
         .animation(.easeInOut(duration: 0.4), value: isActive)
-        // Сверху — лёгкое затемнение под часы и кнопки
+        // Сверху — лёгкое затемнение под часы и кнопки (без надписей — не нужно)
         .overlay(alignment: .top) {
             LinearGradient(colors: [Color.black.opacity(0.32), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
                 .frame(height: 190)
+                .opacity(chromeVisible ? 1 : 0)
                 .allowsHitTesting(false)
         }
         // Снизу — затемнение в тон обложки под название, волну и кнопки
@@ -319,6 +333,7 @@ struct NowPlayingView: View {
                 endPoint: .bottom
             )
             .animation(.easeInOut(duration: 0.6), value: palette)
+            .opacity(chromeVisible ? 1 : 0.35)
             .allowsHitTesting(false)
         }
         .offset(x: artworkOffset)
@@ -332,7 +347,42 @@ struct NowPlayingView: View {
             }
             HapticManager.shared.triggerNotification(type: .success)
         }
+        // Один тап — показать или спрятать надписи и кнопки
+        .onTapGesture { toggleChrome() }
         .accessibilityLabel("Обложка. Смахните, чтобы переключить трек")
+    }
+
+    /// Показать надписи и кнопки; во время игры через 4 с они снова спрячутся
+    private func revealChrome() {
+        if !chromeVisible {
+            withAnimation(.easeOut(duration: 0.3)) { chromeVisible = true }
+        }
+        scheduleChromeHide()
+    }
+
+    private func scheduleChromeHide() {
+        chromeHideWork?.cancel()
+        guard player.playbackState == .playing, !voiceOver else { return }
+        let work = DispatchWorkItem {
+            // Открыт лист (очередь, текст…) или тянут ползунок — подождём ещё
+            if showQueue || showLyrics || showPlayedLive || showEqualizer || artistDestination != nil || showArtistChoice || isScrubbing {
+                scheduleChromeHide()
+                return
+            }
+            guard player.playbackState == .playing else { return }
+            withAnimation(.easeInOut(duration: 0.8)) { chromeVisible = false }
+        }
+        chromeHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+    }
+
+    private func toggleChrome() {
+        if chromeVisible {
+            chromeHideWork?.cancel()
+            withAnimation(.easeInOut(duration: 0.5)) { chromeVisible = false }
+        } else {
+            revealChrome()
+        }
     }
 
     // MARK: Шапка
