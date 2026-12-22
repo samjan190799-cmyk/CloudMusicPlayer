@@ -146,7 +146,7 @@ final class RadioPlayer: ObservableObject {
         loadingStationID = station.id
         HapticManager.shared.triggerImpact(style: .medium)
         Task { [weak self] in
-            let songs = await Self.loadSongs(for: station)
+            let songs = Self.curate(await Self.loadSongs(for: station))
             await MainActor.run {
                 guard let self = self else { return }
                 self.loadingStationID = nil
@@ -154,7 +154,7 @@ final class RadioPlayer: ObservableObject {
                     AppRouter.shared.showToast("Радио «\(station.title)» сейчас недоступно", icon: "exclamationmark.triangle.fill")
                     return
                 }
-                let shuffled = songs.shuffled()
+                let shuffled = Self.popularFirstShuffle(songs)
                 let first = Array(shuffled.prefix(12))
                 self.pool = Array(shuffled.dropFirst(12))
                 self.queuedIDs = Set(first.map { $0.id })
@@ -172,7 +172,7 @@ final class RadioPlayer: ObservableObject {
         if pool.count < 10 {
             refilling = true
             Task { [weak self] in
-                let more = await Self.loadSongs(for: station)
+                let more = Self.curate(await Self.loadSongs(for: station))
                 await MainActor.run {
                     guard let self = self else { return }
                     self.refilling = false
@@ -186,6 +186,29 @@ final class RadioPlayer: ObservableObject {
             return
         }
         pushFromPool(context: context)
+    }
+
+    /// Отсев: караоке, ускоренные/замедленные и т. п. версии, слишком короткие (< 75 с) и длинные (> 10 мин),
+    /// повторы одной песни (разные альбомы), не больше 4 песен одного исполнителя на станцию
+    static func curate(_ songs: [AppleSong]) -> [AppleSong] {
+        var seen = Set<String>()
+        var perArtist: [String: Int] = [:]
+        return songs.filter { song in
+            guard !TrackQuality.isJunkVersion(song.title) else { return false }
+            if song.durationSeconds > 0 && (song.durationSeconds < 75 || song.durationSeconds > 600) { return false }
+            guard seen.insert(WaveBuilder.songKey(artist: song.artist, title: song.title)).inserted else { return false }
+            let artist = WaveBuilder.artistKey(song.artist)
+            guard perArtist[artist, default: 0] < 4 else { return false }
+            perArtist[artist, default: 0] += 1
+            return true
+        }
+    }
+
+    /// Хиты (начало чарта и плейлистов) — первыми, но в случайном порядке внутри каждой дюжины
+    static func popularFirstShuffle(_ songs: [AppleSong]) -> [AppleSong] {
+        stride(from: 0, to: songs.count, by: 12).flatMap { start in
+            Array(songs[start..<min(start + 12, songs.count)]).shuffled()
+        }
     }
 
     private func pushFromPool(context: String) {

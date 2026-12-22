@@ -52,7 +52,7 @@ extension AppleSong {
 }
 
 /// Воспроизведение песен Apple Music через YouTube: поиск пары, очередь, скачивание.
-/// Пары запоминаются на устройстве (`Documents/AppleChartLinks.json`).
+/// Пары запоминаются на устройстве (`Documents/AppleChartLinks2.json`).
 final class AppleSongPlayback: ObservableObject {
     static let shared = AppleSongPlayback()
 
@@ -88,10 +88,14 @@ final class AppleSongPlayback: ObservableObject {
 
     private static var linksURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("AppleChartLinks.json")
+            // «2» — после отсева каверов и чужих версий: старые пары могли быть плохими, подбираются заново
+            .appendingPathComponent("AppleChartLinks2.json")
     }
 
     private init() {
+        // Пары из прежнего файла могли вести на каверы и чужие версии — забываем их
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.removeItem(at: documents.appendingPathComponent("AppleChartLinks.json"))
         if let data = try? Data(contentsOf: Self.linksURL),
            let links = try? JSONDecoder().decode([String: YouTubeTrack].self, from: data) {
             resolved = links
@@ -658,6 +662,8 @@ final class AppleSongPlayback: ObservableObject {
         let wantedArtist = AppleMusicCatalog.normalized(primaryArtist(song.artist))
         guard !wantedTitle.isEmpty else { return nil }
         let matches = candidates.filter { track in
+            // Кавер, караоке, живая запись, ускоренная версия и т. п. — не та песня
+            guard !TrackQuality.introducesJunk(candidate: track.title, original: song.title) else { return false }
             let title = AppleMusicCatalog.normalized(cleanTitle(track.display.title))
             let artistText = track.display.artist + " " + track.uploader + " " + track.title
             let artist = AppleMusicCatalog.normalized(artistText)
@@ -677,15 +683,34 @@ final class AppleSongPlayback: ObservableObject {
         func gap(_ track: YouTubeTrack) -> Int {
             track.duration > 0 ? abs(track.duration - song.durationSeconds) : 15
         }
-        // Почти та же длина — та же запись; иначе первая по выдаче, если она не сильно длиннее/короче
+        // Почти та же длина — та же запись; иначе — с официального канала, если не сильно длиннее/короче;
+        // сильно другая длина (часовой повтор, отрывок, концертная версия) — не берём совсем
         if let same = matches.filter({ gap($0) <= 4 }).min(by: { gap($0) < gap($1) }) {
             return same
         }
-        return matches.first { gap($0) <= 25 } ?? matches.first
+        let near = matches.filter { gap($0) <= 25 }
+        if let official = near.first(where: { isOfficial($0, for: song) }) ?? near.first {
+            return official
+        }
+        return matches.first { gap($0) <= TrackQuality.allowedGap(song.durationSeconds) }
+    }
+
+    /// Канал исполнителя, «… - Topic» (официальный звук YouTube) или VEVO
+    private static func isOfficial(_ track: YouTubeTrack, for song: AppleSong) -> Bool {
+        let uploader = track.uploader.lowercased()
+        if uploader.hasSuffix("- topic") || uploader.contains("vevo") { return true }
+        let artist = AppleMusicCatalog.normalized(primaryArtist(song.artist))
+        return !artist.isEmpty && AppleMusicCatalog.normalized(track.uploader).contains(artist)
     }
 
     /// Совпадает название (с точностью до «feat.» и ремастеров) и исполнитель; иначе — первый результат
-    private static func bestMatch(_ candidates: [YouTubeTrack], for song: AppleSong, requireTitle: Bool = false) -> YouTubeTrack? {
+    private static func bestMatch(_ all: [YouTubeTrack], for song: AppleSong, requireTitle: Bool = false) -> YouTubeTrack? {
+        // Каверы, караоке, живые записи и т. п. и ролики совсем другой длины — не рассматриваем
+        let candidates = all.filter { track in
+            guard !TrackQuality.introducesJunk(candidate: track.title, original: song.title) else { return false }
+            guard song.durationSeconds > 0, track.duration > 0 else { return true }
+            return abs(track.duration - song.durationSeconds) <= TrackQuality.allowedGap(song.durationSeconds)
+        }
         let wantedTitle = AppleMusicCatalog.normalized(cleanTitle(song.title))
         let wantedArtist = AppleMusicCatalog.normalized(primaryArtist(song.artist))
 
