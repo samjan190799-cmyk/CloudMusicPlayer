@@ -41,13 +41,13 @@ struct TelegramCloudView: View {
                 
                 ZStack {
                     Circle()
-                        .fill(LinearGradient(colors: [.cyan.opacity(0.3), .blue.opacity(0.1)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .fill(LinearGradient(colors: [.white.opacity(0.18), .white.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 90, height: 90)
                         .blur(radius: 10)
                     
                     Image(systemName: "paperplane.circle.fill")
                         .font(.system(size: 70))
-                        .foregroundStyle(LinearGradient(colors: [.cyan, .blue], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .foregroundStyle(LinearGradient(colors: [Color(white: 0.95), Color(white: 0.55)], startPoint: .topLeading, endPoint: .bottomTrailing))
                 }
                 
                 VStack(spacing: 8) {
@@ -69,7 +69,7 @@ struct TelegramCloudView: View {
                     
                     HStack {
                         Image(systemName: "key.fill")
-                            .foregroundColor(.cyan)
+                            .foregroundColor(.white)
                         
                         SecureField("Введите токен бота (из @BotFather)", text: $inputToken)
                             .foregroundColor(.white)
@@ -81,7 +81,7 @@ struct TelegramCloudView: View {
                     .cornerRadius(14)
                     .overlay(
                         RoundedRectangle(cornerRadius: 14)
-                            .stroke(Color.cyan.opacity(0.3), lineWidth: 1)
+                            .stroke(Color.white.opacity(0.3), lineWidth: 1)
                     )
                     
                     Button(action: { showingTokenHelp.toggle() }) {
@@ -90,7 +90,7 @@ struct TelegramCloudView: View {
                             Text("Как получить токен за 10 секунд?")
                         }
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(.cyan)
+                        .foregroundColor(.white)
                     }
                 }
                 .padding(.horizontal, 24)
@@ -98,7 +98,7 @@ struct TelegramCloudView: View {
                 if let error = telegramService.errorMessage {
                     Text(error)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(.pink)
+                        .foregroundColor(Color(white: 0.8))
                         .padding(.horizontal, 24)
                 }
                 
@@ -108,15 +108,15 @@ struct TelegramCloudView: View {
                 }) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 16)
-                            .fill(LinearGradient(colors: [.cyan, .blue], startPoint: .leading, endPoint: .trailing))
+                            .fill(Color.white)
                             .frame(height: 52)
                         
                         if telegramService.isLoading {
-                            ProgressView().progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            ProgressView().progressViewStyle(CircularProgressViewStyle(tint: .black))
                         } else {
                             Text("Войти и найти музыку")
                                 .font(.system(size: 16, weight: .bold))
-                                .foregroundColor(.white)
+                                .foregroundColor(.black)
                         }
                     }
                 }
@@ -140,7 +140,7 @@ struct TelegramCloudView: View {
             HStack {
                 HStack(spacing: 8) {
                     Image(systemName: "paperplane.fill")
-                        .foregroundColor(.cyan)
+                        .foregroundColor(.white)
                     Text(telegramService.botUsername)
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(.white)
@@ -153,20 +153,20 @@ struct TelegramCloudView: View {
                     telegramService.fetchAudioTracks()
                 }) {
                     Image(systemName: "arrow.clockwise")
-                        .foregroundColor(.cyan)
+                        .foregroundColor(.white)
                         .font(.system(size: 14, weight: .bold))
                         .padding(8)
-                        .background(Circle().fill(Color.cyan.opacity(0.12)))
+                        .background(Circle().fill(Color.white.opacity(0.12)))
                 }
                 
                 Button(action: {
                     telegramService.logout()
                 }) {
                     Image(systemName: "rectangle.portrait.and.arrow.right")
-                        .foregroundColor(.pink)
+                        .foregroundColor(Color(white: 0.8))
                         .font(.system(size: 14, weight: .bold))
                         .padding(8)
-                        .background(Circle().fill(Color.pink.opacity(0.12)))
+                        .background(Circle().fill(Color(white: 0.8).opacity(0.12)))
                 }
             }
             .padding(.horizontal, 20)
@@ -186,7 +186,7 @@ struct TelegramCloudView: View {
             if telegramService.isLoading {
                 VStack(spacing: 12) {
                     Spacer().frame(height: 30)
-                    ProgressView().progressViewStyle(CircularProgressViewStyle(tint: .cyan))
+                    ProgressView().progressViewStyle(CircularProgressViewStyle(tint: .white))
                     Text("Сканирование треков из Telegram...")
                         .font(.system(size: 13))
                         .foregroundColor(.gray)
@@ -229,7 +229,7 @@ struct TelegramCloudView: View {
             }) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10)
-                        .fill(LinearGradient(colors: [.cyan.opacity(0.6), .blue.opacity(0.6)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .fill(LinearGradient(colors: [.white.opacity(0.35), .white.opacity(0.12)], startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 48, height: 48)
                     
                     Image(systemName: isPlayingThis && playerManager.playbackState == .playing ? "pause.fill" : "play.fill")
@@ -242,13 +242,13 @@ struct TelegramCloudView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(track.displayName)
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(isPlayingThis ? .cyan : .white)
+                    .foregroundColor(.white)
                     .lineLimit(1)
                 
                 HStack(spacing: 6) {
                     Text(track.chatTitle ?? "Telegram")
                         .font(.system(size: 11))
-                        .foregroundColor(.cyan.opacity(0.8))
+                        .foregroundColor(.white.opacity(0.8))
                         .lineLimit(1)
                     
                     if let duration = track.duration {
@@ -262,7 +262,7 @@ struct TelegramCloudView: View {
             Spacer()
         }
         .padding(10)
-        .background(isPlayingThis ? Color.cyan.opacity(0.08) : Color.white.opacity(0.03))
+        .background(isPlayingThis ? Color.white.opacity(0.08) : Color.white.opacity(0.03))
         .cornerRadius(14)
     }
     

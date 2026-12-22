@@ -143,7 +143,7 @@ struct CloudView: View {
             .background(
                 ZStack {
                     VisualEffectBlur(material: .systemUltraThinMaterialDark)
-                    Color(red: 0.12, green: 0.1, blue: 0.24).opacity(0.65)
+                    AppTheme.cardTint.opacity(0.65)
                 }
             )
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
@@ -223,7 +223,7 @@ struct CloudView: View {
                         refreshFiles()
                     }
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(.cyan)
+                    .foregroundColor(.white)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)
                     .background(Color.white.opacity(0.08))
@@ -237,7 +237,7 @@ struct CloudView: View {
                         .font(.system(size: 54))
                         .foregroundStyle(
                             LinearGradient(
-                                colors: [.purple, .cyan],
+                                colors: [Color(white: 0.92), Color(white: 0.45)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
@@ -257,7 +257,7 @@ struct CloudView: View {
                 .background(
                     ZStack {
                         VisualEffectBlur(material: .systemUltraThinMaterialDark)
-                        Color(red: 0.12, green: 0.1, blue: 0.24).opacity(0.6)
+                        AppTheme.cardTint.opacity(0.6)
                     }
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -428,8 +428,8 @@ private struct CloudTrackRowView: View {
                 ZStack {
                     LinearGradient(
                         colors: [
-                            isPlaying ? Color.cyan : Color(red: 0.2, green: 0.12, blue: 0.4),
-                            Color(red: 0.1, green: 0.15, blue: 0.35)
+                            isPlaying ? Color(white: 0.5) : Color(white: 0.22),
+                            Color(white: 0.07)
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
@@ -481,18 +481,7 @@ private struct CloudTrackRowView: View {
                 downloadButtonSection
             }
             .padding(12)
-            .background(
-                ZStack {
-                    VisualEffectBlur(material: .systemUltraThinMaterialDark)
-                    Color(red: 0.12, green: 0.1, blue: 0.24).opacity(0.65)
-                }
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(isPlaying ? Color.cyan.opacity(0.5) : Color.white.opacity(0.1), lineWidth: 1)
-            )
-            .shadow(color: Color.black.opacity(0.2), radius: 8, x: 0, y: 4)
+            .glassCard(cornerRadius: 22, highlighted: isPlaying)
         }
         .buttonStyle(SpringScaleButtonStyle())
     }
@@ -510,7 +499,7 @@ private struct CloudTrackRowView: View {
                         .foregroundColor(.white)
                 }
                 .frame(width: 34, height: 34)
-                .neonGlow(color: .purple, radius: 4, opacity: 0.4)
+                .neonGlow(color: Color(white: 0.85), radius: 4, opacity: 0.4)
             }
             .buttonStyle(SpringScaleButtonStyle())
 
@@ -522,7 +511,7 @@ private struct CloudTrackRowView: View {
 
                 Circle()
                     .trim(from: 0.0, to: CGFloat(progress))
-                    .stroke(Color.cyan, lineWidth: 2.5)
+                    .stroke(Color.white, lineWidth: 2.5)
                     .frame(width: 32, height: 32)
                     .rotationEffect(.degrees(-90))
 
@@ -536,10 +525,10 @@ private struct CloudTrackRowView: View {
         case .downloaded:
             ZStack {
                 Circle()
-                    .fill(Color.cyan.opacity(0.15))
+                    .fill(Color.white.opacity(0.15))
                 Image(systemName: "checkmark")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(.cyan)
+                    .foregroundColor(.white)
             }
             .frame(width: 34, height: 34)
 

@@ -3,7 +3,7 @@ import SwiftUI
 /// Компактный анимированный визуализатор звука (микро-эквалайзер)
 struct MiniVisualizerView: View {
     let isPlaying: Bool
-    var tintColor: Color = .cyan
+    var tintColor: Color = .white
     
     var body: some View {
         TimelineView(.animation(minimumInterval: 0.15, paused: !isPlaying)) { context in

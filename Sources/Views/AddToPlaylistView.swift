@@ -95,10 +95,10 @@ struct AddToPlaylistView: View {
                             }) {
                                 Text("Создать плейлист")
                                     .fontWeight(.bold)
-                                    .foregroundColor(.white)
+                                    .foregroundColor(.black)
                                     .padding(.horizontal, 24)
                                     .padding(.vertical, 12)
-                                    .background(LinearGradient(colors: [.purple, .blue], startPoint: .leading, endPoint: .trailing))
+                                    .background(Color.white)
                                     .cornerRadius(12)
                             }
                         }
@@ -181,7 +181,7 @@ struct CreatePlaylistDialog: View {
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [Color(red: 0.1, green: 0.08, blue: 0.2), Color(red: 0.05, green: 0.05, blue: 0.12)],
+                colors: [Color(white: 0.09), Color(white: 0.03)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -223,10 +223,10 @@ struct CreatePlaylistDialog: View {
                     }) {
                         Text("Создать")
                             .fontWeight(.bold)
-                            .foregroundColor(.white)
+                            .foregroundColor(.black)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
-                            .background(LinearGradient(colors: [.purple, .cyan], startPoint: .leading, endPoint: .trailing))
+                            .background(Color.white)
                             .cornerRadius(10)
                     }
                     .disabled(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

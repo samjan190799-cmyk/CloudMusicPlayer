@@ -10,6 +10,9 @@ enum AppTheme {
     static let spaceDarker = Color(red: 0.015, green: 0.015, blue: 0.02)
     static let obsidianSurface = Color(red: 0.08, green: 0.08, blue: 0.10)
     
+    /// Нейтральная подложка карточек (вместо прежнего фиолетового оттенка)
+    static let cardTint = Color(white: 0.09)
+    
     static let glassSurface = Color.white.opacity(0.06)
     static let glassSurfaceLight = Color.white.opacity(0.10)
     
@@ -185,4 +188,287 @@ struct VisualEffectBlur: UIViewRepresentable {
     }
     
     func updateUIView(_ uiView: UIVisualEffectView, context: Context) {}
+}
+
+
+// MARK: - Карточка (нейтральное матовое стекло)
+
+struct GlassCardModifier: ViewModifier {
+    var cornerRadius: CGFloat
+    var highlighted: Bool
+    
+    func body(content: Content) -> some View {
+        content
+            .background(
+                ZStack {
+                    VisualEffectBlur(material: .systemUltraThinMaterialDark)
+                    AppTheme.cardTint.opacity(0.62)
+                    LinearGradient(
+                        colors: [Color.white.opacity(highlighted ? 0.10 : 0.05), Color.white.opacity(0.0)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(
+                        highlighted
+                            ? AnyShapeStyle(Color.white.opacity(0.42))
+                            : AnyShapeStyle(AppTheme.glassBorder),
+                        lineWidth: highlighted ? 1.2 : 0.8
+                    )
+            )
+            .shadow(color: Color.black.opacity(0.28), radius: 10, x: 0, y: 5)
+    }
+}
+
+extension View {
+    /// Карточка списка: нейтральное стекло, тонкая градиентная рамка, подсветка для активного элемента
+    func glassCard(cornerRadius: CGFloat = 22, highlighted: Bool = false) -> some View {
+        modifier(GlassCardModifier(cornerRadius: cornerRadius, highlighted: highlighted))
+    }
+}
+
+// MARK: - Заголовок экрана
+
+/// Крупный заголовок экрана с подзаголовком и областью действий справа
+struct ScreenHeader<Trailing: View>: View {
+    let title: String
+    let subtitle: String?
+    let trailing: Trailing
+    
+    init(title: String, subtitle: String? = nil, @ViewBuilder trailing: () -> Trailing) {
+        self.title = title
+        self.subtitle = subtitle
+        self.trailing = trailing()
+    }
+    
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                if let subtitle = subtitle, !subtitle.isEmpty {
+                    Text(subtitle.uppercased())
+                        .font(.system(size: 11, weight: .bold))
+                        .tracking(1.4)
+                        .foregroundColor(AppTheme.textMuted)
+                        .lineLimit(1)
+                }
+                Text(title)
+                    .font(.system(size: 36, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            Spacer(minLength: 8)
+            trailing
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 16)
+    }
+}
+
+extension ScreenHeader where Trailing == EmptyView {
+    init(title: String, subtitle: String? = nil) {
+        self.title = title
+        self.subtitle = subtitle
+        self.trailing = EmptyView()
+    }
+}
+
+/// Круглая кнопка действия для заголовка (стекло или залитая белая)
+struct HeaderCircleButton: View {
+    let systemName: String
+    var filled: Bool = false
+    let action: () -> Void
+    
+    var body: some View {
+        Button(action: {
+            HapticManager.shared.triggerImpact(style: .medium)
+            action()
+        }) {
+            ZStack {
+                if filled {
+                    Circle().fill(Color.white)
+                } else {
+                    VisualEffectBlur(material: .systemUltraThinMaterialDark)
+                    Circle().fill(Color.white.opacity(0.10))
+                }
+                Image(systemName: systemName)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundColor(filled ? .black : Color.white.opacity(0.92))
+                    .offset(x: systemName == "play.fill" ? 1 : 0)
+            }
+            .frame(width: 44, height: 44)
+            .clipShape(Circle())
+            .overlay(Circle().stroke(Color.white.opacity(filled ? 0 : 0.18), lineWidth: 1))
+            .shadow(color: filled ? Color.white.opacity(0.28) : Color.black.opacity(0.3), radius: 8, x: 0, y: 3)
+        }
+        .buttonStyle(SpringScaleButtonStyle())
+    }
+}
+
+// MARK: - Заголовок секции
+
+struct SectionTitle: View {
+    let title: String
+    var count: Int? = nil
+    
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .font(.system(size: 21, weight: .bold, design: .rounded))
+                .foregroundColor(.white.opacity(0.96))
+            
+            if let count = count, count > 0 {
+                Text("\(count)")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundColor(.white.opacity(0.62))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.09))
+                    .clipShape(Capsule())
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 24)
+    }
+}
+
+// MARK: - Пустое состояние
+
+struct EmptyStateCard: View {
+    let icon: String
+    let title: String
+    let message: String
+    
+    var body: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(Color.white.opacity(0.07))
+                    .frame(width: 84, height: 84)
+                Circle()
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                    .frame(width: 84, height: 84)
+                Image(systemName: icon)
+                    .font(.system(size: 32, weight: .light))
+                    .foregroundColor(.white.opacity(0.85))
+            }
+            
+            Text(title)
+                .font(.system(size: 18, weight: .bold, design: .rounded))
+                .foregroundColor(.white)
+            
+            Text(message)
+                .font(.system(size: 13))
+                .foregroundColor(AppTheme.textSecondary.opacity(0.75))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity)
+        .glassCard(cornerRadius: 26)
+    }
+}
+
+// MARK: - Индикатор «играет сейчас» (мини-эквалайзер)
+
+struct NowPlayingBars: View {
+    var isAnimating: Bool = true
+    var color: Color = .white
+    
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isAnimating)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .bottom, spacing: 2.5) {
+                ForEach(0..<4, id: \.self) { index in
+                    let phase = t * (3.2 + Double(index) * 0.9) + Double(index) * 1.7
+                    let level = isAnimating ? (0.45 + 0.55 * abs(sin(phase))) : 0.35
+                    Capsule()
+                        .fill(color)
+                        .frame(width: 3, height: 16 * level)
+                }
+            }
+            .frame(height: 16, alignment: .bottom)
+        }
+    }
+}
+
+// MARK: - Поле поиска
+
+struct GlassSearchField: View {
+    @Binding var text: String
+    var placeholder: String = "Поиск"
+    
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .foregroundColor(.white.opacity(0.5))
+                .font(.system(size: 15, weight: .semibold))
+            
+            TextField("", text: $text, prompt: Text(placeholder).foregroundColor(.white.opacity(0.35)))
+                .foregroundColor(.white)
+                .font(.system(size: 15))
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+            
+            if !text.isEmpty {
+                Button(action: { text = "" }) {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(.white.opacity(0.45))
+                }
+                .buttonStyle(SpringScaleButtonStyle())
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            ZStack {
+                VisualEffectBlur(material: .systemUltraThinMaterialDark)
+                Color.white.opacity(0.05)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.white.opacity(0.12), lineWidth: 0.8)
+        )
+        .padding(.horizontal, 24)
+    }
+}
+
+// MARK: - Форматирование времени
+
+enum TrackFormat {
+    /// 3:45 или 1:02:09
+    static func duration(_ seconds: Double?) -> String? {
+        guard let seconds = seconds, seconds.isFinite, seconds > 0 else { return nil }
+        let total = Int(seconds.rounded())
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
+    }
+    
+    /// «1 трек», «2 трека», «5 треков»
+    static func tracksCount(_ n: Int) -> String {
+        let mod100 = n % 100
+        let mod10 = n % 10
+        let word: String
+        if mod100 >= 11 && mod100 <= 14 {
+            word = "треков"
+        } else if mod10 == 1 {
+            word = "трек"
+        } else if mod10 >= 2 && mod10 <= 4 {
+            word = "трека"
+        } else {
+            word = "треков"
+        }
+        return "\(n) \(word)"
+    }
 }

@@ -31,30 +31,17 @@ struct CloudHubView: View {
     // MARK: - Хедер
 
     private var headerSection: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Облачные сервисы")
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
-                    .foregroundColor(.white)
-                Text("Стриминг и загрузка вашей музыки из облака")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(AppTheme.textMuted)
-            }
-            Spacer()
-            
+        ScreenHeader(title: "Облако", subtitle: "Стриминг и загрузка вашей музыки") {
             ZStack {
                 Circle()
                     .fill(Color.white.opacity(0.08))
-                    .frame(width: 48, height: 48)
+                    .frame(width: 44, height: 44)
 
                 Image(systemName: "cloud.fill")
-                    .font(.system(size: 24, weight: .bold))
+                    .font(.system(size: 20, weight: .semibold))
                     .foregroundColor(.white)
-                    .shadow(color: Color.white.opacity(0.35), radius: 8)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 16)
         .padding(.bottom, 12)
     }
 

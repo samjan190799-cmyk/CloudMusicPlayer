@@ -46,7 +46,7 @@ struct RemoteCoverLoader: View {
                         Circle()
                             .fill(
                                 LinearGradient(
-                                    colors: [.purple.opacity(0.3), .cyan.opacity(0.2)],
+                                    colors: [Color(white: 0.2), Color(white: 0.07)],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 )
@@ -55,7 +55,7 @@ struct RemoteCoverLoader: View {
                         RoundedRectangle(cornerRadius: cornerRadius)
                             .fill(
                                 LinearGradient(
-                                    colors: [.purple.opacity(0.3), .cyan.opacity(0.2)],
+                                    colors: [Color(white: 0.2), Color(white: 0.07)],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 )
@@ -74,7 +74,7 @@ struct RemoteCoverLoader: View {
                         Circle()
                             .fill(
                                 LinearGradient(
-                                    colors: [.purple, .cyan],
+                                    colors: [Color(white: 0.92), Color(white: 0.45)],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 )
@@ -83,7 +83,7 @@ struct RemoteCoverLoader: View {
                         RoundedRectangle(cornerRadius: cornerRadius)
                             .fill(
                                 LinearGradient(
-                                    colors: [Color(red: 0.18, green: 0.08, blue: 0.35), Color(red: 0.05, green: 0.08, blue: 0.20)],
+                                    colors: [Color(white: 0.20), Color(white: 0.07)],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 )

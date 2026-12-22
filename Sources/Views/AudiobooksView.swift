@@ -240,7 +240,7 @@ struct AudiobooksView: View {
                 }) {
                     Image(systemName: isDownloaded ? "checkmark.circle.fill" : "arrow.down.circle")
                         .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(isDownloaded ? .cyan : AppTheme.textSecondary)
+                        .foregroundColor(isDownloaded ? .white : AppTheme.textSecondary)
                 }
                 .buttonStyle(SpringScaleButtonStyle())
                 

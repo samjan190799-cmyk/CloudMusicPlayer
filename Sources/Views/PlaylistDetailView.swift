@@ -79,15 +79,17 @@ struct PlaylistDetailView: View {
                         ZStack {
                             RoundedRectangle(cornerRadius: 24, style: .continuous)
                                 .fill(LinearGradient(
-                                    colors: currentPlaylist.id == PlaylistManager.favoritesUUID ? [.pink, .purple] : [.purple, .blue],
+                                    colors: currentPlaylist.id == PlaylistManager.favoritesUUID
+                                        ? [Color(white: 0.34), Color(white: 0.10)]
+                                        : [Color(white: 0.22), Color(white: 0.06)],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 ))
                                 .frame(width: 130, height: 130)
                             
                             Image(systemName: currentPlaylist.id == PlaylistManager.favoritesUUID ? "heart.fill" : "music.note.list")
-                                .font(.system(size: 52, weight: .bold))
-                                .foregroundColor(.white)
+                                .font(.system(size: 48, weight: .light))
+                                .foregroundColor(.white.opacity(0.85))
                         }
                     }
                 }
@@ -121,7 +123,7 @@ struct PlaylistDetailView: View {
                     .font(.system(size: 24, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
                 
-                Text("\(currentPlaylist.tracks.count) треков")
+                Text(TrackFormat.tracksCount(currentPlaylist.tracks.count))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundColor(AppTheme.textMuted)
             }
@@ -184,70 +186,34 @@ struct PlaylistDetailView: View {
     // MARK: - Список Треков Плейлиста
 
     private var tracksListView: some View {
-        ScrollView {
-            VStack(spacing: 10) {
+        ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(spacing: 10) {
                 ForEach(currentPlaylist.tracks) { playlistTrack in
-                    let isPlayingThis = playerManager.currentTrack?.id == playlistTrack.id && playerManager.playbackState == .playing
+                    let isCurrent = playerManager.currentTrack?.id == playlistTrack.id
+                    let isPlayingThis = isCurrent && playerManager.playbackState == .playing
                     
-                    Button(action: {
-                        HapticManager.shared.triggerSelection()
-                        playTrack(playlistTrack)
-                    }) {
-                        HStack(spacing: 14) {
-                            ZStack {
-                                if let coverURL = playlistTrack.localCoverURL,
-                                   let uiImage = UIImage(contentsOfFile: coverURL.path) {
-                                    Image(uiImage: uiImage)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 46, height: 46)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                } else if playlistTrack.sourceName.contains("YouTube") || playlistTrack.sourceName == "Аудиокниги" {
-                                    RemoteCoverLoader(
-                                        trackId: playlistTrack.id,
-                                        sourceName: playlistTrack.sourceName,
-                                        width: 46,
-                                        height: 46,
-                                        cornerRadius: 12
-                                    )
-                                } else {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(placeholderGradient(for: playlistTrack.title))
-                                        .frame(width: 46, height: 46)
-                                    
-                                    Image(systemName: isPlayingThis ? "pause.fill" : "music.note")
-                                        .foregroundColor(.white)
-                                        .font(.system(size: 16, weight: .bold))
-                                }
-                            }
-                            
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(playlistTrack.title)
-                                    .font(.system(size: 15, weight: .bold, design: .rounded))
-                                    .foregroundColor(isPlayingThis ? .cyan : .white)
-                                    .lineLimit(1)
-                                
-                                Text(playlistTrack.artist)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundColor(AppTheme.textMuted)
-                                    .lineLimit(1)
-                            }
-                            
-                            Spacer()
-                            
-                            Button(action: {
-                                HapticManager.shared.triggerSelection()
-                                playlistManager.removeTrack(trackId: playlistTrack.id, from: currentPlaylist.id)
-                            }) {
-                                Image(systemName: "minus.circle")
-                                    .font(.system(size: 18, weight: .bold))
-                                    .foregroundColor(.red.opacity(0.8))
-                            }
+                    TrackListRow(
+                        trackId: playlistTrack.id,
+                        title: playlistTrack.title,
+                        subtitle: playlistTrack.artist,
+                        sourceName: playlistTrack.sourceName,
+                        coverURL: playlistTrack.localCoverURL,
+                        duration: playlistTrack.duration,
+                        isCurrent: isCurrent,
+                        isPlaying: isPlayingThis,
+                        onTap: {
+                            HapticManager.shared.triggerSelection()
+                            playTrack(playlistTrack)
                         }
-                        .padding(10)
-                        .liquidGlass(cornerRadius: 18, opacity: 0.4)
+                    ) {
+                        Button(action: {
+                            HapticManager.shared.triggerSelection()
+                            playlistManager.removeTrack(trackId: playlistTrack.id, from: currentPlaylist.id)
+                        }) {
+                            RowIconButtonLabel(systemName: "minus")
+                        }
+                        .buttonStyle(SpringScaleButtonStyle())
                     }
-                    .buttonStyle(SpringScaleButtonStyle())
                 }
             }
             .padding(.horizontal, 20)
@@ -266,22 +232,5 @@ struct PlaylistDetailView: View {
     private func playAll() {
         guard let first = currentPlaylist.tracks.first else { return }
         playTrack(first)
-    }
-    
-    /// Генерирует уникальный градиент для обложки трека
-    private func placeholderGradient(for title: String) -> LinearGradient {
-        let colors: [[Color]] = [
-            [.blue, .purple],
-            [.purple, .pink],
-            [.pink, .orange],
-            [.teal, .blue],
-            [.green, .teal]
-        ]
-        let index = abs(title.hashValue) % colors.count
-        return LinearGradient(
-            colors: colors[index],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
     }
 }

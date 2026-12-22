@@ -38,12 +38,18 @@ struct YouTubeThumbnail: View {
                     )
             } else {
                 RoundedRectangle(cornerRadius: 14)
-                    .fill(AppTheme.accentGradient)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(white: 0.20), Color(white: 0.07)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
                     .frame(width: width, height: height)
                     .overlay(
                         Image(systemName: "music.note")
-                            .foregroundColor(.white)
-                            .font(.system(size: min(width, height) * 0.35, weight: .bold))
+                            .foregroundColor(.white.opacity(0.4))
+                            .font(.system(size: min(width, height) * 0.35, weight: .semibold))
                     )
             }
         }
@@ -187,32 +193,18 @@ struct YouTubeView: View {
 
     private var headerView: some View {
         VStack(spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("YouTube Music")
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
-                        .foregroundColor(.white)
-                    
-                    Text("Тренды, чарты и моментальный поиск")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(AppTheme.textMuted)
-                }
-                
-                Spacer()
-                
+            ScreenHeader(title: "YouTube", subtitle: "Тренды, чарты и поиск") {
                 ZStack {
                     Circle()
                         .fill(Color.white.opacity(0.08))
-                        .frame(width: 48, height: 48)
-                    
+                        .frame(width: 44, height: 44)
+
                     Image(systemName: "play.rectangle.fill")
-                        .font(.system(size: 24, weight: .bold))
+                        .font(.system(size: 20, weight: .semibold))
                         .foregroundColor(.white)
-                        .shadow(color: Color.white.opacity(0.35), radius: 8)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 16)
+            .padding(.horizontal, -4)
             
             // Поисковая строка в стиле Obsidian Glass
             HStack(spacing: 10) {
@@ -305,7 +297,7 @@ struct YouTubeView: View {
                 Spacer()
                 if service.isTrendingLoading {
                     ProgressView()
-                        .progressViewStyle(CircularProgressViewStyle(tint: .red))
+                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
                 }
             }
             .padding(.horizontal, 20)
@@ -321,15 +313,15 @@ struct YouTubeView: View {
                         }) {
                             Text(region.title)
                                 .font(.system(size: 13, weight: isSelected ? .bold : .medium))
-                                .foregroundColor(isSelected ? .white : AppTheme.textMuted)
+                                .foregroundColor(isSelected ? .black : AppTheme.textMuted)
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 8)
                                 .background(
                                     Group {
                                         if isSelected {
-                                            LinearGradient(colors: [Color.red, Color.purple], startPoint: .leading, endPoint: .trailing)
-                                                .clipShape(Capsule())
-                                                .neonGlow(color: .red, radius: 6, opacity: 0.4)
+                                            Capsule()
+                                                .fill(Color.white)
+                                                .neonGlow(color: .white, radius: 6, opacity: 0.25)
                                         } else {
                                             Capsule()
                                                 .fill(Color.white.opacity(0.06))
@@ -413,15 +405,15 @@ struct YouTubeView: View {
                         }) {
                             Text(name)
                                 .font(.system(size: 13, weight: isSelected ? .bold : .medium))
-                                .foregroundColor(isSelected ? .white : AppTheme.textMuted)
+                                .foregroundColor(isSelected ? .black : AppTheme.textMuted)
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 8)
                                 .background(
                                     Group {
                                         if isSelected {
-                                            LinearGradient(colors: [Color.red, AppTheme.neonPurple], startPoint: .leading, endPoint: .trailing)
-                                                .clipShape(Capsule())
-                                                .neonGlow(color: .red, radius: 6, opacity: 0.4)
+                                            Capsule()
+                                                .fill(Color.white)
+                                                .neonGlow(color: .white, radius: 6, opacity: 0.25)
                                         } else {
                                             Capsule()
                                                 .fill(Color.white.opacity(0.06))
@@ -440,7 +432,7 @@ struct YouTubeView: View {
                 HStack {
                     Spacer()
                     ProgressView()
-                        .progressViewStyle(CircularProgressViewStyle(tint: .red))
+                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
                     Spacer()
                 }
                 .padding(.vertical, 40)
@@ -579,7 +571,7 @@ struct YouTubeView: View {
                 HStack {
                     Spacer()
                     ProgressView()
-                        .progressViewStyle(CircularProgressViewStyle(tint: .red))
+                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
                     Spacer()
                 }
                 .padding(.vertical, 40)
@@ -816,7 +808,7 @@ private struct YouTubeTrackRowView: View {
                     Button(action: onDownload) {
                         Image(systemName: isDownloaded ? "checkmark.circle.fill" : "arrow.down.circle")
                             .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(isDownloaded ? .cyan : AppTheme.textSecondary)
+                            .foregroundColor(isDownloaded ? .white : AppTheme.textSecondary)
                     }
                     .buttonStyle(SpringScaleButtonStyle())
 
@@ -830,7 +822,11 @@ private struct YouTubeTrackRowView: View {
                 }
             }
             .padding(10)
-            .liquidGlass(cornerRadius: 18, opacity: 0.35)
+            .liquidGlass(
+                cornerRadius: 18,
+                opacity: 0.35,
+                borderColor: isPlaying ? Color.white.opacity(0.42) : nil
+            )
         }
         .buttonStyle(SpringScaleButtonStyle())
     }

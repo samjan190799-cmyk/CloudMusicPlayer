@@ -1,18 +1,18 @@
 import SwiftUI
 
-/// Главный экран (Медиатека) в стиле премиального Liquid Glass без демо-данных
+/// Главный экран (Медиатека): плейлисты с обложками и список всех треков в стиле Obsidian Glass
 struct LibraryView: View {
     @ObservedObject var downloadManager = DownloadManager.shared
     @ObservedObject var playerManager = AudioPlayerManager.shared
     @ObservedObject var playlistManager = PlaylistManager.shared
     @ObservedObject var deviceScanner = DeviceMediaScanner.shared
-    
+
     @State private var searchText = ""
     @State private var selectedTrackForPlaylist: PlaylistTrack? = nil
     @State private var showingCreatePlaylistAlert = false
     @State private var newPlaylistName = ""
     @State private var showDocumentPicker = false
-    
+
     var filteredLocalTracks: [LocalTrack] {
         if searchText.isEmpty {
             return downloadManager.localTracks
@@ -23,7 +23,13 @@ struct LibraryView: View {
             }
         }
     }
-    
+
+    private var headerSubtitle: String {
+        let tracks = TrackFormat.tracksCount(downloadManager.localTracks.count)
+        let lists = playlistManager.playlists.count
+        return lists > 0 ? "\(tracks) · плейлистов: \(lists)" : tracks
+    }
+
     var body: some View {
         NavigationView {
             ZStack {
@@ -31,17 +37,14 @@ struct LibraryView: View {
                 AmbientBackgroundView()
 
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 28) {
-                        // 1. Хедер (Главная + Создать плейлист)
+                    VStack(alignment: .leading, spacing: 26) {
                         headerView
-                        
-                        // 2. Секция Плейлистов (Реальные данные)
+
                         playlistsSection
-                        
-                        // 3. Секция Локальных треков (Реальные данные)
+
                         localTracksSection
                     }
-                    .padding(.bottom, 120)
+                    .padding(.bottom, 130)
                 }
             }
             .navigationBarHidden(true)
@@ -60,226 +63,162 @@ struct LibraryView: View {
                 }
             }
         }
+        .navigationViewStyle(.stack)
         .preferredColorScheme(.dark)
     }
-    
-    // MARK: - Хедер (Главная + Действия)
-    
+
+    // MARK: - Хедер
+
     private var headerView: some View {
-        HStack {
-            Text("Главная")
-                .font(.system(size: 38, weight: .bold, design: .rounded))
-                .foregroundColor(.white)
-            
-            Spacer()
-            
-            // Кнопка создания плейлиста
-            Button(action: {
-                HapticManager.shared.triggerImpact(style: .medium)
-                showingCreatePlaylistAlert = true
-            }) {
-                ZStack {
-                    VisualEffectBlur(material: .systemUltraThinMaterialDark)
-                    Circle()
-                        .fill(Color.white.opacity(0.12))
-                    
-                    Image(systemName: "plus")
-                        .foregroundColor(.white.opacity(0.9))
-                        .font(.system(size: 18, weight: .semibold))
+        ScreenHeader(title: "Медиатека", subtitle: headerSubtitle) {
+            HStack(spacing: 10) {
+                HeaderCircleButton(systemName: "square.and.arrow.down") {
+                    showDocumentPicker = true
                 }
-                .frame(width: 44, height: 44)
-                .clipShape(Circle())
-                .overlay(
-                    Circle()
-                        .stroke(Color.white.opacity(0.2), lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.25), radius: 8, x: 0, y: 4)
+
+                if let first = filteredLocalTracks.first {
+                    HeaderCircleButton(systemName: "play.fill", filled: true) {
+                        playTrack(first)
+                    }
+                }
+
+                HeaderCircleButton(systemName: "plus") {
+                    showingCreatePlaylistAlert = true
+                }
             }
-            .buttonStyle(SpringScaleButtonStyle())
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 16)
     }
-    
-    // MARK: - Секция Плейлистов (Реальные данные)
-    
+
+    // MARK: - Плейлисты
+
     private var playlistsSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("Плейлисты")
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
-                    .foregroundColor(.white.opacity(0.95))
-                
-                Spacer()
-                
-                if !playlistManager.playlists.isEmpty {
-                    Text("\(playlistManager.playlists.count)")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(.white.opacity(0.6))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.white.opacity(0.08))
-                        .clipShape(Capsule())
-                }
-            }
-            .padding(.horizontal, 24)
-            
+        VStack(alignment: .leading, spacing: 14) {
+            SectionTitle(title: "Плейлисты", count: playlistManager.playlists.count)
+
             if playlistManager.playlists.isEmpty {
                 emptyPlaylistsCard
                     .padding(.horizontal, 24)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 18) {
+                    HStack(alignment: .top, spacing: 16) {
                         ForEach(playlistManager.playlists) { playlist in
                             NavigationLink(destination: PlaylistDetailView(playlist: playlist)) {
-                                realPlaylistCard(playlist: playlist)
+                                LibraryPlaylistCardView(playlist: playlist)
                             }
+                            .buttonStyle(SpringScaleButtonStyle(scale: 0.96))
                         }
                     }
                     .padding(.horizontal, 24)
+                    .padding(.bottom, 6)
                 }
             }
         }
     }
-    
+
     private var emptyPlaylistsCard: some View {
         HStack(spacing: 16) {
             ZStack {
                 Circle()
-                    .fill(Color.white.opacity(0.10))
+                    .fill(Color.white.opacity(0.08))
                     .frame(width: 50, height: 50)
-                
+
                 Image(systemName: "music.note.list")
-                    .font(.system(size: 20, weight: .bold))
+                    .font(.system(size: 20, weight: .semibold))
                     .foregroundColor(.white)
             }
-            
+
             VStack(alignment: .leading, spacing: 4) {
                 Text("Нет плейлистов")
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
-                
-                Text("Нажмите +, чтобы создать первый плейлист")
+
+                Text("Соберите треки в свои подборки")
                     .font(.system(size: 12))
                     .foregroundColor(.white.opacity(0.5))
             }
-            
+
             Spacer()
-            
-            Button("Создать") {
+
+            Button(action: {
+                HapticManager.shared.triggerImpact(style: .light)
                 showingCreatePlaylistAlert = true
+            }) {
+                Text("Создать")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.white)
+                    .clipShape(Capsule())
             }
-            .font(.system(size: 13, weight: .bold))
-            .foregroundColor(.black)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Color.white)
-            .clipShape(Capsule())
+            .buttonStyle(SpringScaleButtonStyle())
         }
         .padding(16)
-        .background(
-            ZStack {
-                VisualEffectBlur(material: .systemUltraThinMaterialDark)
-                Color(red: 0.12, green: 0.1, blue: 0.24).opacity(0.6)
-            }
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Color.white.opacity(0.1), lineWidth: 1)
-        )
+        .glassCard(cornerRadius: 22)
     }
-    
-    private func realPlaylistCard(playlist: Playlist) -> some View {
-        LibraryPlaylistCardView(playlist: playlist)
-    }
-    
-    // MARK: - Секция Скачанных Треков (Реальные данные)
-    
+
+    // MARK: - Треки
+
     private var localTracksSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("Медиатека")
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
-                    .foregroundColor(.white.opacity(0.95))
-                
-                Spacer()
-                
-                if !filteredLocalTracks.isEmpty {
-                    Text("\(filteredLocalTracks.count) треков")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(.white.opacity(0.6))
-                }
+        VStack(alignment: .leading, spacing: 14) {
+            SectionTitle(title: "Все треки", count: filteredLocalTracks.count)
+
+            if !downloadManager.localTracks.isEmpty {
+                GlassSearchField(text: $searchText, placeholder: "Поиск по названию и исполнителю")
             }
-            .padding(.horizontal, 24)
-            
-            if filteredLocalTracks.isEmpty {
-                emptyTracksCard
-                    .padding(.horizontal, 24)
+
+            if downloadManager.localTracks.isEmpty {
+                EmptyStateCard(
+                    icon: "music.note.house",
+                    title: "Медиатека пуста",
+                    message: "Скачивайте музыку из облака и YouTube или импортируйте файлы кнопкой сверху."
+                )
+                .padding(.horizontal, 24)
+            } else if filteredLocalTracks.isEmpty {
+                EmptyStateCard(
+                    icon: "magnifyingglass",
+                    title: "Ничего не найдено",
+                    message: "Попробуйте изменить запрос."
+                )
+                .padding(.horizontal, 24)
             } else {
-                VStack(spacing: 12) {
+                LazyVStack(spacing: 10) {
                     ForEach(filteredLocalTracks) { track in
-                        realTrackRowCard(track: track)
+                        trackRow(track)
                     }
                 }
                 .padding(.horizontal, 24)
             }
         }
     }
-    
-    private var emptyTracksCard: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "music.note.house.fill")
-                .font(.system(size: 50))
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [.purple, .cyan],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-            
-            Text("Ваша медиатека пуста")
-                .font(.system(size: 18, weight: .bold, design: .rounded))
-                .foregroundColor(.white)
-            
-            Text("Загружайте музыку из облака (Google Drive, Яндекс Диск, Telegram) или импортируйте из YouTube.")
-                .font(.system(size: 13))
-                .foregroundColor(.white.opacity(0.5))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 20)
-        }
-        .padding(28)
-        .frame(maxWidth: .infinity)
-        .background(
-            ZStack {
-                VisualEffectBlur(material: .systemUltraThinMaterialDark)
-                Color(red: 0.12, green: 0.1, blue: 0.24).opacity(0.6)
-            }
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .stroke(Color.white.opacity(0.1), lineWidth: 1)
-        )
-    }
-    
-    private func realTrackRowCard(track: LocalTrack) -> some View {
-        let isPlaying = playerManager.currentTrack?.id == track.id && playerManager.playbackState == .playing
-        return LocalTrackRowView(
-            track: track,
+
+    private func trackRow(_ track: LocalTrack) -> some View {
+        let isCurrent = playerManager.currentTrack?.id == track.id
+        let isPlaying = isCurrent && playerManager.playbackState == .playing
+        return TrackListRow(
+            trackId: track.id,
+            title: track.title,
+            subtitle: track.artist ?? "Неизвестный исполнитель",
+            sourceName: track.source == .youtube ? "YouTube" : track.source.displayName,
+            coverURL: track.localCoverURL,
+            duration: track.duration,
+            isCurrent: isCurrent,
             isPlaying: isPlaying,
-            onPlay: {
+            onTap: {
                 HapticManager.shared.triggerSelection()
                 playTrack(track)
-            },
-            onAddToPlaylist: {
+            }
+        ) {
+            Button(action: {
                 HapticManager.shared.triggerSelection()
                 selectedTrackForPlaylist = track.toPlaylistTrack(customSourceName: "Медиатека")
+            }) {
+                RowIconButtonLabel(systemName: "plus")
             }
-        )
+            .buttonStyle(SpringScaleButtonStyle())
+        }
     }
-    
+
     private func playTrack(_ track: LocalTrack) {
         let playerTrack = track.toPlayerTrack(customSourceName: "Медиатека")
         let allPlayerTracks = filteredLocalTracks.map {
@@ -289,165 +228,91 @@ struct LibraryView: View {
     }
 }
 
-// MARK: - Отдельный компонент строки трека (для мгновенной компиляции Swift)
-
-private struct LocalTrackRowView: View {
-    let track: LocalTrack
-    let isPlaying: Bool
-    let onPlay: () -> Void
-    let onAddToPlaylist: () -> Void
-    
-    var body: some View {
-        Button(action: onPlay) {
-            HStack(spacing: 16) {
-                ZStack {
-                    LinearGradient(
-                        colors: [
-                            isPlaying ? Color.cyan : Color(red: 0.2, green: 0.1, blue: 0.4),
-                            Color(red: 0.1, green: 0.15, blue: 0.35)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(.white)
-                        .offset(x: isPlaying ? 0 : 1)
-                }
-                .frame(width: 54, height: 54)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(Color.white.opacity(0.15), lineWidth: 1)
-                )
-                
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(track.title)
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                    
-                    Text(track.artist ?? "Неизвестный исполнитель")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(.white.opacity(0.5))
-                        .lineLimit(1)
-                }
-                
-                Spacer()
-                
-                Button(action: onAddToPlaylist) {
-                    ZStack {
-                        Circle()
-                            .fill(Color.white.opacity(0.08))
-                        
-                        Image(systemName: "plus")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(.white.opacity(0.7))
-                    }
-                    .frame(width: 34, height: 34)
-                }
-                .buttonStyle(SpringScaleButtonStyle())
-            }
-            .padding(12)
-            .background(
-                ZStack {
-                    VisualEffectBlur(material: .systemUltraThinMaterialDark)
-                    Color(red: 0.12, green: 0.1, blue: 0.24).opacity(0.65)
-                }
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(isPlaying ? Color.cyan.opacity(0.5) : Color.white.opacity(0.1), lineWidth: 1)
-            )
-            .shadow(color: Color.black.opacity(0.2), radius: 10, x: 0, y: 5)
-        }
-        .buttonStyle(SpringScaleButtonStyle())
-    }
-}
-
-// MARK: - Отдельный компонент карточки плейлиста в Медиатеке
+// MARK: - Карточка плейлиста (квадратная обложка + подпись)
 
 private struct LibraryPlaylistCardView: View {
     let playlist: Playlist
 
+    private let side: CGFloat = 164
+
+    private var isFavorites: Bool {
+        playlist.id == PlaylistManager.favoritesUUID
+    }
+
     var body: some View {
-        ZStack(alignment: .bottom) {
-            // Градиентный фон или кастомное фото плейлиста
-            ZStack {
-                if let coverURL = playlist.coverURL,
-                   let uiImage = UIImage(contentsOfFile: coverURL.path) {
-                    Image(uiImage: uiImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 210, height: 240)
-                        .clipped()
-                } else {
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.25, green: 0.1, blue: 0.5),
-                            Color(red: 0.08, green: 0.2, blue: 0.55),
-                            Color(red: 0.05, green: 0.05, blue: 0.2)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+        VStack(alignment: .leading, spacing: 10) {
+            ZStack(alignment: .bottomTrailing) {
+                cover
+                    .frame(width: side, height: side)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .stroke(AppTheme.glassBorder, lineWidth: 0.9)
                     )
-                    
-                    Image(systemName: playlist.id == PlaylistManager.favoritesUUID ? "heart.fill" : "music.note.list")
-                        .font(.system(size: 60))
-                        .foregroundColor(.white.opacity(0.18))
-                }
-            }
-            .frame(width: 210, height: 240)
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-            
-            // Нижняя плавающая матовая стеклянная плашка
-            HStack(alignment: .bottom) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(playlist.name)
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                    
-                    Text("\(playlist.tracks.count) треков")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(.white.opacity(0.6))
-                }
-                
-                Spacer()
-                
+                    .shadow(color: Color.black.opacity(0.4), radius: 12, x: 0, y: 7)
+
                 ZStack {
-                    Circle()
-                        .fill(Color.white)
-                    
+                    Circle().fill(Color.white)
                     Image(systemName: "play.fill")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundColor(.black)
                         .offset(x: 1)
                 }
-                .frame(width: 36, height: 36)
+                .frame(width: 34, height: 34)
+                .shadow(color: Color.black.opacity(0.35), radius: 6, x: 0, y: 3)
+                .padding(10)
             }
-            .padding(14)
-            .frame(width: 210)
-            .background(
-                ZStack {
-                    VisualEffectBlur(material: .systemUltraThinMaterialDark)
-                    Color(red: 0.12, green: 0.12, blue: 0.28).opacity(0.7)
-                }
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
-            )
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(playlist.name)
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+
+                Text(TrackFormat.tracksCount(playlist.tracks.count))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.white.opacity(0.5))
+            }
+            .frame(width: side, alignment: .leading)
         }
-        .frame(width: 210, height: 240)
-        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.3), radius: 14, x: 0, y: 7)
+    }
+
+    @ViewBuilder
+    private var cover: some View {
+        if let coverURL = playlist.coverURL,
+           let uiImage = UIImage(contentsOfFile: coverURL.path) {
+            Image(uiImage: uiImage)
+                .resizable()
+                .scaledToFill()
+        } else if let first = playlist.tracks.first, !isFavorites {
+            TrackThumbnail(
+                trackId: first.id,
+                sourceName: first.sourceName,
+                localCoverURL: first.localCoverURL,
+                size: side,
+                cornerRadius: 0
+            )
+            .overlay(
+                LinearGradient(
+                    colors: [Color.clear, Color.black.opacity(0.35)],
+                    startPoint: .center,
+                    endPoint: .bottom
+                )
+            )
+        } else {
+            ZStack {
+                LinearGradient(
+                    colors: isFavorites
+                        ? [Color(white: 0.34), Color(white: 0.10)]
+                        : [Color(white: 0.20), Color(white: 0.06)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                Image(systemName: isFavorites ? "heart.fill" : "music.note.list")
+                    .font(.system(size: 46, weight: .light))
+                    .foregroundColor(.white.opacity(isFavorites ? 0.85 : 0.3))
+            }
+        }
     }
 }

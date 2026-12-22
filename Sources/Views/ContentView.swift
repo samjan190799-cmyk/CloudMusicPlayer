@@ -5,6 +5,7 @@ struct ContentView: View {
     @State private var selectedTab = 1 // 0: Explore, 1: Recent, 2: Search, 3: History, 4: Profile
     @State private var isPlayerExpanded = false
     @ObservedObject var playerManager = AudioPlayerManager.shared
+    @Namespace private var tabSelection
     
     init() {
         let appearance = UITabBarAppearance()
@@ -82,66 +83,70 @@ struct ContentView: View {
     // MARK: - Кастомный стеклянный TabBar (Liquid Glass)
     
     private var customTabBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             tabButton(title: "Медиатека", icon: "music.note.house.fill", index: 0)
             tabButton(title: "Загрузки", icon: "arrow.down.circle.fill", index: 1)
             tabButton(title: "Облако", icon: "cloud.fill", index: 2)
             tabButton(title: "YouTube", icon: "play.rectangle.fill", index: 3)
             tabButton(title: "Настройки", icon: "gearshape.fill", index: 4)
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 8)
+        .padding(6)
         .background(
             ZStack {
                 VisualEffectBlur(material: .systemUltraThinMaterialDark)
-                Color.white.opacity(0.08)
+                Color.black.opacity(0.35)
+                LinearGradient(
+                    colors: [Color.white.opacity(0.10), Color.white.opacity(0.02)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
         )
         .clipShape(Capsule())
         .overlay(
             Capsule()
-                .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                .stroke(AppTheme.glassBorder, lineWidth: 0.9)
         )
-        .shadow(color: Color.black.opacity(0.5), radius: 24, x: 0, y: 10)
+        .shadow(color: Color.black.opacity(0.55), radius: 22, x: 0, y: 10)
     }
     
     private func tabButton(title: String, icon: String, index: Int) -> some View {
         let isSelected = selectedTab == index
         
         return Button(action: {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.72)) {
+            guard selectedTab != index else { return }
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.78)) {
                 selectedTab = index
-                HapticManager.shared.triggerSelection()
             }
+            HapticManager.shared.triggerSelection()
         }) {
-            VStack(spacing: 4) {
-                ZStack {
-                    if isSelected {
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color.white, Color(white: 0.86)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .frame(width: 34, height: 34)
-                            .shadow(color: Color.white.opacity(0.35), radius: 8, x: 0, y: 1)
-                    }
-                    
-                    Image(systemName: icon)
-                        .font(.system(size: 15, weight: isSelected ? .bold : .medium))
-                        .foregroundColor(isSelected ? .black : Color.white.opacity(0.45))
-                }
-                .frame(height: 28)
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: isSelected ? .semibold : .regular))
+                    .frame(height: 22)
                 
                 Text(title)
                     .font(.system(size: 10, weight: isSelected ? .bold : .medium))
-                    .foregroundColor(isSelected ? .white : Color.white.opacity(0.45))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
+            .foregroundColor(isSelected ? .white : Color.white.opacity(0.42))
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
+            .padding(.vertical, 8)
+            .background(
+                ZStack {
+                    if isSelected {
+                        Capsule()
+                            .fill(Color.white.opacity(0.16))
+                            .overlay(
+                                Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.8)
+                            )
+                            .matchedGeometryEffect(id: "tab-selection", in: tabSelection)
+                    }
+                }
+            )
+            .contentShape(Capsule())
         }
-        .buttonStyle(SpringScaleButtonStyle())
+        .buttonStyle(SpringScaleButtonStyle(scale: 0.95))
     }
 }
