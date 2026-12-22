@@ -264,11 +264,15 @@ struct NowPlayingView: View {
         // экран продолжается цветом её собственных краёв (у каждой обложки — свой), переход в него мягкий;
         // если край однотонный (фон, бумага, небо) — переход короткий, и обложка будто занимает весь экран
         let side = min(width, height * 0.5)
-        let coverTop = topInset + 56
         let edges = artwork.trackID == track.id ? artwork.edges : nil
+        // Пёстрый верх (облака, узор) цветом не продолжишь — полоса над ним выглядела размытой.
+        // Такая обложка поднимается под самую строку состояния (под кнопками — её же картинка), переход короткий.
+        // Ровный верх (фон, бумага) — под шапкой, выше продолжается его цветом
+        let busyTop = edges?.topUniform == false
+        let coverTop = busyTop ? topInset : topInset + 56
         let topColor = edges?.top ?? palette.tint
         let bottomColor = edges?.bottom ?? palette.deep
-        let topFade = edges?.topUniform == true ? 0.05 : 0.14
+        let topFade = busyTop ? 0.07 : 0.05
         let bottomFade = edges?.bottomUniform == true ? 0.12 : 0.32
         // Смена цвета сверху на цвет снизу — за обложкой, её не видно
         let switchStart = min(0.97, (coverTop + side * 0.35) / height)
