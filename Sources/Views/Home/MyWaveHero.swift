@@ -30,7 +30,8 @@ struct MyWaveHero: View {
             let shown = appleInfo.display(for: track)
             return "\(shown.artist) — \(shown.title)"
         }
-        return wave.style.caption
+        // С ключом ИИ волна подбирает песни по избранному
+        return WaveAI.isAvailable ? "\(wave.style.caption) · подбирает ИИ по избранному" : wave.style.caption
     }
 
     var body: some View {

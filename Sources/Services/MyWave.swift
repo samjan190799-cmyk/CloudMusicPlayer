@@ -75,6 +75,8 @@ final class MyWave: ObservableObject {
     private var queuedIDs: Set<String> = []
     private var refilling = false
     private var generation = 0
+    /// Что уже предлагал ИИ и что звучало в волне («исполнитель — название») — чтобы не повторялся
+    private var playedNames: [String] = []
 
     private static let styleKey = "myWaveStyle"
     private static let dislikedSongsKey = "myWaveDislikedSongs"
@@ -129,10 +131,43 @@ final class MyWave: ObservableObject {
         let taste = Self.currentTaste()
         let style = taste.isEmpty ? .popular : self.style
         let seeds = Self.pickSeeds(from: taste.seeds)
+        // ИИ (ключ из Настроек → ИИ) подбирает песни по избранному — параллельно с подбором по каталогу
+        let useAI = WaveAI.isAvailable && !taste.isEmpty
+        let profile = useAI ? WaveAI.profile(taste: taste) : WaveAI.Profile()
+        playedNames = []
+        let startedAt = Date()
+        let pending = PendingSongs()
+        let aiTask = Task { () -> [AppleSong] in
+            let songs = await Self.aiSuggestions(enabled: useAI, style: style, profile: profile, exclude: [], count: 25)
+            await pending.set(songs)
+            return songs
+        }
 
         Task { [weak self] in
             // Сначала немного исполнителей — чтобы музыка началась быстро, остальное догрузим
-            let quick = await WaveBuilder.batch(style: style, seeds: Array(seeds.prefix(5)), taste: taste, size: 24)
+            let catalogQuick = await WaveBuilder.batch(style: style, seeds: Array(seeds.prefix(5)), taste: taste, size: 24)
+            // Ответа ИИ ждём не дольше ~7 с от начала: дольше — музыка начнётся по каталогу, а песни ИИ встанут следом
+            var aiFirst: [AppleSong]? = nil
+            if useAI {
+                while Date().timeIntervalSince(startedAt) < 7 {
+                    if let ready = await pending.get() {
+                        aiFirst = ready
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+            }
+            let quick = Self.blend(ai: aiFirst ?? [], catalog: catalogQuick)
+            if useAI && aiFirst == nil {
+                Task { [weak self] in
+                    let late = await aiTask.value
+                    await MainActor.run {
+                        guard let self = self, self.generation == current else { return }
+                        let fresh = late.filter { !self.queuedIDs.contains($0.id) }
+                        self.pool.insert(contentsOf: fresh, at: 0)
+                    }
+                }
+            }
             await MainActor.run {
                 guard let self = self, self.generation == current else { return }
                 guard !quick.isEmpty else {
@@ -146,6 +181,7 @@ final class MyWave: ObservableObject {
                 let first = Array(quick.prefix(12))
                 self.pool = Array(quick.dropFirst(12))
                 self.queuedIDs = Set(quick.map { $0.id })
+                self.playedNames = quick.map { "\($0.artist) — \($0.title)" }
                 Self.remember(first)
                 AudioPlayerManager.shared.isShuffleEnabled = false
                 // Крутилка — пока не найдётся звук первой песни
@@ -176,8 +212,13 @@ final class MyWave: ObservableObject {
         taste.recent.formUnion(queuedIDs)
         let style = taste.isEmpty ? .popular : self.style
         let seeds = Self.pickSeeds(from: taste.seeds)
+        let useAI = WaveAI.isAvailable && !taste.isEmpty
+        let profile = useAI ? WaveAI.profile(taste: taste) : WaveAI.Profile()
+        let exclude = playedNames
         Task { [weak self] in
-            let more = await WaveBuilder.batch(style: style, seeds: seeds, taste: taste, size: 30)
+            async let catalog = WaveBuilder.batch(style: style, seeds: seeds, taste: taste, size: 30)
+            async let suggested = Self.aiSuggestions(enabled: useAI, style: style, profile: profile, exclude: exclude, count: 20)
+            let more = Self.blend(ai: await suggested, catalog: await catalog)
             await MainActor.run {
                 guard let self = self else { return }
                 self.refilling = false
@@ -193,8 +234,37 @@ final class MyWave: ObservableObject {
         guard !batch.isEmpty else { return }
         pool.removeFirst(batch.count)
         batch.forEach { queuedIDs.insert($0.id) }
+        playedNames.append(contentsOf: batch.map { "\($0.artist) — \($0.title)" })
         Self.remember(batch)
         AppleSongPlayback.shared.appendToPlayingList(batch, context: Self.context)
+    }
+
+    // MARK: ИИ
+
+    /// Песни от ИИ (или пусто, если ИИ нет) — отдельной функцией, чтобы не писать `await` в условном выражении
+    private static func aiSuggestions(enabled: Bool, style: WaveStyle, profile: WaveAI.Profile,
+                                      exclude: [String], count: Int) async -> [AppleSong] {
+        guard enabled else { return [] }
+        return await WaveAI.suggestions(style: style, profile: profile, exclude: exclude, count: count)
+    }
+
+    /// Две песни от ИИ, одна по каталогу (похожие исполнители, их хиты) — без повторов; один исполнитель не подряд
+    static func blend(ai: [AppleSong], catalog: [AppleSong]) -> [AppleSong] {
+        guard !ai.isEmpty else { return catalog }
+        var result: [AppleSong] = []
+        var seen = Set<String>()
+        func add(_ song: AppleSong) {
+            if seen.insert(WaveBuilder.songKey(artist: song.artist, title: song.title)).inserted {
+                result.append(song)
+            }
+        }
+        var aiLeft = ai[...]
+        var catalogLeft = catalog[...]
+        while !aiLeft.isEmpty || !catalogLeft.isEmpty {
+            for _ in 0..<2 { if let song = aiLeft.popFirst() { add(song) } }
+            if let song = catalogLeft.popFirst() { add(song) }
+        }
+        return WaveBuilder.arrangeKeepingOrder(result)
     }
 
     // MARK: Не нравится
@@ -432,6 +502,20 @@ enum WaveBuilder {
         }
         print("MyWave: \(style.title) — исполнителей \(seeds.count), их песен \(ownPart.count), похожих \(similarPart.count), из чарта \(chartPart.count) → \(picked.count)")
         return arrange(picked)
+    }
+
+    /// Не перемешивая, развести подряд идущие песни одного исполнителя
+    static func arrangeKeepingOrder(_ songs: [AppleSong]) -> [AppleSong] {
+        var remaining = songs
+        var result: [AppleSong] = []
+        var lastArtists: [String] = []
+        while !remaining.isEmpty {
+            let index = remaining.firstIndex { !lastArtists.suffix(2).contains(artistKey($0.artist)) } ?? 0
+            let song = remaining.remove(at: index)
+            result.append(song)
+            lastArtists.append(artistKey(song.artist))
+        }
+        return result
     }
 
     /// Перемешать так, чтобы один исполнитель не звучал подряд
