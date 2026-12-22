@@ -33,10 +33,15 @@ struct CloudMusicPlayerApp: App {
                     } else if ScreenshotTour.isRequested {
                         // CI: обойти экраны для скриншотов (светлая и тёмная тема) и выйти
                         await ScreenshotTour.run()
+                    } else {
+                        // Холодный запуск: заряженный сюрприз — после первого кадра
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        SurpriseCenter.shared.checkPending()
                     }
                 }
         }
         .onChange(of: scenePhase) { phase in
+            SurpriseCenter.shared.scenePhaseChanged(phase)
             switch phase {
             case .active:
                 ArtistFollows.shared.checkIfNeeded()

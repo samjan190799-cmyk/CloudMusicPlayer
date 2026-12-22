@@ -28,6 +28,9 @@ struct SettingsView: View {
 
     @State private var showClearDownloads = false
     @State private var showClearHistory = false
+    /// Тайный вход в «Сюрприз»: 5 быстрых нажатий на заголовок
+    @State private var secretTaps: [Date] = []
+    @State private var showSurpriseSetup = false
 
     var body: some View {
         NavigationStack {
@@ -39,6 +42,8 @@ struct SettingsView: View {
                         .font(.appLargeTitle)
                         .foregroundColor(Palette.textPrimary)
                         .padding(.bottom, -8)
+                        .contentShape(Rectangle())
+                        .onTapGesture { secretTap() }
 
                     appearanceSection
                     coversSection
@@ -73,7 +78,21 @@ struct SettingsView: View {
             } message: {
                 Text("Разделы «Продолжить слушать» и «Часто слушаете» начнутся заново.")
             }
+            .sheet(isPresented: $showSurpriseSetup) {
+                SurpriseSetupView()
+                    .themed()
+            }
         }
+    }
+
+    /// 5 нажатий за 2,5 секунды — тайный экран «Сюрприз»
+    private func secretTap() {
+        let now = Date()
+        secretTaps = secretTaps.filter { now.timeIntervalSince($0) < 2.5 } + [now]
+        guard secretTaps.count >= 5 else { return }
+        secretTaps = []
+        HapticManager.shared.triggerNotification(type: .success)
+        showSurpriseSetup = true
     }
 
     // MARK: - Оформление

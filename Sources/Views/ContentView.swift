@@ -5,6 +5,7 @@ import Combine
 struct ContentView: View {
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var status = PlaybackStatus.shared
+    @ObservedObject private var surprise = SurpriseCenter.shared
 
     /// Вкладки создаются при первом открытии и дальше живут в фоне —
     /// так сохраняются прокрутка и навигация при переключении
@@ -59,6 +60,14 @@ struct ContentView: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(3)
                 .allowsHitTesting(false)
+            }
+
+            // Тайный сюрприз — поверх всего (см. SurpriseCenter)
+            if let note = surprise.presenting {
+                SurpriseOverlay(note: note) {
+                    surprise.finish()
+                }
+                .zIndex(10)
             }
         }
         // Панели остаются внизу под клавиатурой, а не всплывают над ней
