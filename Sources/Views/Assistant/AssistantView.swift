@@ -140,6 +140,10 @@ struct AssistantView: View {
                     .font(.appBody)
                     .foregroundColor(Palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
+                Text("Вставьте ссылку на плейлист или «Мне нравится» из Яндекс Музыки — перенесу песни в медиатеку.")
+                    .font(.appCaption)
+                    .foregroundColor(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !assistant.hasAI {
                     Text("Для умных ответов добавьте ключ ИИ (Gemini, ChatGPT или Claude) в Настройках → ИИ. Без ключа ассистент только ищет по Apple Music.")
                         .font(.appCaption)
@@ -177,7 +181,7 @@ struct AssistantView: View {
 
     private var inputBar: some View {
         HStack(alignment: .bottom, spacing: 10) {
-            TextField("Спросите или попросите плейлист…", text: $draft, axis: .vertical)
+            TextField("Спросите, попросите плейлист или вставьте ссылку…", text: $draft, axis: .vertical)
                 .lineLimit(1...4)
                 .font(.appBody)
                 .foregroundColor(Palette.textPrimary)

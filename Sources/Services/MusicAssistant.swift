@@ -17,6 +17,8 @@ struct AssistantPlaylist: Codable, Equatable {
     var isResolved = false
     /// id сохранённого плейлиста в медиатеке
     var savedPlaylistID: UUID? = nil
+    /// Откуда список: "yandex" — перенос по ссылке из Яндекс Музыки (после поиска сохраняется в медиатеку сам)
+    var source: String? = nil
 }
 
 struct ChatMessage: Identifiable, Codable, Equatable {
@@ -88,7 +90,10 @@ final class MusicAssistant: ObservableObject {
 
         Task {
             let answer: ChatMessage
-            if hasAI {
+            if let link = YandexMusicImport.link(in: trimmed) {
+                // Ссылка на Яндекс Музыку — переносим список песен, ИИ не нужен
+                answer = await yandexAnswer(link)
+            } else if hasAI {
                 answer = await askAI()
             } else {
                 answer = await simpleAnswer(for: trimmed)
@@ -192,6 +197,53 @@ final class MusicAssistant: ObservableObject {
         return ChatMessage(role: .assistant, text: reply.isEmpty ? "Готово!" : reply, playlist: playlist)
     }
 
+    // MARK: Перенос из Яндекс Музыки
+
+    private func yandexAnswer(_ link: URL) async -> ChatMessage {
+        guard AppleCatalog.isAvailable else {
+            return ChatMessage(
+                role: .assistant,
+                text: "Чтобы перенести песни, разрешите доступ к Apple Music (Настройки → Apple Music, подписка не нужна): по нему я нахожу каждую песню.",
+                isError: true
+            )
+        }
+        switch await YandexMusicImport.load(link) {
+        case .success(let imported):
+            var playlist = AssistantPlaylist(
+                name: imported.name,
+                description: "Из Яндекс Музыки",
+                requested: imported.requests
+            )
+            playlist.source = "yandex"
+            let more = imported.requests.count >= YandexMusicImport.limit ? " (первые \(YandexMusicImport.limit))" : ""
+            return ChatMessage(
+                role: .assistant,
+                text: "Нашёл «\(imported.name)» в Яндекс Музыке — \(Formatters.tracks(imported.requests.count))\(more). Ищу каждую песню и сразу сохраню плейлист в медиатеку.",
+                playlist: playlist
+            )
+        case .failure(.notFound):
+            return ChatMessage(
+                role: .assistant,
+                text: "Не получилось открыть: плейлист закрытый или ссылка неверная. В Яндекс Музыке сделайте плейлист публичным (для «Мне нравится» — откройте коллекцию в настройках приватности), скопируйте ссылку через «Поделиться» и пришлите ещё раз.",
+                isError: true
+            )
+        case .failure(.network):
+            return ChatMessage(
+                role: .assistant,
+                text: "Яндекс Музыка не ответила — проверьте интернет и пришлите ссылку ещё раз.",
+                isError: true
+            )
+        case .failure(.empty):
+            return ChatMessage(role: .assistant, text: "В этом плейлисте нет песен.", isError: true)
+        case .failure(.unsupportedLink):
+            return ChatMessage(
+                role: .assistant,
+                text: "Такую ссылку не понимаю — пришлите ссылку на плейлист, «Мне нравится», альбом, песню или исполнителя из Яндекс Музыки.",
+                isError: true
+            )
+        }
+    }
+
     // MARK: Простой режим (без ключа ИИ)
 
     private func simpleAnswer(for query: String) async -> ChatMessage {
@@ -259,9 +311,17 @@ final class MusicAssistant: ObservableObject {
         }
         if let current = messages.firstIndex(where: { $0.id == messageID }) {
             messages[current].playlist?.isResolved = true
+            if messages[current].playlist?.source == "yandex" {
+                let found = messages[current].playlist?.songs.count ?? 0
+                messages[current].playlist?.description = "Из Яндекс Музыки · нашлось \(found) из \(requests.count)"
+            }
             save()
             if let songs = messages[current].playlist?.songs {
                 AppleSongPlayback.shared.prefetch(Array(songs.prefix(3)))
+            }
+            // Перенос из Яндекс Музыки — сразу в медиатеку
+            if messages[current].playlist?.source == "yandex", !(messages[current].playlist?.songs.isEmpty ?? true) {
+                saveToLibrary(messages[current])
             }
         }
     }
