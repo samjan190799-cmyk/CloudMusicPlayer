@@ -13,6 +13,7 @@ enum YouTubeChannelAPI {
     static let releasesTabParams = "EghyZWxlYXNlc_IGBQoDsgEA"
     private static let channelsFilterParams = "EgIQAg=="
     private static let videosFilterParams = "EgIQAQ=="
+    private static let playlistsFilterParams = "EgIQAw=="
 
     struct Info {
         var id: String
@@ -74,6 +75,31 @@ enum YouTubeChannelAPI {
     static func searchVideos(query: String) async -> [YouTubeTrack]? {
         guard let root = await post(path: "search", payload: ["query": query, "params": videosFilterParams]) else { return nil }
         return collect(root: root, fallbackUploader: "").videos
+    }
+
+    // MARK: Поиск плейлистов
+
+    /// Обычный поиск YouTube (только плейлисты) — из них радио берёт песни станции
+    static func searchPlaylists(query: String) async -> [MusicItem]? {
+        guard let root = await post(path: "search", payload: ["query": query, "params": playlistsFilterParams]) else { return nil }
+        var items: [MusicItem] = []
+        var seen = Set<String>()
+        walk(withoutHeader(root)) { dict in
+            if let renderer = dict["playlistRenderer"] as? [String: Any] {
+                if let item = playlistItem(from: renderer), seen.insert(item.id).inserted {
+                    items.append(item)
+                }
+                return true
+            }
+            if let item = playlistItem(fromLockup: dict) {
+                if seen.insert(item.id).inserted {
+                    items.append(item)
+                }
+                return true
+            }
+            return false
+        }
+        return items
     }
 
     // MARK: Страница канала

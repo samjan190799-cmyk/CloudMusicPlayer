@@ -272,6 +272,13 @@ final class AppleSongPlayback: ObservableObject {
         )
     }
 
+    /// Пара известна заранее (радио: песню выбрал YouTube) — искать не нужно. Вызывать с главного потока
+    func preset(_ track: YouTubeTrack, for songID: String) {
+        YouTubeService.shared.rememberTrack(track)
+        resolved[songID] = track
+        scheduleSave()
+    }
+
     /// id трека YouTube, которым играет песня (если пара уже найдена)
     func youTubeID(for song: AppleSong) -> String? {
         resolved[song.id]?.id
