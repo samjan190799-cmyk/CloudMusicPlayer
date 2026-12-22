@@ -36,9 +36,10 @@ struct NowPlayingView: View {
     @State private var artistChoices: [String] = []
     @State private var showArtistChoice = false
     @State private var openingArtist = false
-    /// Обложка во весь экран: надписи и кнопки прячутся через 4 с во время игры, тап по обложке — снова видны
-    @State private var chromeVisible = true
-    @State private var chromeHideWork: DispatchWorkItem? = nil
+    /// Надпись-источник сверху («Моя волна · …», «Радио · …»): видна 4 с после открытия, смены песни
+    /// и тапа по обложке, потом исчезает. Кнопки и название не прячутся
+    @State private var sourceVisible = true
+    @State private var sourceHideWork: DispatchWorkItem? = nil
 
     /// Палитра экрана — из обложки (или спокойная нейтральная, если динамический цвет выключен)
     private var palette: ArtworkPalette {
@@ -239,36 +240,30 @@ struct NowPlayingView: View {
                 .padding(.horizontal, 24)
                 .padding(.bottom, 10)
         }
-        // Остаётся одна обложка с движением; любое касание кнопок и ползунков продлевает показ
-        .opacity(chromeVisible ? 1 : 0)
-        .allowsHitTesting(chromeVisible)
-        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in revealChrome() })
-        .onAppear { revealChrome() }
-        .onChange(of: player.playbackState) { state in
-            if state == .playing { scheduleChromeHide() } else { revealChrome() }
-        }
-        .onChange(of: player.currentTrack?.id) { _ in revealChrome() }
+        .onAppear { revealSource() }
+        .onChange(of: player.currentTrack?.id) { _ in revealSource() }
         .frame(width: width, height: size.height)
         // Обложка — подложкой: не влияет на раскладку и уходит под строку состояния и полосу внизу
         .background(alignment: .top) {
             ZStack {
                 palette.deep
                     .animation(.easeInOut(duration: 0.6), value: palette)
-                fullBleedCover(for: track, width: width, height: totalHeight)
+                fullBleedCover(for: track, width: width, height: totalHeight, topInset: topInset)
             }
             .frame(width: width, height: totalHeight)
             .offset(y: -topInset)
         }
     }
 
-    private func fullBleedCover(for track: PlayerTrack, width: CGFloat, height: CGFloat) -> some View {
+    private func fullBleedCover(for track: PlayerTrack, width: CGFloat, height: CGFloat, topInset: CGFloat) -> some View {
         let isActive = player.playbackState == .playing || player.playbackState == .loading
         let isPlaying = player.playbackState == .playing
         let animate = motionEnabled && !reduceMotion
 
-        // Сама обложка — крупно, но не растянута на всю высоту (квадрат ≈ 1,5 ширины, не больше ~72% высоты):
-        // так она чёткая и видно больше картинки. Весь экран заполняет та же обложка, сильно размытая
-        let side = min(width * 1.5, height * 0.72)
+        // Сама обложка — целиком, во всю ширину (не увеличена), между шапкой и названием: так видна вся картинка
+        // и она чёткая. Весь экран заполняет та же обложка, сильно размытая
+        let side = min(width, height * 0.5)
+        let coverTop = topInset + 56
 
         return ZStack(alignment: .top) {
             // Фон: размытая обложка на весь экран, плывёт в другую сторону — глубина
@@ -297,8 +292,8 @@ struct NowPlayingView: View {
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.1),
-                        .init(color: .black, location: 0.7),
+                        .init(color: .black, location: 0.08),
+                        .init(color: .black, location: 0.75),
                         .init(color: .clear, location: 1)
                     ],
                     startPoint: .top,
@@ -306,18 +301,17 @@ struct NowPlayingView: View {
                 )
             )
             .frame(width: width, height: side)
-            .clipped()
+            .offset(y: coverTop)
         }
         .frame(width: width, height: height)
         .clipped()
         // На паузе притухает только картинка, затемнения поверх остаются прежними
         .brightness(isActive ? 0 : -0.06)
         .animation(.easeInOut(duration: 0.4), value: isActive)
-        // Сверху — лёгкое затемнение под часы и кнопки (без надписей — не нужно)
+        // Сверху — лёгкое затемнение под часы и кнопки
         .overlay(alignment: .top) {
-            LinearGradient(colors: [Color.black.opacity(0.32), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 190)
-                .opacity(chromeVisible ? 1 : 0)
+            LinearGradient(colors: [Color.black.opacity(0.28), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 170)
                 .allowsHitTesting(false)
         }
         // Снизу — затемнение в тон обложки под название, волну и кнопки
@@ -333,7 +327,6 @@ struct NowPlayingView: View {
                 endPoint: .bottom
             )
             .animation(.easeInOut(duration: 0.6), value: palette)
-            .opacity(chromeVisible ? 1 : 0.35)
             .allowsHitTesting(false)
         }
         .offset(x: artworkOffset)
@@ -347,41 +340,31 @@ struct NowPlayingView: View {
             }
             HapticManager.shared.triggerNotification(type: .success)
         }
-        // Один тап — показать или спрятать надписи и кнопки
-        .onTapGesture { toggleChrome() }
+        // Один тап — показать (или спрятать) надпись сверху
+        .onTapGesture { toggleSource() }
         .accessibilityLabel("Обложка. Смахните, чтобы переключить трек")
     }
 
-    /// Показать надписи и кнопки; во время игры через 4 с они снова спрячутся
-    private func revealChrome() {
-        if !chromeVisible {
-            withAnimation(.easeOut(duration: 0.3)) { chromeVisible = true }
+    /// Показать надпись сверху; через 4 с она снова исчезнет (при VoiceOver — не исчезает)
+    private func revealSource() {
+        if !sourceVisible {
+            withAnimation(.easeOut(duration: 0.3)) { sourceVisible = true }
         }
-        scheduleChromeHide()
-    }
-
-    private func scheduleChromeHide() {
-        chromeHideWork?.cancel()
-        guard player.playbackState == .playing, !voiceOver else { return }
+        sourceHideWork?.cancel()
+        guard !voiceOver else { return }
         let work = DispatchWorkItem {
-            // Открыт лист (очередь, текст…) или тянут ползунок — подождём ещё
-            if showQueue || showLyrics || showPlayedLive || showEqualizer || artistDestination != nil || showArtistChoice || isScrubbing {
-                scheduleChromeHide()
-                return
-            }
-            guard player.playbackState == .playing else { return }
-            withAnimation(.easeInOut(duration: 0.8)) { chromeVisible = false }
+            withAnimation(.easeInOut(duration: 0.6)) { sourceVisible = false }
         }
-        chromeHideWork = work
+        sourceHideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
     }
 
-    private func toggleChrome() {
-        if chromeVisible {
-            chromeHideWork?.cancel()
-            withAnimation(.easeInOut(duration: 0.5)) { chromeVisible = false }
+    private func toggleSource() {
+        if sourceVisible {
+            sourceHideWork?.cancel()
+            withAnimation(.easeInOut(duration: 0.4)) { sourceVisible = false }
         } else {
-            revealChrome()
+            revealSource()
         }
     }
 
@@ -412,6 +395,8 @@ struct NowPlayingView: View {
                         .frame(height: 34)
                         .background(Capsule().fill(.ultraThinMaterial))
                         .overlay(Capsule().strokeBorder(Palette.glassEdge, lineWidth: 0.6))
+                        // Появляется на 4 с (открытие, новая песня, тап по обложке) и исчезает
+                        .opacity(sourceVisible ? 1 : 0)
                 }
 
                 Spacer()
