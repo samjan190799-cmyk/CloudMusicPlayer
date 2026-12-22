@@ -37,6 +37,10 @@ struct SurpriseNote: Codable, Equatable {
     var effect: SurpriseEffect
     /// Песня, которая включится, когда подарок откроют
     var song: PlaylistTrack?
+    /// Надписи у подарка и на кнопке — на языке послания (пусто — по-русски)
+    var giftTitle: String? = nil
+    var giftHint: String? = nil
+    var closeTitle: String? = nil
 }
 
 /// Тайный сюрприз: «заряжается» скрытым входом в Настройках (5 нажатий на заголовок) и показывается
@@ -103,7 +107,7 @@ final class SurpriseCenter: ObservableObject {
 
     /// Встроенное послание: JSON `SurpriseNote` в base64 — чтобы текст не читался в коде с первого взгляда
     /// и не находился поиском (репозиторий открытый). Пусто — встроенного сюрприза нет
-    private static let builtInEncoded = ""
+    private static let builtInEncoded = "eyJ0aXRsZSI6ICLVjdWr1oDVpdWs1asg1oTWgNW41bvVvSIsICJtZXNzYWdlIjogItWH1bbVuNaA1bDVodWv1aHVrCDVpdW0INSx1b3Vv9Wu1bjWgtW2LCDVuNaAINaE1aXVpiDVuNaC1bbVpdW0IiwgInNpZ25hdHVyZSI6ICLVlNW4INS11bLVotW41oDVq9aBIiwgImVmZmVjdCI6ICJoZWFydHMiLCAiZ2lmdFRpdGxlIjogItWU1aXVpiDVsNWh1bTVodaAINWh1bbVodWv1bbVr9Wh1awiLCAiZ2lmdEhpbnQiOiAi1Y3VpdWy1bTVq9aAINW21b7VpdaA1asg1b7WgNWhIiwgImNsb3NlVGl0bGUiOiAi4p2k77iPINWH1bbVuNaA1bDVodWv1aHVrNW41oLVqdW11bjWgtW2In0="
 
     static var builtIn: SurpriseNote? {
         guard !builtInEncoded.isEmpty,

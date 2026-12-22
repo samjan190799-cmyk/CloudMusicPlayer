@@ -104,10 +104,10 @@ struct SurpriseOverlay: View {
                 .scaleEffect(appeared ? 1 : 0.4)
                 .animation(.spring(response: 0.6, dampingFraction: 0.55), value: appeared)
             VStack(spacing: 6) {
-                Text("Тебе сюрприз")
+                Text(note.giftTitle ?? "Тебе сюрприз")
                     .font(.system(size: 26, weight: .heavy, design: .rounded))
                     .foregroundColor(.white)
-                Text("Нажми на подарок")
+                Text(note.giftHint ?? "Нажми на подарок")
                     .font(.system(size: 15, weight: .medium, design: .rounded))
                     .foregroundColor(.white.opacity(0.65))
             }
@@ -164,7 +164,7 @@ struct SurpriseOverlay: View {
                 }
 
                 Button(action: close) {
-                    Text("❤️  Спасибо")
+                    Text(note.closeTitle ?? "❤️  Спасибо")
                         .font(.system(size: 17, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
