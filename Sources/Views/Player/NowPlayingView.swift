@@ -253,16 +253,47 @@ struct NowPlayingView: View {
         let isPlaying = player.playbackState == .playing
         let animate = motionEnabled && !reduceMotion
 
-        return ZStack {
+        // Сама обложка — крупно, но не растянута на всю высоту (квадрат ≈ 1,5 ширины, не больше ~72% высоты):
+        // так она чёткая и видно больше картинки. Весь экран заполняет та же обложка, сильно размытая
+        let side = min(width * 1.5, height * 0.72)
+
+        return ZStack(alignment: .top) {
+            // Фон: размытая обложка на весь экран, плывёт в другую сторону — глубина
             NowPlayingArtworkView(track: track, cornerRadius: 0, showsTitle: false)
                 .frame(width: width, height: height)
-                .modifier(KenBurnsEffect(isActive: animate && isPlaying, side: width))
+                .scaleEffect(1.3)
+                .blur(radius: 40)
+                .saturation(1.15)
+                .modifier(DriftEffect(isActive: animate && isPlaying, distance: width * 0.05))
 
-            // Видео-обложка Apple Music: вертикальная (3:4), если есть, иначе квадратная — тоже на весь экран
-            if animate, motion.trackID == track.id, let video = motion.tallVideo ?? motion.squareVideo {
-                MotionVideoCover(url: video, isPlaying: isPlaying)
-                    .frame(width: width, height: height)
+            // Обложка: медленный «наезд камеры», края сверху и снизу растворяются в размытом фоне
+            ZStack {
+                NowPlayingArtworkView(track: track, cornerRadius: 0, showsTitle: false)
+                    .frame(width: side, height: side)
+                    .modifier(KenBurnsEffect(isActive: animate && isPlaying, side: side))
+
+                // Видео-обложка Apple Music: вертикальная (3:4), если есть, иначе квадратная
+                if animate, motion.trackID == track.id, let video = motion.tallVideo ?? motion.squareVideo {
+                    MotionVideoCover(url: video, isPlaying: isPlaying)
+                        .frame(width: side, height: side)
+                }
             }
+            .frame(width: side, height: side)
+            .clipped()
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.1),
+                        .init(color: .black, location: 0.7),
+                        .init(color: .clear, location: 1)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .frame(width: width, height: side)
+            .clipped()
         }
         .frame(width: width, height: height)
         .clipped()

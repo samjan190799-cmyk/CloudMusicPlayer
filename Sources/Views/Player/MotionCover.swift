@@ -24,6 +24,24 @@ struct KenBurnsEffect: ViewModifier {
     }
 }
 
+/// Медленное «плавание» размытого фона обложки во весь экран — в другую сторону, чем сама обложка
+/// (`KenBurnsEffect`), и с другим периодом: получается глубина, как будто фон дальше картинки
+struct DriftEffect: ViewModifier {
+    let isActive: Bool
+    /// Насколько далеко уплывает, точек
+    let distance: CGFloat
+    var period: Double = 23
+
+    func body(content: Content) -> some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isActive)) { context in
+            let angle = context.date.timeIntervalSinceReferenceDate / period * 2 * Double.pi
+            content
+                .scaleEffect(CGFloat(1.03 + 0.03 * sin(angle * 0.5)))
+                .offset(x: -distance * CGFloat(sin(angle)), y: distance * 0.6 * CGFloat(cos(angle)))
+        }
+    }
+}
+
 /// Видео-обложка Apple Music: без звука, по кругу, плавно проявляется поверх обычной обложки
 struct MotionVideoCover: View {
     let url: URL
