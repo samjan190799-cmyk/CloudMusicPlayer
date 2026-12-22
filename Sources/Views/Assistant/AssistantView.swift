@@ -263,6 +263,7 @@ final class KeyboardObserver: ObservableObject {
 private struct MessageBubble: View {
     let message: ChatMessage
     @Environment(\.accent) private var accent
+    @ObservedObject private var assistant = MusicAssistant.shared
 
     var body: some View {
         VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 10) {
@@ -279,6 +280,20 @@ private struct MessageBubble: View {
             }
             if message.playlist != nil {
                 AssistantPlaylistCard(message: message)
+            }
+            // Ошибка в последнем ответе — повторить тот же вопрос
+            if message.isError, message.id == assistant.messages.last?.id, !assistant.isThinking {
+                Button {
+                    assistant.retryLast()
+                } label: {
+                    Label("Повторить", systemImage: "arrow.clockwise")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(accent)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .glass(cornerRadius: 18)
+                }
+                .buttonStyle(PressableButtonStyle())
             }
         }
         .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)

@@ -133,11 +133,7 @@ final class MusicAssistant: ObservableObject {
             )
             return Self.parse(raw)
         } catch {
-            return ChatMessage(
-                role: .assistant,
-                text: "Не получилось связаться с \(provider.displayName): \(error.localizedDescription). Проверьте ключ в Настройках → ИИ и интернет.",
-                isError: true
-            )
+            return ChatMessage(role: .assistant, text: Self.failureText(error, provider: provider), isError: true)
         }
     }
 
@@ -195,6 +191,36 @@ final class MusicAssistant: ObservableObject {
             }
         }
         return ChatMessage(role: .assistant, text: reply.isEmpty ? "Готово!" : reply, playlist: playlist)
+    }
+
+    /// Что сказать, если ИИ не ответил: перегрузка, ключ, интернет — по-разному
+    private static func failureText(_ error: Error, provider: AIProvider) -> String {
+        let name = provider.displayName
+        if let api = error as? AssistantAPI.APIError {
+            if api.isTransient {
+                return "\(name) сейчас перегружен — у Google и других так бывает по несколько минут. Я повторил запрос и попробовал запасную модель, но ответа нет. Нажмите «Повторить» чуть позже."
+            }
+            if api.isAuth {
+                return "Ключ \(name) не подошёл. Проверьте его в Настройках → ИИ (без лишних пробелов)."
+            }
+            return "\(name) не ответил: \(api.message)"
+        }
+        if error is URLError {
+            return "Нет связи с \(name) — проверьте интернет и нажмите «Повторить»."
+        }
+        return "Не получилось связаться с \(name): \(error.localizedDescription)"
+    }
+
+    /// Повторить последний вопрос, на который пришла ошибка
+    func retryLast() {
+        guard !isThinking, let last = messages.last, last.role == .assistant, last.isError,
+              let question = messages.last(where: { $0.role == .user })?.text else { return }
+        messages.removeLast()
+        if messages.last?.role == .user && messages.last?.text == question {
+            messages.removeLast()
+        }
+        save()
+        send(question)
     }
 
     // MARK: Перенос из Яндекс Музыки
@@ -393,17 +419,58 @@ final class MusicAssistant: ObservableObject {
 enum AssistantAPI {
     struct APIError: LocalizedError {
         let message: String
+        var status: Int = 0
         var errorDescription: String? { message }
+
+        /// Перегрузка или временный сбой — стоит повторить / взять другую модель
+        var isTransient: Bool {
+            if [429, 500, 502, 503, 504, 529].contains(status) { return true }
+            let text = message.lowercased()
+            return ["high demand", "overloaded", "unavailable", "try again later", "rate limit", "resource exhausted"]
+                .contains { text.contains($0) }
+        }
+
+        /// Ключ не подошёл
+        var isAuth: Bool {
+            if status == 401 || status == 403 { return true }
+            let text = message.lowercased()
+            return text.contains("api key") || text.contains("api_key") || text.contains("invalid x-api-key")
+        }
+
+        /// Такой модели нет (или она больше не доступна этому ключу)
+        var isModelMissing: Bool {
+            status == 404 || message.lowercased().contains("is not found") || message.lowercased().contains("not supported")
+        }
+    }
+
+    /// Временный сбой — ещё одна попытка через паузу
+    private static func withRetry(_ attempt: () async throws -> String) async throws -> String {
+        do {
+            return try await attempt()
+        } catch let error as APIError where error.isTransient {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            return try await attempt()
+        }
     }
 
     static func complete(provider: AIProvider, apiKey: String, system: String, history: [(role: String, text: String)]) async throws -> String {
         switch provider {
         case .claude:
-            return try await claude(apiKey: apiKey, system: system, history: history)
+            return try await withRetry { try await claude(apiKey: apiKey, system: system, history: history) }
         case .chatgpt:
-            return try await openAI(apiKey: apiKey, system: system, history: history)
+            return try await withRetry { try await openAI(apiKey: apiKey, system: system, history: history) }
         case .gemini:
-            return try await gemini(apiKey: apiKey, system: system, history: history)
+            // Основная модель (с повтором), при перегрузке или если её нет — запасные
+            var lastError: Error = APIError(message: "нет ответа")
+            for model in [AIProvider.geminiModel] + AIProvider.geminiFallbackModels {
+                do {
+                    return try await withRetry { try await gemini(apiKey: apiKey, model: model, system: system, history: history) }
+                } catch let error as APIError where error.isTransient || error.isModelMissing {
+                    lastError = error
+                    continue
+                }
+            }
+            throw lastError
         }
     }
 
@@ -447,8 +514,8 @@ enum AssistantAPI {
         return text
     }
 
-    private static func gemini(apiKey: String, system: String, history: [(role: String, text: String)]) async throws -> String {
-        var components = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models/\(AIProvider.geminiModel):generateContent")!
+    private static func gemini(apiKey: String, model: String, system: String, history: [(role: String, text: String)]) async throws -> String {
+        var components = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")!
         components.queryItems = [URLQueryItem(name: "key", value: apiKey)]
         var request = URLRequest(url: components.url!)
         request.httpMethod = "POST"
@@ -475,7 +542,7 @@ enum AssistantAPI {
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         guard (200..<300).contains(status) else {
-            throw APIError(message: errorText(json) ?? "ошибка HTTP \(status)")
+            throw APIError(message: errorText(json) ?? "ошибка HTTP \(status)", status: status)
         }
         return json
     }

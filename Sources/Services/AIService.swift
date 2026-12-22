@@ -15,6 +15,8 @@ enum AIProvider: String, CaseIterable {
 
     /// Модели (общие для очистки названий и ассистента)
     static let geminiModel = "gemini-3.5-flash"
+    /// Если основная модель Gemini перегружена или недоступна — по очереди эти
+    static let geminiFallbackModels = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest"]
     static let openAIModel = "gpt-5"
     static let claudeModel = "claude-sonnet-5-5"
 }
