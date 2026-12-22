@@ -321,14 +321,17 @@ struct NowPlayingView: View {
 
                 Spacer()
 
-                Text(sourceTitle(for: track))
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
-                    .foregroundColor(Palette.textPrimary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 14)
-                    .frame(height: 34)
-                    .background(Capsule().fill(.ultraThinMaterial))
-                    .overlay(Capsule().strokeBorder(Palette.glassEdge, lineWidth: 0.6))
+                // Источник — только когда он что-то говорит (радио, волна, эфир, файлы); «YouTube Music» не пишем
+                if let source = sourceTitle(for: track) {
+                    Text(source)
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .foregroundColor(Palette.textPrimary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .frame(height: 34)
+                        .background(Capsule().fill(.ultraThinMaterial))
+                        .overlay(Capsule().strokeBorder(Palette.glassEdge, lineWidth: 0.6))
+                }
 
                 Spacer()
 
@@ -454,14 +457,14 @@ struct NowPlayingView: View {
         }
     }
 
-    private func sourceTitle(for track: PlayerTrack) -> String {
+    private func sourceTitle(for track: PlayerTrack) -> String? {
         if LiveRadio.isLive(track) { return "Прямой эфир" }
         if wave.isActive { return "Моя волна · \(wave.style.title)" }
         if let station = radio.activeStation, radio.isPlaying(station) {
             return "Радио · \(station.title)"
         }
         let name = track.sourceName
-        if name.contains("YouTube") { return "YouTube Music" }
+        if name.contains("YouTube") || name.contains("Apple Music") { return nil }
         if name.contains("Google") { return "Google Диск" }
         if name.contains("Яндекс") { return "Яндекс Диск" }
         if name.contains("Telegram") { return "Telegram" }
