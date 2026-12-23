@@ -132,7 +132,7 @@ struct DownloadsView: View {
         return HStack(spacing: 12) {
             ZStack {
                 Circle()
-                    .stroke(Palette.surfaceStrong, lineWidth: 3)
+                    .stroke(Palette.stroke, lineWidth: 3)
                 Circle()
                     .trim(from: 0, to: CGFloat(max(item.progress, 0.02)))
                     .stroke(accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
@@ -164,7 +164,7 @@ struct DownloadsView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundColor(Palette.textSecondary)
                     .frame(width: 32, height: 32)
-                    .background(Circle().fill(Palette.surfaceStrong))
+                    .background(Circle().fill(Palette.surface))
             }
             .accessibilityLabel("Отменить загрузку")
         }

@@ -6,6 +6,7 @@ struct QueueView: View {
     @ObservedObject private var player = AudioPlayerManager.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accent) private var accent
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         NavigationStack {
@@ -105,7 +106,7 @@ struct QueueView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(player.isShuffleEnabled ? .white : Palette.textPrimary)
                     .frame(width: 34, height: 30)
-                    .background(Capsule().fill(player.isShuffleEnabled ? accent : Palette.surfaceStrong))
+                    .background(Capsule().fill(player.isShuffleEnabled ? colorScheme.selection(accent) : Palette.surfaceStrong))
             }
             .accessibilityLabel("Перемешать")
 
@@ -117,7 +118,7 @@ struct QueueView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(player.repeatMode == .none ? Palette.textPrimary : .white)
                     .frame(width: 34, height: 30)
-                    .background(Capsule().fill(player.repeatMode == .none ? Palette.surfaceStrong : accent))
+                    .background(Capsule().fill(player.repeatMode == .none ? Palette.surfaceStrong : colorScheme.selection(accent)))
             }
             .accessibilityLabel("Повтор")
         }

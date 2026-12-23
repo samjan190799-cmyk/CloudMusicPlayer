@@ -117,7 +117,7 @@ struct AssistantView: View {
                     .font(.system(size: 17, weight: .bold))
                     .foregroundColor(Palette.textPrimary)
                     .frame(width: 44, height: 44)
-                    .glass(cornerRadius: 22)
+                    .controlBackground(cornerRadius: 22)
             }
         }
         .padding(.horizontal, Metrics.screenPadding)
@@ -167,7 +167,7 @@ struct AssistantView: View {
                                 .foregroundColor(Palette.textPrimary)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)
-                                .glass(cornerRadius: 18, shadow: false)
+                                .controlBackground(cornerRadius: 18)
                         }
                         .buttonStyle(PressableButtonStyle())
                     }
@@ -190,14 +190,14 @@ struct AssistantView: View {
                 .onSubmit(send)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-                .glass(cornerRadius: 22, shadow: false)
+                .controlBackground(cornerRadius: 22)
 
             Button(action: send) {
                 Image(systemName: assistant.isThinking ? "hourglass" : "arrow.up")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundColor(.white)
                     .frame(width: 44, height: 44)
-                    .background(Circle().fill(canSend ? accent : Palette.textTertiary))
+                    .background(Circle().fill(canSend ? accent : Palette.disabled))
             }
             .disabled(!canSend)
             .accessibilityLabel("Отправить")
@@ -291,7 +291,7 @@ private struct MessageBubble: View {
                         .foregroundColor(accent)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
-                        .glass(cornerRadius: 18)
+                        .controlBackground(cornerRadius: 18)
                 }
                 .buttonStyle(PressableButtonStyle())
             }
@@ -468,7 +468,7 @@ private struct AssistantPlaylistCard: View {
             .foregroundColor(filled ? .white : Palette.textPrimary)
             .padding(.horizontal, title.isEmpty ? 12 : 16)
             .frame(height: 38)
-            .background(Capsule().fill(filled ? accent : Palette.highlight))
+            .background(Capsule().fill(filled ? accent : Palette.surface))
         }
         .buttonStyle(PressableButtonStyle())
     }

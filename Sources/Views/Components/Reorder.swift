@@ -111,7 +111,8 @@ struct ReorderSheet: View {
                             }
                         }
                         .padding(.vertical, 2)
-                        .listRowBackground(Palette.surfaceStrong)
+                        // Непрозрачно: иначе под поднятой строкой просвечивает соседняя
+                        .listRowBackground(Palette.backgroundRaised.overlay(Palette.surfaceStrong))
                     }
                     .onMove { source, destination in
                         items.move(fromOffsets: source, toOffset: destination)

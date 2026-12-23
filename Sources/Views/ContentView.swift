@@ -34,8 +34,8 @@ struct ContentView: View {
                     Color.clear.frame(height: bottomInset)
                 }
 
-            // Края прокрутки: под строкой состояния и под плавающими панелями — мягкая дымка,
-            // чтобы прокручиваемое не налезало на часы и не просвечивало в щели между плеером и вкладками
+            // Края прокрутки: под строкой состояния и под плавающими панелями содержимое растворяется в фоне,
+            // чтобы не налезало на часы и не просвечивало в щели между плеером и вкладками
             ScrollEdgeFade(bottomHeight: bottomInset)
                 .allowsHitTesting(false)
 
@@ -198,12 +198,13 @@ struct PlaybackErrorBanner: View {
 
 // MARK: - Таб-бар
 
-/// Стеклянная капсула: у выбранной вкладки — подсветка акцентом и подпись
+/// Плавающая капсула: у выбранной вкладки — подпись и заливка (днём чёрная, ночью — акцент)
 struct AppTabBar: View {
     static let height: CGFloat = 64
 
     @ObservedObject private var router = AppRouter.shared
     @Environment(\.accent) private var accent
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 4) {
@@ -230,7 +231,7 @@ struct AppTabBar: View {
                     .frame(height: 46)
                     .background(
                         Capsule()
-                            .fill(isSelected ? accent : Color.clear)
+                            .fill(isSelected ? colorScheme.selection(accent) : Color.clear)
                     )
                     .contentShape(Capsule())
                 }
@@ -248,8 +249,9 @@ struct AppTabBar: View {
 
 // MARK: - Края прокрутки
 
-/// Размытая дымка у верхнего края (строка состояния) и у нижнего (за таб-баром и мини-плеером).
-/// Полупрозрачное стекло, плавно исчезающее к середине экрана, — как край прокрутки в системных приложениях
+/// У верхнего края (строка состояния) и у нижнего (за таб-баром и мини-плеером) содержимое плавно
+/// растворяется в фоне. Фон однотонный, поэтому это просто его цвет: матовое стекло на белом
+/// давало серую полосу, на почти чёрном — светлую
 struct ScrollEdgeFade: View {
     /// Высота плавающих панелей снизу (без системного отступа)
     let bottomHeight: CGFloat
@@ -270,18 +272,14 @@ struct ScrollEdgeFade: View {
     private func fade(from edge: VerticalEdge) -> some View {
         let solid = edge == .top ? UnitPoint.top : UnitPoint.bottom
         let clear = edge == .top ? UnitPoint.bottom : UnitPoint.top
-        return Rectangle()
-            .fill(.ultraThinMaterial)
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: edge == .top ? 0.5 : 0.35),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: solid,
-                    endPoint: clear
-                )
-            )
+        return LinearGradient(
+            stops: [
+                .init(color: Palette.background, location: 0),
+                .init(color: Palette.background, location: edge == .top ? 0.5 : 0.35),
+                .init(color: Palette.background.opacity(0), location: 1)
+            ],
+            startPoint: solid,
+            endPoint: clear
+        )
     }
 }

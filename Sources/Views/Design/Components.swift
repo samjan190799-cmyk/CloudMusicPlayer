@@ -392,12 +392,24 @@ struct EmptyStateView: View {
 
 // MARK: - Поле поиска
 
+/// Стрелка в строке поиска: днём — белый кружок (яркой на экране остаётся главная кнопка), ночью — акцент
+struct SearchArrow: View {
+    @Environment(\.accent) private var accent
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Image(systemName: "arrow.right")
+            .font(.system(size: 14, weight: .bold))
+            .foregroundColor(colorScheme == .dark ? .white : Palette.textPrimary)
+            .frame(width: 34, height: 34)
+            .background(Circle().fill(colorScheme == .dark ? accent : Color.white))
+    }
+}
+
 struct SearchField: View {
     @Binding var text: String
     var placeholder: String = "Поиск"
     var onSubmit: (() -> Void)? = nil
-
-    @Environment(\.accent) private var accent
 
     var body: some View {
         HStack(spacing: 8) {
@@ -424,11 +436,7 @@ struct SearchField: View {
             Button {
                 onSubmit?()
             } label: {
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(accent))
+                SearchArrow()
             }
             .buttonStyle(PressableButtonStyle(scale: 0.9))
             .accessibilityLabel("Найти")
@@ -436,7 +444,7 @@ struct SearchField: View {
         .padding(.leading, 12)
         .padding(.trailing, 6)
         .frame(height: 48)
-        .glass(cornerRadius: 24, shadow: false)
+        .controlBackground(cornerRadius: 24)
     }
 }
 
@@ -448,6 +456,7 @@ struct ChipButton: View {
     let action: () -> Void
 
     @Environment(\.accent) private var accent
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: {
@@ -461,7 +470,7 @@ struct ChipButton: View {
                 .frame(height: 36)
                 .background(
                     Capsule()
-                        .fill(isSelected ? accent : Palette.highlight)
+                        .fill(isSelected ? colorScheme.selection(accent) : Palette.highlight)
                 )
                 .overlay(Capsule().strokeBorder(Palette.glassEdge.opacity(isSelected ? 0 : 1), lineWidth: 0.8))
         }
@@ -551,7 +560,7 @@ struct MediaCard: View {
                         } else {
                             Image(systemName: "play.fill")
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundColor(Palette.textPrimary)
+                                .foregroundColor(Color.black.opacity(0.85))
                                 .offset(x: 1)
                         }
                     }

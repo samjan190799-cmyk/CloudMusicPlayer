@@ -23,7 +23,7 @@ struct AppTextField: View {
         .frame(height: 48)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Palette.surfaceStrong)
+                .fill(Palette.surface)
         )
     }
 }

@@ -381,21 +381,23 @@ private struct LiveGenreChip: View {
     let action: () -> Void
 
     @Environment(\.accent) private var accent
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let selection = colorScheme.selection(accent)
         Button(action: {
             HapticManager.shared.triggerSelection()
             action()
         }) {
             Text(title)
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .foregroundColor(isSelected ? accent : Palette.textSecondary)
+                .foregroundColor(isSelected ? selection : Palette.textSecondary)
                 .padding(.horizontal, 12)
                 .frame(height: 30)
                 .background(
-                    Capsule().fill(isSelected ? accent.opacity(0.15) : Palette.highlight)
+                    Capsule().fill(isSelected ? selection.opacity(0.15) : Palette.highlight)
                 )
-                .overlay(Capsule().strokeBorder(isSelected ? accent.opacity(0.5) : Palette.glassEdge, lineWidth: 0.8))
+                .overlay(Capsule().strokeBorder(isSelected ? selection.opacity(0.5) : Palette.glassEdge, lineWidth: 0.8))
         }
         .buttonStyle(PressableButtonStyle())
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -427,7 +429,7 @@ private struct LiveStationCard: View {
                 .frame(width: 120, height: 120)
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(isActive ? accent : Color.clear, lineWidth: 2.5)
+                        .strokeBorder(isActive ? accent : Palette.stroke, lineWidth: isActive ? 2.5 : 1)
                 )
                 .overlay(alignment: .topLeading) {
                     if isFavorite {

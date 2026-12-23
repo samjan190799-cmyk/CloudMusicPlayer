@@ -4,9 +4,9 @@ import UIKit
 // MARK: - Дизайн-система «Пастель»
 //
 // Светлая и тёмная темы на одних токенах: каждый цвет `Palette` сам меняется вместе с темой.
-// Светлый воздушный фон с мягкими пятнами (мята, лаванда, пудра), матовое стекло вместо плашек,
-// крупные скругления и округлые заголовки. Цвет каждой страницы альбома, плейлиста и плеера
-// берётся из её обложки (`ArtworkPalette`), поэтому у каждого трека — свой экран.
+// Фон однотонный: белый днём, почти чёрный ночью. Крупные скругления и округлые заголовки.
+// Днём объём дают ровная серая заливка и белые плавающие панели с тенью, ночью — матовое стекло.
+// Цвет приходит из обложек (`ArtworkPalette`), поэтому у каждого трека — свой экран.
 
 /// Цвет, который сам меняется вместе с темой (светлая / тёмная)
 func adaptiveColor(light: UIColor, dark: UIColor) -> Color {
@@ -17,29 +17,44 @@ private func rgb(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGF
     UIColor(red: red, green: green, blue: blue, alpha: alpha)
 }
 
+/// Дневная серая заливка. Полупрозрачная, поэтому видна и на белой странице, и на карточке в цвет обложки
+private let dayFill = rgb(0.463, 0.463, 0.502, 0.12)
+
 enum Palette {
     /// Фон приложения: однотонный, без цветных пятен. Светлая тема — белый, тёмная — почти чёрный (OLED)
     static let background = adaptiveColor(light: .white, dark: rgb(0.012, 0.012, 0.02))
     /// Непрозрачная поверхность (листы, баннеры)
     static let backgroundRaised = adaptiveColor(light: .white, dark: rgb(0.065, 0.067, 0.085))
-    /// Стекло карточек поверх фона
-    static let surface = adaptiveColor(light: UIColor(white: 1, alpha: 0.62), dark: UIColor(white: 1, alpha: 0.055))
-    /// Плотная поверхность: поля, второстепенные кнопки, чипы
-    static let surfaceStrong = adaptiveColor(light: UIColor(white: 1, alpha: 0.9), dark: rgb(0.115, 0.118, 0.145))
-    /// Подложка выделенного: текущий трек в списке, невыбранный чип
-    static let highlight = adaptiveColor(light: UIColor(white: 1, alpha: 0.72), dark: UIColor(white: 1, alpha: 0.075))
+    /// Плитка, поле или кнопка внутри карточки: днём — белая на серой карточке
+    static let surface = adaptiveColor(light: .white, dark: UIColor(white: 1, alpha: 0.075))
+    /// Кнопки и строки прямо на странице: днём — серые, белые на белом фоне не видны
+    static let surfaceStrong = adaptiveColor(light: dayFill, dark: rgb(0.115, 0.118, 0.145))
+    /// Невыбранный чип, заглушки загрузки, подложка текущего трека, пока цвет его обложки не найден
+    static let highlight = adaptiveColor(light: dayFill, dark: UIColor(white: 1, alpha: 0.075))
     /// Тонкие разделители
     static let stroke = adaptiveColor(light: UIColor(white: 0, alpha: 0.07), dark: UIColor(white: 1, alpha: 0.075))
-    /// Светлая кромка стекла
-    static let glassEdge = adaptiveColor(light: UIColor(white: 0, alpha: 0.09), dark: UIColor(white: 1, alpha: 0.09))
-    /// Вуаль стекла поверх размытия
-    static let glassFill = adaptiveColor(light: UIColor(white: 0, alpha: 0.03), dark: UIColor(white: 1, alpha: 0.025))
-    /// Мягкая тень под стеклом
+    /// Кромка карточек и чипов: ночью — светлая, днём её нет, хватает заливки
+    static let glassEdge = adaptiveColor(light: .clear, dark: UIColor(white: 1, alpha: 0.09))
+    /// Кант круглых фото исполнителей: отделяет фото от цветного ореола
+    static let avatarRing = adaptiveColor(light: .white, dark: UIColor(white: 1, alpha: 0.09))
+    /// Заливка карточек: днём — ровный светло-серый, ночью — вуаль поверх размытия
+    static let glassFill = adaptiveColor(light: rgb(0.961, 0.961, 0.969), dark: UIColor(white: 1, alpha: 0.025))
+    /// Тень под обложками
     static let shadow = adaptiveColor(light: rgb(0.22, 0.24, 0.38, 0.12), dark: UIColor(white: 0, alpha: 0.45))
 
+    // Плавающие панели (таб-бар, мини-плеер, уведомления): днём белые с тенью, ночью — то же стекло
+    static let panelFill = adaptiveColor(light: UIColor(white: 1, alpha: 0.92), dark: UIColor(white: 1, alpha: 0.025))
+    static let panelEdge = adaptiveColor(light: UIColor(white: 0, alpha: 0.05), dark: UIColor(white: 1, alpha: 0.09))
+    static let panelShadow = adaptiveColor(light: rgb(0.06, 0.07, 0.11, 0.15), dark: UIColor(white: 0, alpha: 0.45))
+    /// Короткая тень у самого края — без неё белая панель на белом фоне расплывается
+    static let panelContactShadow = adaptiveColor(light: rgb(0.06, 0.07, 0.11, 0.07), dark: .clear)
+
+    // Днём контраст всех трёх — не ниже 4,5:1 и на белом фоне, и на серых полях и карточках
     static let textPrimary = adaptiveColor(light: rgb(0.09, 0.095, 0.12), dark: rgb(0.96, 0.965, 0.98))
-    static let textSecondary = adaptiveColor(light: rgb(0.36, 0.37, 0.44), dark: rgb(0.70, 0.71, 0.78))
-    static let textTertiary = adaptiveColor(light: rgb(0.58, 0.60, 0.67), dark: rgb(0.48, 0.50, 0.58))
+    static let textSecondary = adaptiveColor(light: rgb(0.295, 0.302, 0.361), dark: rgb(0.70, 0.71, 0.78))
+    static let textTertiary = adaptiveColor(light: rgb(0.41, 0.418, 0.475), dark: rgb(0.48, 0.50, 0.58))
+    /// Кнопка, которую сейчас нельзя нажать (на ней белый значок)
+    static let disabled = adaptiveColor(light: rgb(0.76, 0.77, 0.80), dark: rgb(0.48, 0.50, 0.58))
 
     static let danger = adaptiveColor(light: rgb(0.86, 0.25, 0.29), dark: rgb(1.0, 0.42, 0.45))
     static let success = adaptiveColor(light: rgb(0.11, 0.62, 0.43), dark: rgb(0.30, 0.82, 0.60))
@@ -110,7 +125,7 @@ enum AccentTheme: String, CaseIterable, Identifiable {
     /// Достаточно глубокие оттенки: на них читается белый текст; в тёмной теме — чуть светлее
     var color: Color {
         switch self {
-        case .coral: return adaptiveColor(light: rgb(0.90, 0.42, 0.36), dark: rgb(0.94, 0.48, 0.41))
+        case .coral: return adaptiveColor(light: rgb(0.875, 0.318, 0.251), dark: rgb(0.94, 0.48, 0.41))
         case .violet: return adaptiveColor(light: rgb(0.49, 0.40, 0.90), dark: rgb(0.58, 0.50, 0.96))
         case .mint: return adaptiveColor(light: rgb(0.13, 0.62, 0.52), dark: rgb(0.20, 0.70, 0.58))
         case .sky: return adaptiveColor(light: rgb(0.20, 0.52, 0.92), dark: rgb(0.30, 0.60, 0.97))
@@ -131,6 +146,14 @@ extension EnvironmentValues {
     var accent: Color {
         get { self[AccentColorKey.self] }
         set { self[AccentColorKey.self] = newValue }
+    }
+}
+
+extension ColorScheme {
+    /// Цвет выбранного (вкладка, чип, плитка): днём — чёрный, чтобы яркой на экране
+    /// оставалась одна главная кнопка, ночью — акцент. Текст на нём белый
+    func selection(_ accent: Color) -> Color {
+        self == .dark ? accent : Palette.textPrimary
     }
 }
 
@@ -214,32 +237,68 @@ struct Eyebrow: View {
 
 // MARK: - Стекло
 
-/// Матовое стекло: размытие, белая вуаль и светлая кромка.
+/// Ночью — матовое стекло: размытие, вуаль и светлая кромка. Днём размывать нечего (фон белый,
+/// и стекло выходило грязно-серым), поэтому карточки и поля залиты ровным серым, а панели — белые.
 /// Тень — только у того, что парит над экраном (таб-бар, мини-плеер, уведомления): карточки на странице
-/// плоские — их отделяют стекло и кромка, а стопка карточек с тенями сливалась в серые разводы
+/// плоские, стопка карточек с тенями сливалась в серые разводы
 private struct GlassModifier: ViewModifier {
+    enum Role {
+        /// Карточка на странице
+        case card
+        /// Поле или второстепенная кнопка на странице — днём чуть темнее карточки
+        case control
+        /// Плавающая панель поверх содержимого
+        case floating
+    }
+
     let cornerRadius: CGFloat
     var tint: Color? = nil
-    var shadow: Bool = false
+    var role: Role = .card
+
+    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         return content
-            .background(
-                shape
-                    .fill(.ultraThinMaterial)
-                    .overlay(shape.fill(Palette.glassFill))
-                    .overlay(shape.fill((tint ?? Color.clear).opacity(0.22)))
-                    .shadow(color: shadow ? Palette.shadow : .clear, radius: 16, x: 0, y: 6)
-            )
-            .overlay(shape.strokeBorder(Palette.glassEdge, lineWidth: 0.8))
+            .background(backdrop(shape))
+            .overlay(shape.strokeBorder(role == .floating ? Palette.panelEdge : Palette.glassEdge, lineWidth: 0.8))
+    }
+
+    @ViewBuilder
+    private func backdrop(_ shape: RoundedRectangle) -> some View {
+        if role == .floating {
+            frosted(shape, fill: Palette.panelFill)
+                .shadow(color: Palette.panelContactShadow, radius: 1.5, x: 0, y: 1)
+                .shadow(color: Palette.panelShadow, radius: 18, x: 0, y: 10)
+        } else if colorScheme == .dark {
+            frosted(shape, fill: Palette.glassFill)
+        } else if let tint = tint {
+            // Карточка в цвет обложки: пастель по белому, по серому она выглядела бы грязной
+            shape
+                .fill(Color.white)
+                .overlay(shape.fill(tint.opacity(0.4)))
+        } else {
+            shape.fill(role == .control ? Palette.highlight : Palette.glassFill)
+        }
+    }
+
+    private func frosted(_ shape: RoundedRectangle, fill: Color) -> some View {
+        shape
+            .fill(.ultraThinMaterial)
+            .overlay(shape.fill(fill))
+            .overlay(shape.fill((tint ?? Color.clear).opacity(0.22)))
     }
 }
 
 extension View {
-    /// Карточка из матового стекла. `shadow: true` — для плавающих панелей поверх экрана
+    /// Карточка на странице. `shadow: true` — для плавающих панелей поверх экрана
     func glass(cornerRadius: CGFloat = Metrics.cardRadius, tint: Color? = nil, shadow: Bool = false) -> some View {
-        modifier(GlassModifier(cornerRadius: cornerRadius, tint: tint, shadow: shadow))
+        modifier(GlassModifier(cornerRadius: cornerRadius, tint: tint, role: shadow ? .floating : .card))
+    }
+
+    /// Поле ввода или второстепенная кнопка прямо на странице (внутри карточки — `Palette.surface`)
+    func controlBackground(cornerRadius: CGFloat) -> some View {
+        modifier(GlassModifier(cornerRadius: cornerRadius, role: .control))
     }
 
     /// Стеклянная карточка (общий фон блоков)
@@ -339,7 +398,7 @@ struct PrimaryCapsuleButtonStyle: ButtonStyle {
     }
 }
 
-/// Второстепенная кнопка: стеклянная капсула
+/// Второстепенная кнопка: серая капсула днём, стеклянная ночью
 struct SecondaryCapsuleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -348,7 +407,7 @@ struct SecondaryCapsuleButtonStyle: ButtonStyle {
             .padding(.horizontal, 20)
             .frame(height: 48)
             .frame(maxWidth: .infinity)
-            .glass(cornerRadius: 24, shadow: false)
+            .controlBackground(cornerRadius: 24)
             .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
             .opacity(configuration.isPressed ? 0.85 : 1.0)
             .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)

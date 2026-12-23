@@ -134,15 +134,7 @@ struct TrackPlaqueOverlay: View {
         .padding(.horizontal, 22)
         .padding(.vertical, 14)
         .frame(maxWidth: 340)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Palette.glassEdge, lineWidth: 0.8)
-        )
-        .shadow(color: Palette.shadow, radius: 14, x: 0, y: 8)
+        .glass(cornerRadius: 10, shadow: true)
         .accessibilityElement(children: .combine)
     }
 

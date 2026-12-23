@@ -6,6 +6,7 @@ struct SurpriseSetupView: View {
     @ObservedObject private var surprise = SurpriseCenter.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accent) private var accent
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var title = ""
     @State private var message = ""
@@ -91,7 +92,7 @@ struct SurpriseSetupView: View {
                             .frame(minHeight: 150)
                     }
                     .padding(10)
-                    .glass(cornerRadius: 18)
+                    .controlBackground(cornerRadius: 18)
                 }
 
                 field("Подпись", placeholder: "Например: Твой брат", text: $signature)
@@ -114,7 +115,7 @@ struct SurpriseSetupView: View {
                                 .frame(height: 64)
                                 .background(
                                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .fill(effect == option ? accent : Palette.textTertiary.opacity(0.12))
+                                        .fill(effect == option ? colorScheme.selection(accent) : Palette.highlight)
                                 )
                             }
                             .buttonStyle(PressableButtonStyle())
@@ -202,7 +203,7 @@ struct SurpriseSetupView: View {
             TextField(placeholder, text: text)
                 .font(.appBody)
                 .padding(14)
-                .glass(cornerRadius: 18)
+                .controlBackground(cornerRadius: 18)
         }
     }
 }

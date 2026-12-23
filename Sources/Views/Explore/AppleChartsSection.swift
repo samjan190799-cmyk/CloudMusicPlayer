@@ -79,7 +79,7 @@ struct AppleChartsSection<Fallback: View>: View {
             .padding(.horizontal, 14)
             .frame(height: 52)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.surfaceStrong))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.glassEdge, lineWidth: 0.8))
             .padding(.horizontal, Metrics.screenPadding)
         }
         .buttonStyle(PressableButtonStyle(scale: 0.98))

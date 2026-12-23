@@ -357,7 +357,8 @@ struct MusicItemCard: View {
                     Spacer(minLength: 0)
                     Image(systemName: "play.fill")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(Palette.textPrimary)
+                        // Кружок белый в обеих темах, поэтому и значок в обеих тёмный
+                        .foregroundColor(Color.black.opacity(0.85))
                         .offset(x: 1)
                         .frame(width: 28, height: 28)
                         .background(Circle().fill(Color.white))
@@ -380,7 +381,7 @@ struct MusicItemCard: View {
     private var roundCard: some View {
         VStack(alignment: .center, spacing: 9) {
             artworkView(cornerRadius: width / 2, width: width, height: width)
-                .overlay(Circle().strokeBorder(Palette.glassEdge, lineWidth: 3))
+                .overlay(Circle().strokeBorder(Palette.avatarRing, lineWidth: 3))
                 .background(
                     Circle()
                         .fill((palette?.soft ?? Color.clear).opacity(0.9))

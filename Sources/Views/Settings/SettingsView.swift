@@ -30,6 +30,7 @@ struct SettingsView: View {
     @AppStorage("anthropicApiKey") private var anthropicApiKey = ""
 
     @Environment(\.accent) private var accent
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var showClearDownloads = false
     @State private var showClearHistory = false
@@ -131,7 +132,7 @@ struct SettingsView: View {
                             .frame(height: 74)
                             .background(
                                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .fill(isSelected ? accent : Palette.highlight)
+                                    .fill(isSelected ? colorScheme.selection(accent) : Palette.surface)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 18, style: .continuous)

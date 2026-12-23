@@ -9,6 +9,7 @@ struct EqualizerView: View {
 
     @ObservedObject private var equalizer = Equalizer.shared
     @Environment(\.accent) private var accent
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     /// Пока тянется полоса, страница не прокручивается
@@ -107,7 +108,7 @@ struct EqualizerView: View {
                 .frame(height: 40)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(isSelected ? accent : Palette.surface)
+                        .fill(isSelected ? colorScheme.selection(accent) : Palette.surface)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)

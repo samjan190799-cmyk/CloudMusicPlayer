@@ -9,7 +9,6 @@ struct HomeView: View {
     @ObservedObject private var status = PlaybackStatus.shared
     @ObservedObject private var artwork = NowPlayingArtwork.shared
     @AppStorage("dynamicPlayerColor") private var dynamicColor = true
-    @Environment(\.accent) private var accent
 
     @ObservedObject private var order = CustomOrder.shared
 
@@ -177,7 +176,7 @@ struct HomeView: View {
         }
     }
 
-    /// Стеклянная строка поиска — ведёт на вкладку «Поиск»
+    /// Строка поиска — ведёт на вкладку «Поиск»
     private var searchPill: some View {
         Button {
             AppRouter.shared.select(.search)
@@ -190,16 +189,12 @@ struct HomeView: View {
                     .font(.appBody)
                     .foregroundColor(Palette.textTertiary)
                 Spacer()
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(accent))
+                SearchArrow()
             }
             .padding(.leading, 16)
             .padding(.trailing, 6)
             .frame(height: 48)
-            .glass(cornerRadius: 24, shadow: false)
+            .controlBackground(cornerRadius: 24)
         }
         .buttonStyle(PressableButtonStyle(scale: 0.98))
         .padding(.horizontal, Metrics.screenPadding)

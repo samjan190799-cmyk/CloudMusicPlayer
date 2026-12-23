@@ -853,7 +853,7 @@ private struct ChartCard: View {
                         } else {
                             Image(systemName: "play.fill")
                                 .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(Palette.textPrimary)
+                                .foregroundColor(Color.black.opacity(0.85))
                                 .offset(x: 1)
                         }
                     }

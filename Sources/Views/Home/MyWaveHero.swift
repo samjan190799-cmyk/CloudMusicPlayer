@@ -101,7 +101,7 @@ struct MyWaveHero: View {
                         .frame(width: 56, height: 56)
                     if wave.isLoading {
                         ProgressView()
-                            .tint(Palette.textPrimary)
+                            .tint(Color.black.opacity(0.85))
                     } else {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 20, weight: .bold))
