@@ -19,21 +19,22 @@ private func rgb(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGF
 
 enum Palette {
     /// Основа фона (под пастельными пятнами)
-    static let background = adaptiveColor(light: rgb(0.957, 0.960, 0.976), dark: rgb(0.051, 0.055, 0.075))
+    // Тёмная тема — почти чёрная (OLED): раньше фон был тёмно-серым, «недостаточно тёмным»
+    static let background = adaptiveColor(light: rgb(0.957, 0.960, 0.976), dark: rgb(0.012, 0.012, 0.02))
     /// Непрозрачная поверхность (листы, баннеры)
-    static let backgroundRaised = adaptiveColor(light: .white, dark: rgb(0.10, 0.105, 0.13))
+    static let backgroundRaised = adaptiveColor(light: .white, dark: rgb(0.065, 0.067, 0.085))
     /// Стекло карточек поверх фона
-    static let surface = adaptiveColor(light: UIColor(white: 1, alpha: 0.62), dark: UIColor(white: 1, alpha: 0.07))
+    static let surface = adaptiveColor(light: UIColor(white: 1, alpha: 0.62), dark: UIColor(white: 1, alpha: 0.055))
     /// Плотная поверхность: поля, второстепенные кнопки, чипы
-    static let surfaceStrong = adaptiveColor(light: UIColor(white: 1, alpha: 0.9), dark: rgb(0.17, 0.175, 0.21))
+    static let surfaceStrong = adaptiveColor(light: UIColor(white: 1, alpha: 0.9), dark: rgb(0.115, 0.118, 0.145))
     /// Подложка выделенного: текущий трек в списке, невыбранный чип
-    static let highlight = adaptiveColor(light: UIColor(white: 1, alpha: 0.72), dark: UIColor(white: 1, alpha: 0.09))
+    static let highlight = adaptiveColor(light: UIColor(white: 1, alpha: 0.72), dark: UIColor(white: 1, alpha: 0.075))
     /// Тонкие разделители
-    static let stroke = adaptiveColor(light: UIColor(white: 0, alpha: 0.07), dark: UIColor(white: 1, alpha: 0.09))
+    static let stroke = adaptiveColor(light: UIColor(white: 0, alpha: 0.07), dark: UIColor(white: 1, alpha: 0.075))
     /// Светлая кромка стекла
-    static let glassEdge = adaptiveColor(light: UIColor(white: 1, alpha: 0.85), dark: UIColor(white: 1, alpha: 0.12))
+    static let glassEdge = adaptiveColor(light: UIColor(white: 1, alpha: 0.85), dark: UIColor(white: 1, alpha: 0.09))
     /// Вуаль стекла поверх размытия
-    static let glassFill = adaptiveColor(light: UIColor(white: 1, alpha: 0.42), dark: UIColor(white: 1, alpha: 0.04))
+    static let glassFill = adaptiveColor(light: UIColor(white: 1, alpha: 0.42), dark: UIColor(white: 1, alpha: 0.025))
     /// Мягкая тень под стеклом
     static let shadow = adaptiveColor(light: rgb(0.22, 0.24, 0.38, 0.12), dark: UIColor(white: 0, alpha: 0.45))
 
@@ -45,9 +46,9 @@ enum Palette {
     static let success = adaptiveColor(light: rgb(0.11, 0.62, 0.43), dark: rgb(0.30, 0.82, 0.60))
 
     // Пятна фона по умолчанию: пастель днём, глубокие тона ночью
-    static let mint = adaptiveColor(light: rgb(0.74, 0.93, 0.89), dark: rgb(0.06, 0.26, 0.25))
-    static let lavender = adaptiveColor(light: rgb(0.84, 0.80, 0.98), dark: rgb(0.19, 0.15, 0.40))
-    static let blush = adaptiveColor(light: rgb(0.98, 0.86, 0.91), dark: rgb(0.32, 0.11, 0.24))
+    static let mint = adaptiveColor(light: rgb(0.74, 0.93, 0.89), dark: rgb(0.025, 0.12, 0.115))
+    static let lavender = adaptiveColor(light: rgb(0.84, 0.80, 0.98), dark: rgb(0.09, 0.07, 0.2))
+    static let blush = adaptiveColor(light: rgb(0.98, 0.86, 0.91), dark: rgb(0.15, 0.045, 0.11))
 }
 
 // MARK: - Тема оформления
@@ -196,6 +197,8 @@ struct AppBackground: View {
     /// Палитра обложки: страница альбома, плейлиста или канала окрашивается в «свой» цвет
     var palette: ArtworkPalette? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         let first = palette?.soft ?? Palette.mint
         let second = palette?.wash ?? Palette.lavender
@@ -225,7 +228,8 @@ struct AppBackground: View {
         Circle()
             .fill(
                 RadialGradient(
-                    colors: [color.opacity(0.85), color.opacity(0)],
+                    // Ночью пятна вдвое слабее — фон остаётся почти чёрным
+                    colors: [color.opacity(colorScheme == .dark ? 0.45 : 0.85), color.opacity(0)],
                     center: .center,
                     startRadius: 0,
                     endRadius: diameter / 2

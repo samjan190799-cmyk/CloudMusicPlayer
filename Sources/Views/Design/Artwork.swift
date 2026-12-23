@@ -205,10 +205,11 @@ struct ArtworkPalette: Equatable {
         if sat < 0.1 {
             let h: CGFloat = 0.68
             return ArtworkPalette(
-                wash: both(ui(h, 0.03, 0.97), ui(h, 0.12, 0.15)),
-                soft: both(ui(h, 0.08, 0.9), ui(h, 0.14, 0.3)),
-                tint: Color(ui(h, 0.1, 0.62)),
-                deep: Color(ui(h, 0.14, 0.34)),
+                wash: both(ui(h, 0.03, 0.97), ui(h, 0.12, 0.08)),
+                soft: both(ui(h, 0.08, 0.9), ui(h, 0.14, 0.18)),
+                // Плеер ночью темнее, чем днём
+                tint: both(ui(h, 0.1, 0.62), ui(h, 0.1, 0.38)),
+                deep: both(ui(h, 0.14, 0.34), ui(h, 0.14, 0.14)),
                 accent: both(ui(h, 0.18, 0.42), ui(h, 0.16, 0.7)),
                 contrast: Color(ui(h, 0.06, 0.97)),
                 ink: both(ui(h, 0.12, 0.24), ui(h, 0.06, 0.9)),
@@ -216,10 +217,11 @@ struct ArtworkPalette: Equatable {
             )
         }
         return ArtworkPalette(
-            wash: both(ui(hue, min(sat, 0.5) * 0.28, 0.97), ui(hue, min(sat, 0.5) * 0.55, 0.16)),
-            soft: both(ui(hue, min(sat, 0.6) * 0.55, 0.93), ui(hue, min(sat, 0.6) * 0.6, 0.34)),
-            tint: Color(ui(hue, min(max(sat * 0.75, 0.26), 0.48), 0.7)),
-            deep: Color(ui(hue, min(max(sat * 0.8, 0.3), 0.55), 0.4)),
+            wash: both(ui(hue, min(sat, 0.5) * 0.28, 0.97), ui(hue, min(sat, 0.5) * 0.55, 0.085)),
+            soft: both(ui(hue, min(sat, 0.6) * 0.55, 0.93), ui(hue, min(sat, 0.6) * 0.6, 0.2)),
+            // Плеер и страницы альбомов ночью — заметно темнее (раньше были как днём)
+            tint: both(ui(hue, min(max(sat * 0.75, 0.26), 0.48), 0.7), ui(hue, min(max(sat * 0.75, 0.26), 0.48), 0.42)),
+            deep: both(ui(hue, min(max(sat * 0.8, 0.3), 0.55), 0.4), ui(hue, min(max(sat * 0.8, 0.3), 0.55), 0.17)),
             accent: both(ui(hue, min(max(sat, 0.45), 0.66), 0.56), ui(hue, min(max(sat, 0.4), 0.6), 0.7)),
             contrast: Color(ui(hue, min(max(sat * 0.4, 0.14), 0.3), 0.97)),
             ink: both(ui(hue, min(max(sat, 0.3), 0.5), 0.26), ui(hue, 0.16, 0.92)),
