@@ -18,22 +18,22 @@ private func rgb(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGF
 }
 
 enum Palette {
-    /// Фон приложения: однотонный, без цветных пятен. Светлая тема — белый, тёмная — тёмно-серый
-    static let background = adaptiveColor(light: .white, dark: UIColor(white: 0.06, alpha: 1))
+    /// Фон приложения: однотонный, без цветных пятен. Светлая тема — белый, тёмная — почти чёрный (OLED)
+    static let background = adaptiveColor(light: .white, dark: rgb(0.012, 0.012, 0.02))
     /// Непрозрачная поверхность (листы, баннеры)
-    static let backgroundRaised = adaptiveColor(light: .white, dark: UIColor(white: 0.11, alpha: 1))
+    static let backgroundRaised = adaptiveColor(light: .white, dark: rgb(0.065, 0.067, 0.085))
     /// Стекло карточек поверх фона
-    static let surface = adaptiveColor(light: UIColor(white: 1, alpha: 0.62), dark: UIColor(white: 1, alpha: 0.07))
+    static let surface = adaptiveColor(light: UIColor(white: 1, alpha: 0.62), dark: UIColor(white: 1, alpha: 0.055))
     /// Плотная поверхность: поля, второстепенные кнопки, чипы
-    static let surfaceStrong = adaptiveColor(light: UIColor(white: 1, alpha: 0.9), dark: rgb(0.17, 0.175, 0.21))
+    static let surfaceStrong = adaptiveColor(light: UIColor(white: 1, alpha: 0.9), dark: rgb(0.115, 0.118, 0.145))
     /// Подложка выделенного: текущий трек в списке, невыбранный чип
-    static let highlight = adaptiveColor(light: UIColor(white: 1, alpha: 0.72), dark: UIColor(white: 1, alpha: 0.09))
+    static let highlight = adaptiveColor(light: UIColor(white: 1, alpha: 0.72), dark: UIColor(white: 1, alpha: 0.075))
     /// Тонкие разделители
-    static let stroke = adaptiveColor(light: UIColor(white: 0, alpha: 0.07), dark: UIColor(white: 1, alpha: 0.09))
+    static let stroke = adaptiveColor(light: UIColor(white: 0, alpha: 0.07), dark: UIColor(white: 1, alpha: 0.075))
     /// Светлая кромка стекла
-    static let glassEdge = adaptiveColor(light: UIColor(white: 0, alpha: 0.09), dark: UIColor(white: 1, alpha: 0.12))
+    static let glassEdge = adaptiveColor(light: UIColor(white: 0, alpha: 0.09), dark: UIColor(white: 1, alpha: 0.09))
     /// Вуаль стекла поверх размытия
-    static let glassFill = adaptiveColor(light: UIColor(white: 0, alpha: 0.03), dark: UIColor(white: 1, alpha: 0.04))
+    static let glassFill = adaptiveColor(light: UIColor(white: 0, alpha: 0.03), dark: UIColor(white: 1, alpha: 0.025))
     /// Мягкая тень под стеклом
     static let shadow = adaptiveColor(light: rgb(0.22, 0.24, 0.38, 0.12), dark: UIColor(white: 0, alpha: 0.45))
 
@@ -43,11 +43,6 @@ enum Palette {
 
     static let danger = adaptiveColor(light: rgb(0.86, 0.25, 0.29), dark: rgb(1.0, 0.42, 0.45))
     static let success = adaptiveColor(light: rgb(0.11, 0.62, 0.43), dark: rgb(0.30, 0.82, 0.60))
-
-    // Пятна фона по умолчанию: пастель днём, глубокие тона ночью
-    static let mint = adaptiveColor(light: rgb(0.74, 0.93, 0.89), dark: rgb(0.06, 0.26, 0.25))
-    static let lavender = adaptiveColor(light: rgb(0.84, 0.80, 0.98), dark: rgb(0.19, 0.15, 0.40))
-    static let blush = adaptiveColor(light: rgb(0.98, 0.86, 0.91), dark: rgb(0.32, 0.11, 0.24))
 }
 
 // MARK: - Тема оформления
