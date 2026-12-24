@@ -37,13 +37,20 @@ enum TrackActions {
                 started += 1
             }
         }
+        announceDownloads(started: started, inProgress: tracks.contains { DownloadManager.shared.activeDownloads[$0.id] != nil })
+        return started
+    }
+
+    /// Сообщение после «Скачать всё»: сколько песен пошло в загрузку и где за ними следить
+    static func announceDownloads(started: Int, inProgress: Bool) {
         if started > 0 {
             HapticManager.shared.triggerNotification(type: .success)
-            AppRouter.shared.showToast("Скачиваем \(Formatters.tracks(started))", icon: "arrow.down.circle.fill")
+            AppRouter.shared.showToast("Скачиваем \(Formatters.tracks(started)) — смотрите Медиатека → Скачанное", icon: "arrow.down.circle.fill")
+        } else if inProgress {
+            AppRouter.shared.showToast("Уже скачиваем — смотрите Медиатека → Скачанное", icon: "arrow.down.circle.fill")
         } else {
             AppRouter.shared.showToast("Всё уже скачано", icon: "checkmark.circle.fill")
         }
-        return started
     }
 
     /// Запускает загрузку. Возвращает false, если источник не поддерживает скачивание.

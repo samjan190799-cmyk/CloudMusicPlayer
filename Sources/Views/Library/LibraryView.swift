@@ -20,6 +20,8 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 /// Разделы медиатеки
 enum LibrarySection: String, CaseIterable, Identifiable {
     case songs
+    /// Второй по счёту, чтобы чип был виден без прокрутки
+    case downloads
     case albums
     case artists
     case playlists
@@ -29,6 +31,7 @@ enum LibrarySection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .songs: return "Песни"
+        case .downloads: return "Скачанное"
         case .albums: return "Альбомы"
         case .artists: return "Исполнители"
         case .playlists: return "Плейлисты"
@@ -84,6 +87,8 @@ struct LibraryView: View {
                     switch section {
                     case .songs:
                         songsSection(librarySongs(tracks))
+                    case .downloads:
+                        downloadsSection
                     case .albums:
                         albumsSection
                     case .artists:
@@ -175,10 +180,7 @@ struct LibraryView: View {
 
     /// Файлы на устройстве + избранное, которого ещё нет на устройстве (как «Медиатека» в Apple Music)
     private func librarySongs(_ tracks: [LocalTrack]) -> [LibrarySong] {
-        var songs = tracks.map { track in
-            LibrarySong(id: track.id, display: track.display, artwork: track.artworkKey,
-                        player: track.toPlayerTrack(), addedAt: track.addedAt, local: track)
-        }
+        var songs = tracks.map(librarySong)
         let localIDs = Set(tracks.map { $0.id })
         let favorites = playlists.playlists.first { $0.id == PlaylistManager.favoritesUUID }?.tracks ?? []
         // Избранное добавляется в конец списка — новые получают более позднюю «дату»
@@ -188,6 +190,11 @@ struct LibraryView: View {
                                      player: track.toPlayerTrack(), addedAt: base.addingTimeInterval(Double(index)), local: nil))
         }
         return songs
+    }
+
+    private func librarySong(_ track: LocalTrack) -> LibrarySong {
+        LibrarySong(id: track.id, display: track.display, artwork: track.artworkKey,
+                    player: track.toPlayerTrack(), addedAt: track.addedAt, local: track)
     }
 
     private func filteredSorted(_ tracks: [LibrarySong]) -> [LibrarySong] {
@@ -233,49 +240,55 @@ struct LibraryView: View {
                 showImporter = true
             }
         } else {
-            let visible = filteredSorted(tracks)
-            let queue = visible.map { $0.player }
+            songList(tracks, placeholder: "Поиск в медиатеке")
+        }
+    }
 
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 10) {
-                    SearchField(text: $searchText, placeholder: "Поиск в медиатеке")
-                    galleryToggle
-                    sortMenu
+    /// Поиск, сортировка, «Слушать» и сами песни. `showsSize` — сколько места занимает каждая и все вместе
+    private func songList(_ tracks: [LibrarySong], placeholder: String, showsSize: Bool = false) -> some View {
+        let visible = filteredSorted(tracks)
+        let queue = visible.map { $0.player }
+        let size = visible.reduce(Int64(0)) { $0 + ($1.local?.size ?? 0) }
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                SearchField(text: $searchText, placeholder: placeholder)
+                galleryToggle
+                sortMenu
+            }
+            .padding(.horizontal, Metrics.screenPadding)
+
+            if searchText.isEmpty {
+                PlayShuffleButtons {
+                    AudioPlayerManager.shared.playInOrder(queue)
+                } onShuffle: {
+                    AudioPlayerManager.shared.playShuffled(queue)
                 }
                 .padding(.horizontal, Metrics.screenPadding)
+            }
 
-                if searchText.isEmpty {
-                    PlayShuffleButtons {
-                        AudioPlayerManager.shared.playInOrder(queue)
-                    } onShuffle: {
-                        AudioPlayerManager.shared.playShuffled(queue)
-                    }
-                    .padding(.horizontal, Metrics.screenPadding)
-                }
+            Text(Formatters.tracks(visible.count) + (showsSize ? " · \(Formatters.bytes(size)) на iPhone" : ""))
+                .font(.appCaption)
+                .foregroundColor(Palette.textTertiary)
+                .padding(.horizontal, Metrics.screenPadding)
 
-                Text(Formatters.tracks(visible.count))
-                    .font(.appCaption)
-                    .foregroundColor(Palette.textTertiary)
-                    .padding(.horizontal, Metrics.screenPadding)
-
-                if visible.isEmpty {
-                    EmptyStateView(
-                        icon: "magnifyingglass",
-                        title: "Ничего не найдено",
-                        message: "Попробуйте другое название или исполнителя."
-                    )
-                } else if galleryMode {
-                    galleryGrid(visible, queue: queue)
-                } else {
-                    LazyVStack(spacing: 2) {
-                        ForEach(Array(visible.enumerated()), id: \.element.id) { index, song in
-                            libraryRow(song) {
-                                TrackActions.playOrToggle(queue[index], in: queue)
-                            }
+            if visible.isEmpty {
+                EmptyStateView(
+                    icon: "magnifyingglass",
+                    title: "Ничего не найдено",
+                    message: "Попробуйте другое название или исполнителя."
+                )
+            } else if galleryMode {
+                galleryGrid(visible, queue: queue)
+            } else {
+                LazyVStack(spacing: 2) {
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, song in
+                        libraryRow(song, showsSize: showsSize) {
+                            TrackActions.playOrToggle(queue[index], in: queue)
                         }
                     }
-                    .padding(.horizontal, Metrics.screenPadding)
                 }
+                .padding(.horizontal, Metrics.screenPadding)
             }
         }
     }
@@ -344,8 +357,9 @@ struct LibraryView: View {
         .accessibilityLabel("Сортировка")
     }
 
-    private func libraryRow(_ song: LibrarySong, onPlay: @escaping () -> Void) -> some View {
+    private func libraryRow(_ song: LibrarySong, showsSize: Bool, onPlay: @escaping () -> Void) -> some View {
         let playerTrack = song.player
+        let size = showsSize ? song.local.map { " · " + Formatters.bytes($0.size) } : nil
         let isDeviceMusic = song.local?.relativePath.hasPrefix("ipod-library://") ?? false
         let onDelete: (() -> Void)? = isDeviceMusic ? nil : { delete(song) }
 
@@ -353,7 +367,7 @@ struct LibraryView: View {
             TrackRow(
                 artwork: song.artwork,
                 title: song.display.title,
-                subtitle: song.display.artist,
+                subtitle: song.display.artist + (size ?? ""),
                 isCurrent: status.isCurrent(song.id),
                 isPlaying: status.isPlayingTrack(song.id)
             ) {
@@ -392,6 +406,20 @@ struct LibraryView: View {
         }
         HapticManager.shared.triggerNotification(type: .success)
         AppRouter.shared.showToast("Трек удалён", icon: "trash.fill")
+    }
+
+    // MARK: - Скачанное
+
+    /// Только то, что лежит на iPhone и играет без интернета; сверху — что ещё качается и что не скачалось
+    @ViewBuilder
+    private var downloadsSection: some View {
+        let songs = DownloadManager.shared.localTracks.map(librarySong)
+
+        DownloadsProgress()
+
+        if !songs.isEmpty {
+            songList(songs, placeholder: "Поиск в скачанном", showsSize: true)
+        }
     }
 
     // MARK: - Альбомы

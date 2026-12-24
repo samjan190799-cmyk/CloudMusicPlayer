@@ -60,8 +60,46 @@ enum DownloadStatus {
 struct ActiveDownload: Identifiable {
     let id: String // trackId
     let title: String
+    var artist: String = ""
     let source: TrackSource
     let progress: Double
+}
+
+/// Загрузка, не дошедшая до конца
+struct UnfinishedDownload<Song: Codable>: Codable {
+    let song: Song
+    /// nil — песня ещё качалась или ждала очереди
+    let reason: String?
+
+    /// Причина для списка «Не скачалось»: у песни, которую прервало закрытие приложения, своей нет
+    var shownReason: String { reason ?? "загрузка прервалась" }
+}
+
+/// Незаконченные загрузки на диске: приложение могли закрыть посреди скачивания,
+/// и без этого списка было бы не понять, каких песен не хватает
+final class UnfinishedDownloadsFile<Song: Codable> {
+    private let url: URL
+    private var saveScheduled = false
+
+    init(name: String) {
+        url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
+    }
+
+    func load() -> [UnfinishedDownload<Song>] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([UnfinishedDownload<Song>].self, from: data)) ?? []
+    }
+
+    /// Одна запись на пачку изменений: «Скачать всё» добавляет десятки песен подряд. Только главный поток
+    func scheduleSave(_ items: @escaping () -> [UnfinishedDownload<Song>]) {
+        guard !saveScheduled else { return }
+        saveScheduled = true
+        DispatchQueue.main.async {
+            self.saveScheduled = false
+            guard let data = try? JSONEncoder().encode(items()) else { return }
+            try? data.write(to: self.url, options: .atomic)
+        }
+    }
 }
 
 /// Менеджер загрузок и управления локальной медиатекой
@@ -71,18 +109,28 @@ class DownloadManager: NSObject, ObservableObject {
     @Published var localTracks: [LocalTrack] = []
     @Published var activeDownloads: [String: Double] = [:] // ID трека -> Прогресс (0.0 ... 1.0)
     /// Неудачные загрузки (ID трека -> причина) — кнопка показывает «Повторить»
-    @Published var failedDownloads: [String: String] = [:]
+    @Published var failedDownloads: [String: String] = [:] {
+        didSet {
+            if oldValue != failedDownloads { saveUnfinished() }
+        }
+    }
     /// Последнее сообщение об ошибке загрузки для показа пользователю
     @Published var downloadErrorMessage: String? = nil
 
     // Состояние загрузок YouTube (только главный поток)
     private var preparingTitles: [String: String] = [:]      // ссылка ещё извлекается
     private var cancelledPreparing: Set<String> = []          // отменены до начала скачивания
-    private var youTubeDownloadMeta: [String: YouTubeTrack] = [:]
+    /// Начатые и ещё не сохранённые загрузки (в том числе неудачные — для «Повторить»); копия лежит на диске
+    private var youTubeDownloadMeta: [String: YouTubeTrack] = [:] {
+        didSet {
+            if Set(oldValue.keys) != Set(youTubeDownloadMeta.keys) { saveUnfinished() }
+        }
+    }
     private var youTubeRetried: Set<String> = []              // уже был автоповтор после ошибки сервера
     private var rangedTasks: [String: Task<Void, Never>] = [:] // загрузки кусками (ссылки резервного клиента)
     
     private let libraryFileName = "Library.json"
+    private let unfinishedFile = UnfinishedDownloadsFile<YouTubeTrack>(name: "UnfinishedDownloads.json")
     private let offlineFolder = "OfflineMusic"
     private let coversFolder = "OfflineCovers"
     
@@ -95,6 +143,26 @@ class DownloadManager: NSObject, ObservableObject {
         createOfflineDirectory()
         createCoversDirectory()
         loadLibrary()
+        restoreUnfinished()
+    }
+
+    /// Загрузки, которые прервало закрытие приложения, показываем неудачными — их можно повторить
+    private func restoreUnfinished() {
+        let unfinished = unfinishedFile.load()
+        guard !unfinished.isEmpty else { return }
+        // После loadLibrary(): список скачанного к этому моменту уже на месте
+        DispatchQueue.main.async {
+            for item in unfinished where self.youTubeDownloadMeta[item.song.id] == nil && !self.isDownloaded(trackId: item.song.id) {
+                self.youTubeDownloadMeta[item.song.id] = item.song
+                self.failedDownloads[item.song.id] = item.shownReason
+            }
+        }
+    }
+
+    private func saveUnfinished() {
+        unfinishedFile.scheduleSave {
+            self.youTubeDownloadMeta.values.map { UnfinishedDownload(song: $0, reason: self.failedDownloads[$0.id]) }
+        }
     }
     
     /// Список активных загрузок в удобном для UI формате
@@ -111,12 +179,34 @@ class DownloadManager: NSObject, ObservableObject {
                     list.append(ActiveDownload(id: trackId, title: title, source: source, progress: progress))
                 }
             } else {
-                let title = preparingTitles[trackId] ?? "Загрузка..."
-                list.append(ActiveDownload(id: trackId, title: title, source: .youtube, progress: progress))
+                let track = youTubeDownloadMeta[trackId]
+                let title = preparingTitles[trackId] ?? track?.title ?? "Загрузка..."
+                list.append(ActiveDownload(id: trackId, title: title, artist: track?.uploader ?? "", source: .youtube, progress: progress))
             }
         }
         return list.sorted { $0.title < $1.title }
     }
+
+    /// Неудачные загрузки: остаются в «Скачанном», пока их не повторят или не уберут
+    var failedDownloadsList: [UnfinishedDownload<YouTubeTrack>] {
+        youTubeDownloadMeta.values
+            .filter { failedDownloads[$0.id] != nil }
+            .sorted { $0.title < $1.title }
+            .map { UnfinishedDownload(song: $0, reason: failedDownloads[$0.id]) }
+    }
+
+    /// Повторить неудачную загрузку
+    func retryDownload(trackId: String) {
+        guard let track = youTubeDownloadMeta[trackId] else { return }
+        downloadYouTubeTrack(track)
+    }
+
+    /// Убрать песню из списка «Не скачалось»
+    func dismissFailedDownload(trackId: String) {
+        failedDownloads.removeValue(forKey: trackId)
+        youTubeDownloadMeta.removeValue(forKey: trackId)
+    }
+
     /// Отмена активной загрузки по ID трека
     func cancelDownload(trackId: String) {
         if let task = downloadTasks[trackId] {
@@ -650,10 +740,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
             
         } catch {
             print("Ошибка при сохранении скачанного файла: \(error)")
-            DispatchQueue.main.async {
-                self.activeDownloads.removeValue(forKey: trackId)
-                self.downloadTasks.removeValue(forKey: trackId)
-            }
+            markFailed(trackId: trackId, title: title, reason: "не удалось сохранить файл — проверьте свободное место")
         }
     }
 
@@ -734,6 +821,11 @@ extension String {
     var lowercasedFirstLetter: String {
         guard let first = first, first.isUppercase, !hasPrefix("YouTube") else { return self }
         return first.lowercased() + dropFirst()
+    }
+
+    /// «сервер…» → «Сервер…» (причина отдельной строкой)
+    var uppercasedFirstLetter: String {
+        return prefix(1).uppercased() + dropFirst()
     }
 
     var uuidCompatible: String {

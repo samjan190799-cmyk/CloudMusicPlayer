@@ -258,24 +258,30 @@ struct ScrollEdgeFade: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let homeIndicator = proxy.safeAreaInsets.bottom
+            let bottom = bottomHeight + homeIndicator + 18
+            // С мини-плеером наглухо закрыт весь таб-бар и щель над ним: в щели просвечивала полоска обложек
+            let tabBar = ContentView.floatingPanelsHeight(hasTrack: false)
+            let bottomSolid = bottomHeight > tabBar ? (tabBar + 4 + homeIndicator) / bottom : 0.35
+
             VStack(spacing: 0) {
-                fade(from: .top)
+                fade(from: .top, solidPart: 0.5)
                     .frame(height: proxy.safeAreaInsets.top + 14)
                 Spacer(minLength: 0)
-                fade(from: .bottom)
-                    .frame(height: bottomHeight + proxy.safeAreaInsets.bottom + 18)
+                fade(from: .bottom, solidPart: bottomSolid)
+                    .frame(height: bottom)
             }
             .ignoresSafeArea(edges: [.top, .bottom])
         }
     }
 
-    private func fade(from edge: VerticalEdge) -> some View {
+    private func fade(from edge: VerticalEdge, solidPart: CGFloat) -> some View {
         let solid = edge == .top ? UnitPoint.top : UnitPoint.bottom
         let clear = edge == .top ? UnitPoint.bottom : UnitPoint.top
         return LinearGradient(
             stops: [
                 .init(color: Palette.background, location: 0),
-                .init(color: Palette.background, location: edge == .top ? 0.5 : 0.35),
+                .init(color: Palette.background, location: solidPart),
                 .init(color: Palette.background.opacity(0), location: 1)
             ],
             startPoint: solid,

@@ -31,6 +31,8 @@ struct SectionHeader: View {
     let title: String
     var subtitle: String? = nil
     var actionTitle: String? = nil
+    /// false — действие выполняется на месте («Повторить все»), а не открывает экран
+    var actionChevron = true
     var action: (() -> Void)? = nil
 
     @Environment(\.accent) private var accent
@@ -52,8 +54,10 @@ struct SectionHeader: View {
                 Button(action: action) {
                     HStack(spacing: 3) {
                         Text(actionTitle)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .bold))
+                        if actionChevron {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .bold))
+                        }
                     }
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundColor(accent)

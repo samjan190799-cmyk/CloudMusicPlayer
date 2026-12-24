@@ -1007,12 +1007,7 @@ struct MusicCollectionView: View {
             downloads.downloadYouTubeTrack(track)
             started += 1
         }
-        if started > 0 {
-            HapticManager.shared.triggerNotification(type: .success)
-            AppRouter.shared.showToast("Скачиваем \(Formatters.tracks(started))", icon: "arrow.down.circle.fill")
-        } else {
-            AppRouter.shared.showToast("Всё уже скачано", icon: "checkmark.circle.fill")
-        }
+        TrackActions.announceDownloads(started: started, inProgress: tracks.contains { downloads.activeDownloads[$0.id] != nil })
     }
 
     // MARK: Содержимое
