@@ -16,6 +16,11 @@ enum TrackActions {
         player.play(track: track, in: queue)
     }
 
+    /// Есть ли откуда скачать трек (у песен из убранных облаков — неоткуда)
+    static func isDownloadable(_ track: PlayerTrack) -> Bool {
+        youTubeTrack(for: track) != nil
+    }
+
     /// Можно ли скачать трек для офлайн-прослушивания
     static func canDownload(_ track: PlayerTrack) -> Bool {
         let downloads = DownloadManager.shared
@@ -25,7 +30,13 @@ enum TrackActions {
         if let localURL = track.localURL, FileManager.default.fileExists(atPath: localURL.path) {
             return false
         }
-        return youTubeTrack(for: track) != nil
+        return isDownloadable(track)
+    }
+
+    /// Отменяет всё, что качается и ждёт очереди; уже скачанное остаётся
+    static func cancelAllDownloads() {
+        AppleSongPlayback.shared.cancelWaitingDownloads()
+        DownloadManager.shared.cancelDownloads(Array(DownloadManager.shared.activeDownloads.keys))
     }
 
     /// Скачивает всё, что ещё не сохранено. Возвращает число запущенных загрузок.

@@ -8,6 +8,8 @@ struct GalleryCard: View {
     let artist: String
     let isCurrent: Bool
     let isPlaying: Bool
+    /// Песня, которой ещё нет на iPhone: у таблички — кнопка загрузки, она же показывает проценты
+    var downloadable: PlayerTrack? = nil
 
     @Environment(\.accent) private var accent
 
@@ -51,17 +53,29 @@ struct GalleryCard: View {
 
     /// Табличка: название, ниже мельче — исполнитель
     private var plaque: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.system(size: 14, weight: .semibold, design: .serif))
-                .foregroundColor(isCurrent ? accent : Palette.textPrimary)
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-            if !artist.isEmpty {
-                Text(artist)
-                    .font(.system(size: 12, weight: .regular, design: .serif))
-                    .foregroundColor(Palette.textSecondary)
-                    .lineLimit(1)
+        HStack(alignment: .top, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold, design: .serif))
+                    .foregroundColor(isCurrent ? accent : Palette.textPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if !artist.isEmpty {
+                    Text(artist)
+                        .font(.system(size: 12, weight: .regular, design: .serif))
+                        .foregroundColor(Palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            if let track = downloadable {
+                Spacer(minLength: 0)
+                LiveDownloadButton(trackID: track.id) {
+                    TrackActions.download(track)
+                }
+                // Нажимать удобно, а табличку кнопка не раздвигает: значок вровень с названием
+                .padding(.top, -12)
+                .padding(.bottom, -14)
+                .padding(.trailing, -7)
             }
         }
         .padding(.horizontal, 2)

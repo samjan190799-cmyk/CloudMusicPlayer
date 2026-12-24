@@ -301,8 +301,9 @@ struct DownloadStatusButton: View {
                 ZStack {
                     Circle()
                         .stroke(Palette.stroke, lineWidth: 2.5)
+                    // Песня в очереди — пустое кольцо
                     Circle()
-                        .trim(from: 0, to: CGFloat(max(progress, 0.03)))
+                        .trim(from: 0, to: progress > 0 ? CGFloat(max(progress, 0.03)) : 0)
                         .stroke(accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .animation(.linear(duration: 0.2), value: progress)

@@ -12,6 +12,7 @@ struct PlaylistTrack: Identifiable, Codable, Equatable {
     let googleFileId: String?      // ID файла в Google Drive
     var localCoverPath: String? = nil // Путь к локальной обложке
     var duration: Double? = nil
+    var addedAt: Date? = nil // Когда добавили в плейлист (у старых записей даты нет)
     
     var localURL: URL? {
         guard let relativePath = localRelativePath else { return nil }
@@ -159,7 +160,9 @@ class PlaylistManager: ObservableObject {
         }
         guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
         if !playlists[index].tracks.contains(where: { $0.id == track.id }) {
-            playlists[index].tracks.append(track)
+            var added = track
+            added.addedAt = Date()
+            playlists[index].tracks.append(added)
             savePlaylists()
         }
     }
@@ -239,6 +242,14 @@ class PlaylistManager: ObservableObject {
         }
     }
     
+    /// С какого дня песни из избранного в медиатеке. Раньше дата не запоминалась — у таких песен вместо неё
+    /// порядковый номер: избранное добавляется в конец списка, новые получают более позднюю «дату»
+    var favoriteDates: [String: Date] {
+        let favorites = playlists.firstCompound(where: PlaylistManager.favoritesUUID)?.tracks ?? []
+        return Dictionary(favorites.enumerated().map { ($1.id, $1.addedAt ?? Date(timeIntervalSince1970: Double($0))) },
+                          uniquingKeysWith: { first, _ in first })
+    }
+
     /// Проверка, добавлен ли трек в Избранное
     func isTrackFavorite(trackId: String) -> Bool {
         return isTrack(trackId, in: PlaylistManager.favoritesUUID)

@@ -48,6 +48,15 @@ private struct LibrarySong: Identifiable {
     let addedAt: Date
     /// Файл на устройстве; nil — песня из избранного, играет из сети
     let local: LocalTrack?
+
+    /// Песня, которой нет на iPhone, но её можно скачать
+    var downloadable: PlayerTrack? {
+        local == nil && TrackActions.isDownloadable(player) ? player : nil
+    }
+
+    var onDownload: (() -> Void)? {
+        downloadable.map { track in { TrackActions.download(track) } }
+    }
 }
 
 /// Медиатека: вся локальная музыка, избранное, исполнители и плейлисты
@@ -180,21 +189,20 @@ struct LibraryView: View {
 
     /// Файлы на устройстве + избранное, которого ещё нет на устройстве (как «Медиатека» в Apple Music)
     private func librarySongs(_ tracks: [LocalTrack]) -> [LibrarySong] {
-        var songs = tracks.map(librarySong)
+        var songs = tracks.map { librarySong($0, addedAt: $0.inLibrarySince) }
         let localIDs = Set(tracks.map { $0.id })
         let favorites = playlists.playlists.first { $0.id == PlaylistManager.favoritesUUID }?.tracks ?? []
-        // Избранное добавляется в конец списка — новые получают более позднюю «дату»
-        let base = Date(timeIntervalSince1970: 0)
-        for (index, track) in favorites.enumerated() where !localIDs.contains(track.id) && !LiveRadio.isLive(track) {
+        let dates = playlists.favoriteDates
+        for track in favorites where !localIDs.contains(track.id) && !LiveRadio.isLive(track) {
             songs.append(LibrarySong(id: track.id, display: track.display, artwork: track.artworkKey,
-                                     player: track.toPlayerTrack(), addedAt: base.addingTimeInterval(Double(index)), local: nil))
+                                     player: track.toPlayerTrack(), addedAt: dates[track.id] ?? .distantPast, local: nil))
         }
         return songs
     }
 
-    private func librarySong(_ track: LocalTrack) -> LibrarySong {
+    private func librarySong(_ track: LocalTrack, addedAt: Date) -> LibrarySong {
         LibrarySong(id: track.id, display: track.display, artwork: track.artworkKey,
-                    player: track.toPlayerTrack(), addedAt: track.addedAt, local: track)
+                    player: track.toPlayerTrack(), addedAt: addedAt, local: track)
     }
 
     private func filteredSorted(_ tracks: [LibrarySong]) -> [LibrarySong] {
@@ -267,10 +275,19 @@ struct LibraryView: View {
                 .padding(.horizontal, Metrics.screenPadding)
             }
 
-            Text(Formatters.tracks(visible.count) + (showsSize ? " · \(Formatters.bytes(size)) на iPhone" : ""))
-                .font(.appCaption)
-                .foregroundColor(Palette.textTertiary)
+            if searchText.isEmpty && !showsSize {
+                LibraryDownloadBar(total: visible.count, missing: visible.filter { $0.local == nil }.map { $0.player }) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        section = .downloads
+                    }
+                }
                 .padding(.horizontal, Metrics.screenPadding)
+            } else {
+                Text(Formatters.tracks(visible.count) + (showsSize ? " · \(Formatters.bytes(size)) на iPhone" : ""))
+                    .font(.appCaption)
+                    .foregroundColor(Palette.textTertiary)
+                    .padding(.horizontal, Metrics.screenPadding)
+            }
 
             if visible.isEmpty {
                 EmptyStateView(
@@ -311,12 +328,13 @@ struct LibraryView: View {
                         title: song.display.title,
                         artist: song.display.artist,
                         isCurrent: status.isCurrent(song.id),
-                        isPlaying: status.isPlayingTrack(song.id)
+                        isPlaying: status.isPlayingTrack(song.id),
+                        downloadable: song.downloadable
                     )
                 }
                 .buttonStyle(PressableButtonStyle())
                 .contextMenu {
-                    TrackMenuItems(track: song.player, onDelete: onDelete)
+                    TrackMenuItems(track: song.player, onDownload: song.onDownload, onDelete: onDelete)
                 }
             }
         }
@@ -371,16 +389,21 @@ struct LibraryView: View {
                 isCurrent: status.isCurrent(song.id),
                 isPlaying: status.isPlayingTrack(song.id)
             ) {
-                Menu {
-                    TrackMenuItems(track: playerTrack, onDelete: onDelete)
-                } label: {
-                    MoreMenuLabel()
+                HStack(spacing: 0) {
+                    if let onDownload = song.onDownload {
+                        LiveDownloadButton(trackID: song.id, onDownload: onDownload)
+                    }
+                    Menu {
+                        TrackMenuItems(track: playerTrack, onDownload: song.onDownload, onDelete: onDelete)
+                    } label: {
+                        MoreMenuLabel()
+                    }
                 }
             }
         }
         .buttonStyle(.plain)
         .contextMenu {
-            TrackMenuItems(track: playerTrack, onDelete: onDelete)
+            TrackMenuItems(track: playerTrack, onDownload: song.onDownload, onDelete: onDelete)
         }
     }
 
@@ -413,7 +436,8 @@ struct LibraryView: View {
     /// Только то, что лежит на iPhone и играет без интернета; сверху — что ещё качается и что не скачалось
     @ViewBuilder
     private var downloadsSection: some View {
-        let songs = DownloadManager.shared.localTracks.map(librarySong)
+        // Здесь «Недавние» — по дню загрузки: только что скачанное сверху
+        let songs = DownloadManager.shared.localTracks.map { librarySong($0, addedAt: $0.addedAt) }
 
         DownloadsProgress()
 

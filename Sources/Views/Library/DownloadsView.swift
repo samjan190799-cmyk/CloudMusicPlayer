@@ -161,16 +161,16 @@ struct DownloadsProgress: View {
     var body: some View {
         let active = activeItems
         let failed = failedItems
+        let batch = downloads.batch
 
         if !active.isEmpty {
             list(
                 active,
                 title: "Скачивается",
-                subtitle: "\(Formatters.tracks(active.count)) · идёт, пока приложение открыто",
-                actionTitle: "Отменить все"
-            ) {
-                active.forEach { $0.remove() }
-            }
+                subtitle: (batch.total > 1 ? "Скачано \(batch.done) из \(batch.total) · идёт" : "Идёт") + ", пока приложение открыто",
+                actionTitle: "Отменить все",
+                action: TrackActions.cancelAllDownloads
+            )
         }
 
         if !failed.isEmpty {
@@ -195,15 +195,13 @@ struct DownloadsProgress: View {
     // MARK: Данные
 
     private var activeItems: [Item] {
-        // Сначала те, что уже идут; внутри групп порядок по названию, чтобы строки не прыгали
-        let all = downloads.activeDownloadsList
-        let ordered = all.filter { $0.progress > 0 } + all.filter { $0.progress <= 0 }
-        let started = ordered.map { download -> Item in
+        let found = downloads.activeDownloadsList.map { download -> Item in
             let display = TrackText.display(title: download.title, artist: download.artist)
+            let detail = download.progress > 0 ? display.artist : "Получаем ссылку…"
             return Item(
                 id: download.id,
                 title: display.title,
-                detail: download.progress > 0 ? display.artist : "Получаем ссылку…",
+                detail: download.isQueued ? "В очереди" : detail,
                 progress: download.progress,
                 remove: { downloads.cancelDownload(trackId: download.id) }
             )
@@ -218,7 +216,7 @@ struct DownloadsProgress: View {
                 remove: { appleMusic.cancelWaitingDownload(song.id) }
             )
         }
-        return started + waiting
+        return found + waiting
     }
 
     private var failedItems: [Item] {

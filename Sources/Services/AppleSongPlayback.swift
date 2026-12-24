@@ -248,6 +248,7 @@ final class AppleSongPlayback: ObservableObject {
         guard !fresh.isEmpty else { return 0 }
         missedDownloads.removeAll { missed in fresh.contains { $0.id == missed.song.id } }
         waitingDownloads += fresh
+        DownloadManager.shared.addToBatch(fresh.map { Self.batchKey($0.id) })
         runDownloadQueue()
         return fresh.count
     }
@@ -262,14 +263,9 @@ final class AppleSongPlayback: ObservableObject {
     private func runDownloadQueue() {
         guard downloadQueueTask == nil else { return }
         downloadQueueTask = Task {
-            var missed = 0
             while let song = await MainActor.run(body: { self.nextWaitingDownload() }) {
                 let outcome = await self.resolveDetailed(song)
-                let isMissed = await MainActor.run { self.finishWaiting(song, track: outcome.track, reachable: outcome.reachable) }
-                if isMissed { missed += 1 }
-            }
-            if missed > 0 {
-                AppRouter.shared.showToast("Не скачалось: \(Formatters.tracks(missed)) — причина в разделе «Скачанное»", icon: "exclamationmark.triangle.fill")
+                await MainActor.run { self.finishWaiting(song, track: outcome.track, reachable: outcome.reachable) }
             }
         }
     }
@@ -280,33 +276,49 @@ final class AppleSongPlayback: ObservableObject {
         return waitingDownloads.first
     }
 
-    /// Поиск пары закончился. Возвращает true, если песня не нашлась
-    private func finishWaiting(_ song: AppleSong, track: YouTubeTrack?, reachable: Bool) -> Bool {
+    /// Поиск пары закончился
+    private func finishWaiting(_ song: AppleSong, track: YouTubeTrack?, reachable: Bool) {
         // Записи нет — пока искали, загрузку отменили
-        guard waitingDownloads.contains(where: { $0.id == song.id }) else { return false }
+        guard waitingDownloads.contains(where: { $0.id == song.id }) else { return }
         if let track = track {
             startDownload(track, for: song)
         } else {
             rememberMissed(song, reachable: reachable)
         }
-        return track == nil
     }
 
     /// Пара найдена — дальше песню ведёт `DownloadManager`
     private func startDownload(_ track: YouTubeTrack, for song: AppleSong) {
+        let downloads = DownloadManager.shared
+        // Сначала песня встаёт в пачку под id YouTube и только потом уходит из неё под своим:
+        // иначе между ними пачка опустела бы, и счёт начался бы заново
+        downloads.downloadYouTubeTrack(track)
+        if downloads.isDownloaded(trackId: track.id) {
+            downloads.finishInBatch(Self.batchKey(song.id))
+        }
         cancelWaitingDownload(song.id)
         dismissMissedDownload(song.id)
-        DownloadManager.shared.downloadYouTubeTrack(track)
     }
 
     private func rememberMissed(_ song: AppleSong, reachable: Bool) {
+        DownloadManager.shared.finishInBatch(Self.batchKey(song.id), failure: Self.failureMessage(reachable: reachable, title: song.title))
         cancelWaitingDownload(song.id)
         dismissMissedDownload(song.id)
         missedDownloads.append(UnfinishedDownload(song: song, reason: reachable ? "нет на YouTube" : "YouTube не ответил"))
     }
 
+    /// Ключ песни в пачке загрузок, пока её пара на YouTube не найдена
+    private static func batchKey(_ songID: String) -> String {
+        placeholderPrefix + songID
+    }
+
     func cancelWaitingDownload(_ songID: String) {
         waitingDownloads.removeAll { $0.id == songID }
+        DownloadManager.shared.dropFromBatch(Self.batchKey(songID))
+    }
+
+    func cancelWaitingDownloads() {
+        waitingDownloads.forEach { cancelWaitingDownload($0.id) }
     }
 
     func dismissMissedDownload(_ songID: String) {

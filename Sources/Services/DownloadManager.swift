@@ -31,6 +31,11 @@ struct LocalTrack: Identifiable, Codable {
     var artist: String? = nil
     var duration: Double? = nil
     var localCoverPath: String? = nil
+    /// Песня была в избранном ещё до загрузки — с этого дня она в медиатеке
+    var likedAt: Date? = nil
+
+    /// Место в списке «Недавние»: загрузка песню не двигает
+    var inLibrarySince: Date { likedAt ?? addedAt }
     
     var localURL: URL {
         if relativePath.hasPrefix("ipod-library://") || relativePath.hasPrefix("file://") {
@@ -63,6 +68,36 @@ struct ActiveDownload: Identifiable {
     var artist: String = ""
     let source: TrackSource
     let progress: Double
+    /// Ждёт, пока освободится место в очереди
+    var isQueued = false
+}
+
+/// Счёт текущей пачки загрузок — «скачано 4 из 60». Новая начинается, когда прежняя закончилась вся
+struct DownloadBatch {
+    private var pending: Set<String> = []
+    private(set) var done = 0
+    private(set) var failed: Set<String> = []
+
+    var isActive: Bool { !pending.isEmpty }
+    var total: Int { pending.count + done + failed.count }
+
+    mutating func add(_ key: String) {
+        if pending.isEmpty { self = DownloadBatch() }
+        pending.insert(key)
+        failed.remove(key) // повтор неудачной
+    }
+
+    /// Песня скачана или не вышла. false — её в пачке нет: загрузку отменили
+    mutating func finish(_ key: String, success: Bool) -> Bool {
+        guard pending.remove(key) != nil else { return false }
+        if success { done += 1 } else { failed.insert(key) }
+        return true
+    }
+
+    /// Загрузку отменили — в счёт она не идёт
+    mutating func drop(_ key: String) {
+        pending.remove(key)
+    }
 }
 
 /// Загрузка, не дошедшая до конца
@@ -116,10 +151,16 @@ class DownloadManager: NSObject, ObservableObject {
     }
     /// Последнее сообщение об ошибке загрузки для показа пользователю
     @Published var downloadErrorMessage: String? = nil
+    /// Всё, что поставили качать, пока очередь не опустела, — для «скачано 4 из 60»
+    @Published private(set) var batch = DownloadBatch()
 
     // Состояние загрузок YouTube (только главный поток)
-    private var preparingTitles: [String: String] = [:]      // ссылка ещё извлекается
-    private var cancelledPreparing: Set<String> = []          // отменены до начала скачивания
+    /// Сколько песен качаем сразу. Ссылка на звук — это секунды работы процессора: десятки извлечений
+    /// разом тормозили друг друга и не укладывались в отведённое время, и песни «не скачивались»
+    private static let parallelDownloads = 3
+    private var queuedIDs: [String] = []                      // ждут, пока освободится место
+    private var runs: [String: Int] = [:]                     // идут сейчас: id → номер запуска
+    private var lastRun = 0
     /// Начатые и ещё не сохранённые загрузки (в том числе неудачные — для «Повторить»); копия лежит на диске
     private var youTubeDownloadMeta: [String: YouTubeTrack] = [:] {
         didSet {
@@ -165,9 +206,10 @@ class DownloadManager: NSObject, ObservableObject {
         }
     }
     
-    /// Список активных загрузок в удобном для UI формате
+    /// Список активных загрузок в удобном для UI формате: сначала идущие, за ними очередь по порядку
     var activeDownloadsList: [ActiveDownload] {
         var list: [ActiveDownload] = []
+        let places = Dictionary(zip(queuedIDs, queuedIDs.indices), uniquingKeysWith: min)
         for (trackId, progress) in activeDownloads {
             if let task = downloadTasks[trackId],
                let taskDescription = task.taskDescription {
@@ -180,11 +222,22 @@ class DownloadManager: NSObject, ObservableObject {
                 }
             } else {
                 let track = youTubeDownloadMeta[trackId]
-                let title = preparingTitles[trackId] ?? track?.title ?? "Загрузка..."
-                list.append(ActiveDownload(id: trackId, title: title, artist: track?.uploader ?? "", source: .youtube, progress: progress))
+                list.append(ActiveDownload(id: trackId, title: track?.title ?? "Загрузка...", artist: track?.uploader ?? "",
+                                           source: .youtube, progress: progress, isQueued: places[trackId] != nil))
             }
         }
-        return list.sorted { $0.title < $1.title }
+        // Идущие — по названию, чтобы строки не прыгали
+        return list.sorted {
+            let left = places[$0.id] ?? -1, right = places[$1.id] ?? -1
+            return left == right ? $0.title < $1.title : left < right
+        }
+    }
+
+    /// Доля готового в текущей пачке: законченные песни и проценты тех, что качаются
+    var batchProgress: Double {
+        guard batch.total > 0 else { return 0 }
+        let finished = Double(batch.done + batch.failed.count) + activeDownloads.values.reduce(0, +)
+        return min(finished / Double(batch.total), 1)
     }
 
     /// Неудачные загрузки: остаются в «Скачанном», пока их не повторят или не уберут
@@ -209,19 +262,21 @@ class DownloadManager: NSObject, ObservableObject {
 
     /// Отмена активной загрузки по ID трека
     func cancelDownload(trackId: String) {
-        if let task = downloadTasks[trackId] {
-            task.cancel()
-        }
+        cancelDownloads([trackId])
+    }
+
+    /// Отмена нескольких загрузок. Все вместе, а не по одной: иначе на место каждой отменённой
+    /// успевала бы начаться следующая из очереди
+    func cancelDownloads(_ trackIds: [String]) {
         DispatchQueue.main.async {
-            if let ranged = self.rangedTasks.removeValue(forKey: trackId) {
-                ranged.cancel()
-                self.preparingTitles.removeValue(forKey: trackId)
-            } else if self.preparingTitles.removeValue(forKey: trackId) != nil {
-                self.cancelledPreparing.insert(trackId)
+            for trackId in trackIds {
+                self.stopRun(trackId)
+                self.downloadTasks.removeValue(forKey: trackId)?.cancel()
+                self.activeDownloads.removeValue(forKey: trackId)
+                self.youTubeDownloadMeta.removeValue(forKey: trackId)
+                self.batch.drop(trackId)
             }
-            self.activeDownloads.removeValue(forKey: trackId)
-            self.downloadTasks.removeValue(forKey: trackId)
-            self.youTubeDownloadMeta.removeValue(forKey: trackId)
+            self.startQueuedDownloads()
         }
     }
 
@@ -230,9 +285,37 @@ class DownloadManager: NSObject, ObservableObject {
         DispatchQueue.main.async {
             self.activeDownloads.removeValue(forKey: trackId)
             self.downloadTasks.removeValue(forKey: trackId)
-            self.preparingTitles.removeValue(forKey: trackId)
             self.failedDownloads[trackId] = reason
-            self.downloadErrorMessage = "Не удалось скачать «\(title)»: \(reason)"
+            self.stopRun(trackId)
+            self.startQueuedDownloads()
+            self.finishInBatch(trackId, failure: "Не удалось скачать «\(title)»: \(reason)")
+        }
+    }
+
+    // MARK: Пачка загрузок (только главный поток)
+
+    /// Песни, которые качать ещё рано: очередь Apple Music сначала ищет их пару на YouTube.
+    /// В счёт пачки они входят сразу, под своими ключами
+    func addToBatch(_ keys: [String]) {
+        keys.forEach { batch.add($0) }
+    }
+
+    func dropFromBatch(_ key: String) {
+        batch.drop(key)
+    }
+
+    /// Песня пачки закончилась; `failure` — что пошло не так. О единственной песне говорим сразу,
+    /// о пачке — один раз в конце: иначе каждая неудачная из шестидесяти показала бы своё сообщение
+    func finishInBatch(_ key: String, failure: String? = nil) {
+        guard batch.finish(key, success: failure == nil) else { return }
+        if batch.total == 1 {
+            if let failure = failure { downloadErrorMessage = failure }
+        } else if !batch.isActive {
+            if batch.failed.isEmpty {
+                AppRouter.shared.showToast("Скачано: \(Formatters.tracks(batch.done))", icon: "checkmark.circle.fill")
+            } else {
+                downloadErrorMessage = "Скачано \(batch.done) из \(batch.total). Что не вышло и почему — Медиатека → Скачанное"
+            }
         }
     }
     
@@ -376,30 +459,47 @@ class DownloadManager: NSObject, ObservableObject {
         return .notDownloaded
     }
     
-    /// Запуск загрузки трека с YouTube
+    /// Запуск загрузки трека с YouTube: песня встаёт в очередь
     func downloadYouTubeTrack(_ track: YouTubeTrack) {
-        if Thread.isMainThread {
-            beginYouTubeDownload(track, isRetry: false)
-        } else {
-            DispatchQueue.main.async { self.beginYouTubeDownload(track, isRetry: false) }
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.downloadYouTubeTrack(track) }
+            return
+        }
+        let trackId = track.id
+        guard activeDownloads[trackId] == nil, !isDownloaded(trackId: trackId) else { return }
+
+        // Индикатор появляется сразу, даже если до песни ещё не дошла очередь
+        batch.add(trackId)
+        activeDownloads[trackId] = 0.0
+        failedDownloads.removeValue(forKey: trackId)
+        youTubeDownloadMeta[trackId] = track
+        youTubeRetried.remove(trackId)
+        queuedIDs.append(trackId)
+        startQueuedDownloads()
+    }
+
+    private func startQueuedDownloads() {
+        while runs.count < Self.parallelDownloads, !queuedIDs.isEmpty {
+            guard let track = youTubeDownloadMeta[queuedIDs.removeFirst()] else { continue }
+            beginYouTubeDownload(track)
         }
     }
 
-    /// Вызывается только на главном потоке
-    private func beginYouTubeDownload(_ track: YouTubeTrack, isRetry: Bool) {
-        let trackId = track.id
-        guard isRetry || activeDownloads[trackId] == nil else { return }
-        guard !isDownloaded(trackId: trackId) else { return }
+    /// Песня больше не стоит в очереди и не занимает в ней место
+    private func stopRun(_ trackId: String) {
+        queuedIDs.removeAll { $0 == trackId }
+        runs.removeValue(forKey: trackId)
+        rangedTasks.removeValue(forKey: trackId)?.cancel()
+    }
 
-        // Индикатор появляется сразу: извлечение ссылки может занять несколько секунд
-        activeDownloads[trackId] = 0.0
-        preparingTitles[trackId] = track.title
-        failedDownloads.removeValue(forKey: trackId)
-        cancelledPreparing.remove(trackId)
-        youTubeDownloadMeta[trackId] = track
-        if !isRetry {
-            youTubeRetried.remove(trackId)
-        }
+    /// Ищет ссылку на звук и качает. Повторный вызов для той же песни — новая попытка на том же месте.
+    /// Вызывается только на главном потоке
+    private func beginYouTubeDownload(_ track: YouTubeTrack) {
+        let trackId = track.id
+        // Номер отличает ответ этого запуска от ответов прежних, уже отменённых
+        lastRun += 1
+        let run = lastRun
+        runs[trackId] = run
 
         // Название и длительность помогут найти другую загрузку песни, если ролик недоступен
         YouTubeService.shared.rememberTrack(track)
@@ -408,10 +508,7 @@ class DownloadManager: NSObject, ObservableObject {
             guard let self = self else { return }
             DispatchQueue.main.async {
                 // Пользователь отменил загрузку, пока извлекалась ссылка
-                if self.cancelledPreparing.remove(trackId) != nil {
-                    return
-                }
-                self.preparingTitles.removeValue(forKey: trackId)
+                guard self.runs[trackId] == run else { return }
 
                 guard let audioUrl = audioUrl else {
                     print("DownloadManager: ❌ YouTube не отдал ссылку для \(trackId)")
@@ -420,56 +517,53 @@ class DownloadManager: NSObject, ObservableObject {
                     return
                 }
 
-                // Повторное нажатие во время извлечения ссылки не должно запускать вторую загрузку
-                guard self.downloadTasks[trackId] == nil,
-                      self.rangedTasks[trackId] == nil,
-                      !self.isDownloaded(trackId: trackId) else { return }
-
                 // YouTube всегда качаем кусками (Range): googlevideo режет скорость и обрывает
                 // запрос на весь файл, а у длинных треков (миксы, аудиокниги) файл большой.
                 // Куски идут без подмены заголовков — ссылка подписана под клиент YouTubeKit.
-                self.startRangedDownload(track: track, url: audioUrl)
+                self.startRangedDownload(track: track, url: audioUrl, run: run)
             }
         }
     }
     
     /// Скачивание Range-запросами по 1 МБ (вызывается на главном потоке)
-    private func startRangedDownload(track: YouTubeTrack, url: URL) {
+    private func startRangedDownload(track: YouTubeTrack, url: URL, run: Int) {
         let trackId = track.id
-        preparingTitles[trackId] = track.title // название для списка загрузок
         activeDownloads[trackId] = 0.01
 
         let partial = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(trackId.uuidCompatible).part")
+            .appendingPathComponent("\(trackId.uuidCompatible)-\(run).part")
 
         rangedTasks[trackId] = Task { [weak self] in
             let success = await RangedDownloader.download(from: url, to: partial) { progress in
                 DispatchQueue.main.async {
-                    guard let self = self, self.rangedTasks[trackId] != nil else { return }
+                    guard let self = self, self.runs[trackId] == run else { return }
                     self.activeDownloads[trackId] = max(progress, 0.01)
                 }
             }
             await MainActor.run {
                 guard let self = self else { return }
-                // Записи нет — загрузку отменил пользователь
-                guard self.rangedTasks.removeValue(forKey: trackId) != nil else {
+                // Запуск уже не тот — загрузку отменил пользователь
+                guard self.runs[trackId] == run else {
                     try? FileManager.default.removeItem(at: partial)
                     return
                 }
-                self.preparingTitles.removeValue(forKey: trackId)
+                self.rangedTasks.removeValue(forKey: trackId)
                 guard success else {
                     try? FileManager.default.removeItem(at: partial)
                     YouTubeService.shared.invalidateStreamCache(for: trackId)
                     // Ссылка могла устареть посреди долгой загрузки — один раз пробуем со свежей
-                    if !self.youTubeRetried.contains(trackId), let meta = self.youTubeDownloadMeta[trackId] {
-                        self.youTubeRetried.insert(trackId)
+                    if self.youTubeRetried.insert(trackId).inserted {
                         print("DownloadManager: 🔄 Повторная загрузка \(trackId) со свежей ссылкой")
-                        self.beginYouTubeDownload(meta, isRetry: true)
+                        self.activeDownloads[trackId] = 0.0
+                        self.beginYouTubeDownload(track)
                     } else {
                         self.markFailed(trackId: trackId, title: track.title, reason: "YouTube прервал загрузку")
                     }
                     return
                 }
+                // Файл на месте: пока подбирается обложка, следующая песня уже может качаться
+                self.stopRun(trackId)
+                self.startQueuedDownloads()
                 self.saveDownloadedFile(
                     at: partial,
                     trackId: trackId,
@@ -572,7 +666,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
                    !self.youTubeRetried.contains(trackId) {
                     self.youTubeRetried.insert(trackId)
                     print("DownloadManager: 🔄 Повторная загрузка \(trackId) со свежей ссылкой")
-                    self.beginYouTubeDownload(meta, isRetry: true)
+                    self.beginYouTubeDownload(meta)
                 } else {
                     self.markFailed(trackId: trackId, title: title, reason: "сервер отклонил запрос")
                 }
@@ -643,13 +737,20 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 )
                 
                 DispatchQueue.main.async {
-                    self.localTracks.append(newTrack)
+                    var saved = newTrack
+                    saved.likedAt = PlaylistManager.shared.favoriteDates[trackId]
+                    // Пока подбиралась обложка, загрузку могли отменить и начать заново: песня уже есть, вторая не нужна
+                    self.stopRun(trackId)
+                    self.localTracks.removeAll { $0.id == trackId }
+                    self.localTracks.append(saved)
                     self.saveLibrary()
                     self.activeDownloads.removeValue(forKey: trackId)
                     self.downloadTasks.removeValue(forKey: trackId)
                     self.failedDownloads.removeValue(forKey: trackId)
                     self.youTubeDownloadMeta.removeValue(forKey: trackId)
                     self.youTubeRetried.remove(trackId)
+                    self.startQueuedDownloads()
+                    self.finishInBatch(trackId)
                 }
             }
             

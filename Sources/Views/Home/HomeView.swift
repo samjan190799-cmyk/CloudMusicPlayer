@@ -437,7 +437,7 @@ struct HomeView: View {
 
     @ViewBuilder
     private func newInLibrarySection(_ allTracks: [LocalTrack]) -> some View {
-        let newest = Array(allTracks.sorted { $0.addedAt > $1.addedAt }.prefix(12))
+        let newest = Array(allTracks.sorted { $0.inLibrarySince > $1.inLibrarySince }.prefix(12))
         if !newest.isEmpty {
             let queue = newest.map { $0.toPlayerTrack() }
             VStack(alignment: .leading, spacing: 12) {
