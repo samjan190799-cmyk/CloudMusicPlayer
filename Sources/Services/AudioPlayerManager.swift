@@ -2715,6 +2715,7 @@ extension AudioPlayerManager {
         }
         if dropCovers {
             ThumbnailCache.shared.removeAll()
+            Task { await YouTubeLinks.shared.releaseMemory() }
         }
     }
 }

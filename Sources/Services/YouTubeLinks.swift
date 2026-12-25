@@ -68,6 +68,11 @@ actor YouTubeLinks {
         }
     }
 
+    /// Нехватка памяти: разобранная программа занимает десятки мегабайт. С диска она вернётся за доли секунды
+    func releaseMemory() {
+        loaded = nil
+    }
+
     private func forget() {
         loaded = nil
         loadTask = nil
@@ -78,9 +83,13 @@ actor YouTubeLinks {
 
     private func ensureLoaded() async throws -> Loaded {
         if let loaded {
-            if Date().timeIntervalSince(loaded.preparedAt) > Self.staleAfter, loadTask == nil {
-                // Не ждём обновления — текущая программа ещё может работать, просто готовим свежую на будущее
-                loadTask = Task.detached(priority: .utility) { try await Self.prepareFresh() }
+            if Date().timeIntervalSince(loaded.preparedAt) > Self.staleAfter, loadTask == nil, Date() >= retryAfter {
+                // Не ждём обновления — текущая программа ещё может работать, просто готовим свежую на будущее.
+                // Не сразу: при запуске приложения сеть нужнее экранам и первой песне
+                loadTask = Task.detached(priority: .utility) {
+                    try await Task.sleep(nanoseconds: 15_000_000_000)
+                    return try await Self.prepareFresh()
+                }
                 let refresh = loadTask
                 Task { [weak self] in
                     let fresh = try? await refresh?.value
@@ -91,7 +100,7 @@ actor YouTubeLinks {
         }
         if let loadTask { return try await loadTask.value }
         guard Date() >= retryAfter else { throw PrepareError.paused }
-        let task = Task.detached(priority: .userInitiated) { () throws -> Loaded in
+        let task = Task.detached(priority: .userInitiated) { () async throws -> Loaded in
             if let cached = Self.readDiskCache(), let context = try? Self.makeSolverContext(prepared: cached.preparedCode) {
                 return Loaded(playerURL: cached.playerURL, signatureTimestamp: cached.signatureTimestamp,
                               visitorData: cached.visitorData, preparedAt: cached.preparedAt, context: context)
@@ -112,7 +121,11 @@ actor YouTubeLinks {
 
     private func adopt(_ fresh: Loaded?) {
         loadTask = nil
-        guard let fresh else { return } // не обновилось — остаёмся на прежней программе
+        guard let fresh else {
+            // Не обновилось — остаёмся на прежней программе и не пробуем заново на каждой песне
+            retryAfter = Date().addingTimeInterval(600)
+            return
+        }
         loaded = fresh
         recentFailures.removeAll()
     }
@@ -471,12 +484,15 @@ actor YouTubeLinks {
 
         let (jsData, _) = try await URLSession.shared.data(from: jsURL)
         guard let js = String(data: jsData, encoding: .utf8) else { throw PrepareError.javascript }
-        let timestampText = firstMatch(#"(?:signatureTimestamp|sts)\s*:\s*([0-9]{5,8})"#, in: js) ?? "0"
+        // Номер версии программы: без него YouTube выдаст ссылки под другую программу, и подписи не подойдут
+        guard let timestamp = firstMatch(#"(?:signatureTimestamp|sts)\s*:\s*([0-9]{5,8})"#, in: js).flatMap({ Int($0) }) else {
+            throw PrepareError.preprocessing
+        }
 
         let prepared = try await runOnWideStack { try preprocess(js: js) }
         guard let context = try? makeSolverContext(prepared: prepared) else { throw PrepareError.preprocessing }
 
-        let result = Loaded(playerURL: jsURL, signatureTimestamp: Int(timestampText) ?? 0,
+        let result = Loaded(playerURL: jsURL, signatureTimestamp: timestamp,
                             visitorData: visitorData, preparedAt: Date(), context: context)
         writeDiskCache(result, preparedCode: prepared)
         return result

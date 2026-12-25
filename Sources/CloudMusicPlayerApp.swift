@@ -49,6 +49,8 @@ struct CloudMusicPlayerApp: App {
                 ArtistFollows.shared.checkIfNeeded()
                 // Локальный прокси звука мог «уснуть» вместе с приложением
                 StreamProxy.shared.wake()
+                // Программа плеера YouTube — снова в памяти: на паузе в фоне её освобождают
+                Task.detached(priority: .utility) { await YouTubeLinks.shared.warmUp() }
             case .background:
                 ArtistFollows.scheduleBackgroundRefresh()
             default:
