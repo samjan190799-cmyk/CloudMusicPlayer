@@ -90,26 +90,41 @@ class YouTubeService: ObservableObject {
     /// Для самопроверки: причина последней неудачи поиска YouTube Music
     var lastMusicSearchFailure: String? { cacheLock.withLock { musicSearchFailure } }
     /// YouTube Music не отдаёт результаты поиска в этой стране (подряд пустые ответы без единой песни):
-    /// до этого времени пары для песен Apple Music ищутся сразу в обычном YouTube (защищено cacheLock)
-    private var musicSearchUnavailableUntil = Date.distantPast
+    /// до этого времени пары для песен Apple Music ищутся сразу в обычном YouTube (защищено cacheLock).
+    /// Помним и после перезапуска: иначе первые песни каждый раз снова проходили бы через пустые ответы
+    private static let musicSilenceKey = "musicSearchUnavailableUntil"
+    private static let musicSilenceLengthKey = "musicSearchSilence"
+    private var musicSearchUnavailableUntil = UserDefaults.standard.object(forKey: YouTubeService.musicSilenceKey) as? Date ?? .distantPast
+    /// Сколько длилась последняя пауза; 0 — YouTube Music отвечает
+    private var musicSilence: TimeInterval = UserDefaults.standard.double(forKey: YouTubeService.musicSilenceLengthKey)
     private var emptyMusicAnswers = 0
     var isMusicSearchUnavailable: Bool { cacheLock.withLock { Date() < musicSearchUnavailableUntil } }
 
     private func noteMusicAvailability(hadItems: Bool) {
-        let switched: Bool = cacheLock.withLock {
+        let started: TimeInterval? = cacheLock.withLock {
+            let now = Date()
             if hadItems {
                 emptyMusicAnswers = 0
+                guard musicSilence > 0 else { return nil }
+                musicSilence = 0
                 musicSearchUnavailableUntil = .distantPast
-                return false
+            } else {
+                // Ответы на запросы, которые ушли ещё до паузы, её не удлиняют
+                guard now >= musicSearchUnavailableUntil else { return nil }
+                emptyMusicAnswers += 1
+                // Уже молчал — хватит одного пустого ответа: проверили, всё по-прежнему
+                guard emptyMusicAnswers >= (musicSilence > 0 ? 1 : 3) else { return nil }
+                emptyMusicAnswers = 0
+                // Полчаса, а если и потом молчит — вдвое дольше, до суток
+                musicSilence = min(max(musicSilence * 2, 1800), 24 * 3600)
+                musicSearchUnavailableUntil = now.addingTimeInterval(musicSilence)
             }
-            emptyMusicAnswers += 1
-            guard emptyMusicAnswers >= 3 else { return false }
-            emptyMusicAnswers = 0
-            musicSearchUnavailableUntil = Date().addingTimeInterval(1800)
-            return true
+            UserDefaults.standard.set(musicSearchUnavailableUntil, forKey: Self.musicSilenceKey)
+            UserDefaults.standard.set(musicSilence, forKey: Self.musicSilenceLengthKey)
+            return musicSilence > 0 ? musicSilence : nil
         }
-        if switched {
-            print("YouTubeService: YouTube Music не отдаёт результаты поиска (3 пустых ответа подряд) — 30 минут пары ищем в обычном YouTube")
+        if let started = started {
+            print("YouTubeService: YouTube Music не отдаёт результаты поиска — \(Int(started / 60)) мин пары ищем в обычном YouTube")
         }
     }
 

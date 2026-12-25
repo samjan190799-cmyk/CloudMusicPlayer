@@ -954,7 +954,7 @@ final class AppleSongPlayback: ObservableObject {
         var best: YouTubeTrack? = nil
 
         // В стране, где YouTube Music не отдаёт результаты поиска, его не спрашиваем — сразу обычный YouTube
-        let musicUnavailable = YouTubeService.shared.isMusicSearchUnavailable
+        var musicUnavailable = YouTubeService.shared.isMusicSearchUnavailable
 
         // 1. Песни YouTube Music: сначала «исполнитель + название без feat.», потом полные варианты
         for query in queries where !musicUnavailable {
@@ -967,6 +967,11 @@ final class AppleSongPlayback: ObservableObject {
             }
             guard let tracks = result?.tracks else { continue }
             reachable = true
+            // На обычный запрос ни одной песни — YouTube Music здесь молчит: другие варианты и клипы у него не спрашиваем
+            if tracks.isEmpty {
+                musicUnavailable = true
+                break
+            }
             // У исполнителя с десятками песен нужная бывает ниже шестой строки выдачи
             let top = Array(tracks.prefix(10))
             if let strict = Self.strictMatch(top, for: song) {
