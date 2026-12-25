@@ -116,6 +116,8 @@ final class MusicSearchModel: ObservableObject {
 
 @MainActor
 final class MusicPageModel: ObservableObject {
+    private static let recent = RecentPages<MusicPage>()
+
     let browseId: String
     @Published private(set) var page: MusicPage?
     @Published private(set) var isLoading = false
@@ -123,11 +125,12 @@ final class MusicPageModel: ObservableObject {
 
     init(browseId: String) {
         self.browseId = browseId
+        page = Self.recent.page(browseId)
     }
 
     func load(force: Bool = false) async {
         if isLoading { return }
-        if page != nil && !force { return }
+        if page != nil, !force, Self.recent.isFresh(browseId) { return }
         isLoading = true
         failed = false
         var result = await YouTubeMusicAPI.browse(id: browseId)
@@ -139,12 +142,13 @@ final class MusicPageModel: ObservableObject {
         isLoading = false
         if let result = result, !(result.tracks.isEmpty && result.sections.isEmpty && result.title.isEmpty) {
             page = result
+            Self.recent.keep(result, for: browseId)
             // Название и длительность пригодятся, если ролик окажется недоступен и понадобится другая загрузка
             for track in result.tracks {
                 YouTubeService.shared.rememberTrack(track)
             }
         } else {
-            failed = true
+            failed = page == nil
         }
     }
 }

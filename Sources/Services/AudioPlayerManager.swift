@@ -1444,6 +1444,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
             dropWarm()
             return
         }
+        ArtworkLoader.prepare(next.artworkKey)
         // Следующая — песня Apple Music без пары: сначала находим пару (заранее), потом открываем
         if AppleSongPlayback.isPlaceholder(next.id) {
             if let resolved = AppleSongPlayback.shared.resolvedTrack(forPlaceholder: next.id) {

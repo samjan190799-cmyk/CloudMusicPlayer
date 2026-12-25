@@ -123,6 +123,19 @@ struct AppleArtistDetail {
     let topSongs: [AppleSong]
     let albums: [AppleAlbumItem]
     let singles: [AppleAlbumItem]
+    /// Пришла вся дискография, а не первые альбомы
+    let isComplete: Bool
+}
+
+/// Страница исполнителя. Её части приходят по очереди, и каждую показываем сразу
+struct AppleArtistPage {
+    var detail: AppleArtistDetail? = nil
+    /// Все песни (со всех альбомов и синглов); пока их нет — популярные
+    var allSongs: [AppleSong]? = nil
+    /// Пришли все песни: дальше страницу загружать не надо
+    var isComplete = false
+    /// Похожие исполнители — в самом низу страницы
+    var similar: [AppleArtistItem] = []
 }
 
 struct ApplePlaylistDetail {
@@ -144,8 +157,49 @@ struct AppleSearchResults {
 
 // MARK: - Запросы
 
+/// Страна Apple ID. Меняется раз в годы, поэтому берём известную с прошлого запуска, а не ждём сети перед каждым
+/// запросом. Раз за запуск узнаём заново
+enum AppleStorefront {
+    static let key = "appleStorefrontCode"
+    private static let lock = NSLock()
+    private static var question: Task<String?, Never>? = nil
+
+    /// Страна без ожидания, если она уже известна. nil — неизвестна, и Apple Music не ответил
+    static func code() async -> String? {
+        let asked = ask()
+        if let known = UserDefaults.standard.string(forKey: key), !known.isEmpty { return known }
+        return await asked.value
+    }
+
+    /// Страна сейчас. nil — Apple Music не ответил
+    static func current() async -> String? {
+        await ask().value
+    }
+
+    /// Вопрос один на всех, кто ждёт ответа; не ответили — в следующий раз спросим снова
+    private static func ask() -> Task<String?, Never> {
+        lock.withLock {
+            if let question = question { return question }
+            let started = Task<String?, Never> {
+                guard let code = try? await MusicDataRequest.currentCountryCode, !code.isEmpty else {
+                    lock.withLock { question = nil }
+                    return nil
+                }
+                UserDefaults.standard.set(code.lowercased(), forKey: key)
+                return code.lowercased()
+            }
+            question = started
+            return started
+        }
+    }
+}
+
 /// Каталог Apple Music: поиск и страницы. Звук песен — из YouTube (`AppleSongPlayback`).
 enum AppleCatalog {
+    static let recentAlbums = RecentPages<AppleAlbumDetail>()
+    static let recentArtists = RecentPages<AppleArtistPage>()
+    static let recentPlaylists = RecentPages<ApplePlaylistDetail>()
+
     static var isAvailable: Bool {
         MusicAuthorization.currentStatus == .authorized
     }
@@ -171,9 +225,11 @@ enum AppleCatalog {
     }
 
     static func album(id: String) async throws -> AppleAlbumDetail? {
-        let request = MusicCatalogResourceRequest<Album>(matching: \.id, equalTo: MusicItemID(id))
-        guard let base = try await request.response().items.first else { return nil }
-        let album = try await base.with([.tracks, .artists])
+        var request = MusicCatalogResourceRequest<Album>(matching: \.id, equalTo: MusicItemID(id))
+        // Песни и исполнитель — тем же запросом: раньше за ними шёл второй
+        request.properties = [.tracks, .artists]
+        guard var album = try await request.response().items.first else { return nil }
+        if album.tracks == nil { album = try await album.with([.tracks, .artists]) }
         var songs: [AppleSong] = []
         if let tracks = album.tracks {
             songs = try await allSongs(from: tracks, limit: 300)
@@ -191,37 +247,52 @@ enum AppleCatalog {
         )
     }
 
-    static func artist(id: String) async throws -> AppleArtistDetail? {
-        let request = MusicCatalogResourceRequest<Artist>(matching: \.id, equalTo: MusicItemID(id))
-        guard let base = try await request.response().items.first else { return nil }
-        let artist = try await base.with([.topSongs, .albums])
+    /// Исполнитель со всей дискографией. Популярные песни и первые альбомы приходят первым же ответом —
+    /// `onFirst` получает их сразу, не дожидаясь остальных альбомов
+    static func artist(id: String, onFirst: (AppleArtistDetail) async -> Void = { _ in }) async throws -> AppleArtistDetail? {
+        var request = MusicCatalogResourceRequest<Artist>(matching: \.id, equalTo: MusicItemID(id))
+        request.properties = [.topSongs, .albums]
+        guard var artist = try await request.response().items.first else { return nil }
+        if artist.albums == nil { artist = try await artist.with([.topSongs, .albums]) }
 
-        var albums: [Album] = []
+        let topSongs = artist.topSongs.map { $0.map(AppleSong.init) } ?? []
+        var albums: [AppleAlbumItem] = []
+        func detail(isComplete: Bool) -> AppleArtistDetail {
+            let items = albums.sorted { ($0.year ?? 0) > ($1.year ?? 0) }
+            return AppleArtistDetail(
+                item: AppleArtistItem(artist),
+                topSongs: topSongs,
+                albums: items.filter { !$0.isSingle },
+                singles: items.filter { $0.isSingle },
+                isComplete: isComplete
+            )
+        }
         if var batch = artist.albums {
-            albums.append(contentsOf: batch)
-            // Вся дискография: подгружаем следующие страницы
+            albums += batch.map(AppleAlbumItem.init)
+            if batch.hasNextBatch { await onFirst(detail(isComplete: false)) }
+            // Вся дискография: первым ответом приходят 25 релизов, дальше берём по 100
             var pages = 0
-            while batch.hasNextBatch, pages < 6, let next = try await batch.nextBatch() {
-                albums.append(contentsOf: next)
+            while batch.hasNextBatch, pages < 3 {
+                let last = batch
+                guard let next = try await twice({ try await last.nextBatch(limit: 100) }) else { break }
+                albums += next.map(AppleAlbumItem.init)
                 batch = next
                 pages += 1
             }
         }
-        let items = albums
-            .map(AppleAlbumItem.init)
-            .sorted { ($0.year ?? 0) > ($1.year ?? 0) }
-        return AppleArtistDetail(
-            item: AppleArtistItem(artist),
-            topSongs: artist.topSongs.map { $0.map(AppleSong.init) } ?? [],
-            albums: items.filter { !$0.isSingle },
-            singles: items.filter { $0.isSingle }
-        )
+        return detail(isComplete: true)
+    }
+
+    /// Один сбой — не повод остаться без страницы: спрашиваем ещё раз
+    private static func twice<Answer>(_ request: () async throws -> Answer) async throws -> Answer {
+        if let answer = try? await request() { return answer }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        return try await request()
     }
 
     /// Похожие исполнители (блок «Похожие артисты» на странице исполнителя в Apple Music)
     static func similarArtists(of artistID: String) async -> [AppleArtistItem] {
-        let front = (try? await MusicDataRequest.currentCountryCode)
-            ?? UserDefaults.standard.string(forKey: "appleStorefrontCode") ?? "us"
+        let front = await AppleStorefront.code() ?? "us"
         guard let url = URL(string: "https://api.music.apple.com/v1/catalog/\(front)/artists/\(artistID)?views=similar-artists"),
               let response = try? await MusicDataRequest(urlRequest: URLRequest(url: url)).response(),
               let json = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any] else { return [] }
@@ -243,21 +314,22 @@ enum AppleCatalog {
 
     /// Все песни исполнителя: треки всех его альбомов и синглов (Apple Music API не отдаёт «все песни» одним списком).
     /// Сначала популярные (в порядке Apple), дальше — альбомы от новых к старым; одна и та же песня
-    /// с сингла и с альбома — один раз
-    static func allSongs(of detail: AppleArtistDetail) async -> [AppleSong] {
+    /// с сингла и с альбома — один раз. `isComplete == false` — на часть запросов Apple Music не ответил
+    static func allSongs(of detail: AppleArtistDetail) async -> (songs: [AppleSong], isComplete: Bool) {
         let releases = detail.albums + detail.singles
-        guard !releases.isEmpty else { return detail.topSongs }
-        let front = (try? await MusicDataRequest.currentCountryCode) ?? "us"
+        guard !releases.isEmpty else { return (detail.topSongs, true) }
+        let front = await AppleStorefront.code() ?? "us"
 
         // По 20 релизов в запросе, вместе с треками
         var tracksByAlbum: [String: [AppleSong]] = [:]
+        var isComplete = true
         let chunks = stride(from: 0, to: releases.count, by: 20).map { Array(releases[$0..<min($0 + 20, releases.count)]) }
-        await withTaskGroup(of: [String: [AppleSong]].self) { group in
+        await withTaskGroup(of: [String: [AppleSong]]?.self) { group in
             for chunk in chunks {
                 group.addTask { await albumTracks(ids: chunk.map { $0.id }, storefront: front) }
             }
             for await part in group {
-                tracksByAlbum.merge(part) { first, _ in first }
+                if let part = part { tracksByAlbum.merge(part) { first, _ in first } } else { isComplete = false }
             }
         }
 
@@ -277,13 +349,13 @@ enum AppleCatalog {
         for release in detail.albums + detail.singles {
             tracksByAlbum[release.id]?.forEach(add)
         }
-        return result
+        return (result, isComplete)
     }
 
-    /// Треки нескольких релизов одним запросом Apple Music API
-    private static func albumTracks(ids: [String], storefront: String) async -> [String: [AppleSong]] {
+    /// Треки нескольких релизов одним запросом Apple Music API. nil — не ответил
+    private static func albumTracks(ids: [String], storefront: String) async -> [String: [AppleSong]]? {
         let joined = ids.joined(separator: ",")
-        guard let url = URL(string: "https://api.music.apple.com/v1/catalog/\(storefront)/albums?ids=\(joined)&include=tracks") else { return [:] }
+        guard let url = URL(string: "https://api.music.apple.com/v1/catalog/\(storefront)/albums?ids=\(joined)&include=tracks") else { return nil }
         var answer = try? await MusicDataRequest(urlRequest: URLRequest(url: url)).response()
         if answer == nil {
             // Сбой на одном запросе — это сразу двадцать релизов: спрашиваем ещё раз
@@ -292,7 +364,7 @@ enum AppleCatalog {
         }
         guard let response = answer,
               let json = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any],
-              let albums = json["data"] as? [[String: Any]] else { return [:] }
+              let albums = json["data"] as? [[String: Any]] else { return nil }
         var result: [String: [AppleSong]] = [:]
         for album in albums {
             guard let id = album["id"] as? String else { continue }
@@ -322,9 +394,10 @@ enum AppleCatalog {
     }
 
     static func playlist(id: String) async throws -> ApplePlaylistDetail? {
-        let request = MusicCatalogResourceRequest<MusicKit.Playlist>(matching: \.id, equalTo: MusicItemID(id))
-        guard let base = try await request.response().items.first else { return nil }
-        let playlist = try await base.with([.tracks])
+        var request = MusicCatalogResourceRequest<MusicKit.Playlist>(matching: \.id, equalTo: MusicItemID(id))
+        request.properties = [.tracks]
+        guard var playlist = try await request.response().items.first else { return nil }
+        if playlist.tracks == nil { playlist = try await playlist.with([.tracks]) }
         var songs: [AppleSong] = []
         if let tracks = playlist.tracks {
             songs = try await allSongs(from: tracks, limit: 300)
@@ -348,7 +421,10 @@ enum AppleCatalog {
             }
         }
         append(batch)
-        while songs.count < limit, batch.hasNextBatch, let next = try await batch.nextBatch() {
+        // Плейлист приходит по 100 песен, следующую порцию просим побольше
+        while songs.count < limit, batch.hasNextBatch {
+            let last = batch
+            guard let next = try await twice({ try await last.nextBatch(limit: 300) }) else { break }
             append(next)
             batch = next
         }

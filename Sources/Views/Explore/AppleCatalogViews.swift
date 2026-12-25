@@ -380,10 +380,10 @@ private struct AppleNotesCard: View {
     }
 }
 
-private func pageError(retry: @escaping () -> Void) -> some View {
+private func pageError(title: String = "Не получилось загрузить", retry: @escaping () -> Void) -> some View {
     EmptyStateView(
         icon: "wifi.exclamationmark",
-        title: "Не получилось загрузить",
+        title: title,
         message: "Apple Music не ответил. Проверьте интернет и попробуйте ещё раз.",
         actionTitle: "Повторить",
         action: retry
@@ -396,9 +396,14 @@ struct AppleAlbumView: View {
     let seed: AppleAlbumItem
 
     @ObservedObject private var saved = SavedAlbumsManager.shared
-    @State private var detail: AppleAlbumDetail? = nil
+    @State private var loaded: AppleAlbumDetail? = nil
     @State private var failed = false
     @State private var palette: ArtworkPalette? = nil
+
+    /// Пока страница грузится — недавно открытая или сохранённая в медиатеке
+    private var detail: AppleAlbumDetail? {
+        loaded ?? AppleCatalog.recentAlbums.page(seed.id) ?? savedDetail
+    }
 
     private var pagePalette: ArtworkPalette? {
         palette ?? ArtworkColor.initialPalette(for: seed.artworkKey)
@@ -407,6 +412,7 @@ struct AppleAlbumView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
+                let detail = self.detail
                 let item = detail?.item ?? seed
                 ApplePageHeader(
                     artwork: seed.artworkKey,
@@ -414,7 +420,7 @@ struct AppleAlbumView: View {
                     eyebrow: item.isSingle ? "Сингл" : "Альбом",
                     title: item.title,
                     subtitle: item.artist,
-                    detail: detailLine,
+                    detail: detailLine(detail),
                     palette: $palette
                 )
 
@@ -480,11 +486,11 @@ struct AppleAlbumView: View {
         .background(AppBackground(palette: pagePalette))
         .appNavigationBar(title: "")
         .task {
-            if detail == nil { await load() }
+            await load()
         }
     }
 
-    private var detailLine: String {
+    private func detailLine(_ detail: AppleAlbumDetail?) -> String {
         var parts: [String] = []
         if let date = detail?.releaseDate ?? seed.year.flatMap({ DateComponents(calendar: .current, year: $0).date }) {
             parts.append(String(Calendar.current.component(.year, from: date)))
@@ -516,22 +522,23 @@ struct AppleAlbumView: View {
 
     private func load() async {
         failed = false
-        do {
-            let loaded = try await AppleCatalog.album(id: seed.id)
-            detail = loaded ?? savedDetail
-            failed = detail == nil
-            if let songs = loaded?.songs {
-                AppleSongPlayback.shared.prefetch(songs)
-                // Альбом в медиатеке — обновим сохранённый состав (переиздания, бонус-треки)
-                if let loaded = loaded, saved.isSaved(savedKey) {
-                    saved.saveApple(album: loaded)
-                }
-            }
-        } catch {
-            // Нет сети — сохранённый в медиатеке альбом показываем из памяти
-            detail = savedDetail
-            failed = detail == nil
+        // Что показали, то и держим: сохранённый альбом могут убрать из медиатеки прямо здесь
+        if loaded == nil { loaded = detail }
+        let shown = loaded?.songs
+        // Песни уже на экране — звук для них ищем, не дожидаясь ответа Apple Music
+        if let shown = shown { AppleSongPlayback.shared.prefetch(shown) }
+        guard !AppleCatalog.recentAlbums.isFresh(seed.id) else { return }
+
+        guard let answer = try? await AppleCatalog.album(id: seed.id) else {
+            // Страницу закрыли, не дождавшись, — это не ошибка
+            failed = loaded == nil && !Task.isCancelled
+            return
         }
+        AppleCatalog.recentAlbums.keep(answer, for: seed.id)
+        loaded = answer
+        if answer.songs != shown { AppleSongPlayback.shared.prefetch(answer.songs) }
+        // Альбом в медиатеке — обновим сохранённый состав (переиздания, бонус-треки)
+        if saved.isSaved(savedKey) { saved.saveApple(album: answer) }
     }
 
     /// Сохранённый состав альбома (без сети)
@@ -584,33 +591,36 @@ struct SavedCollectionDestination: View {
 struct AppleArtistView: View {
     let seed: AppleArtistItem
 
-    @State private var detail: AppleArtistDetail? = nil
+    @State private var loaded: AppleArtistPage? = nil
     @State private var failed = false
     @State private var palette: ArtworkPalette? = nil
     @State private var showAllSongs = false
-    /// Все песни исполнителя (со всех альбомов и синглов); пока грузятся — популярные
-    @State private var allSongs: [AppleSong]? = nil
-    /// Похожие исполнители — в самом низу страницы
-    @State private var similar: [AppleArtistItem] = []
+
+    /// Пока страница грузится — какой её видели недавно
+    private var page: AppleArtistPage {
+        loaded ?? AppleCatalog.recentArtists.page(seed.id) ?? AppleArtistPage()
+    }
 
     private var pagePalette: ArtworkPalette? {
         palette ?? ArtworkColor.initialPalette(for: headerKey)
     }
 
     private var headerKey: ArtworkKey {
-        detail?.item.artworkKey ?? seed.artworkKey
+        page.detail?.item.artworkKey ?? seed.artworkKey
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                let page = self.page
+                let detail = page.detail
                 ApplePageHeader(
                     artwork: headerKey,
                     round: true,
                     eyebrow: "Исполнитель",
                     title: detail?.item.name ?? seed.name,
                     subtitle: "",
-                    detail: detailLine,
+                    detail: detailLine(detail),
                     palette: $palette
                 )
                 .frame(maxWidth: .infinity)
@@ -619,7 +629,7 @@ struct AppleArtistView: View {
                     .frame(maxWidth: .infinity)
 
                 if let detail = detail {
-                    let songs = allSongs ?? detail.topSongs
+                    let songs = page.allSongs ?? detail.topSongs
                     if !songs.isEmpty {
                         PlayShuffleButtons {
                             AppleSongPlayback.shared.playFromStart(songs)
@@ -642,7 +652,7 @@ struct AppleArtistView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             SectionHeader(
                                 title: "Все песни",
-                                subtitle: allSongs == nil ? "Загружаем всю дискографию…" : Formatters.tracks(songs.count) + " · сначала популярные"
+                                subtitle: page.allSongs == nil && !failed ? "Загружаем всю дискографию…" : Formatters.tracks(songs.count) + " · сначала популярные"
                             )
                             AppleSongList(songs: Array(songs.prefix(showAllSongs ? songs.count : 25)), numbered: true)
                             if songs.count > 25 {
@@ -657,15 +667,16 @@ struct AppleArtistView: View {
                             }
                         }
                     }
-                } else if failed {
-                    pageError { Task { await load() } }
-                } else {
+                }
+                if failed {
+                    pageError(title: detail == nil ? "Не получилось загрузить" : "Загрузилось не всё") { Task { await load() } }
+                } else if detail == nil {
                     ApplePageLoading()
                 }
 
                 // В самом низу — похожие исполнители
-                if detail != nil, !similar.isEmpty {
-                    AppleCarousel(title: "Похожие артисты", items: similar) { artist in
+                if detail != nil, !page.similar.isEmpty {
+                    AppleCarousel(title: "Похожие артисты", items: page.similar) { artist in
                         AppleArtistCircle(artist: artist)
                     }
                 }
@@ -677,16 +688,28 @@ struct AppleArtistView: View {
         .background(AppBackground(palette: pagePalette))
         .appNavigationBar(title: "")
         .task {
-            if detail == nil { await load() }
+            await load()
         }
         .task(id: seed.id) {
             // Параллельно со страницей: не ждёт загрузки всей дискографии
-            similar = await AppleCatalog.similarArtists(of: seed.id)
+            guard page.similar.isEmpty else { return }
+            let similar = await AppleCatalog.similarArtists(of: seed.id)
+            if !similar.isEmpty { show { $0.similar = similar } }
         }
     }
 
-    private var detailLine: String {
+    /// Пришла ещё часть страницы: показываем и запоминаем
+    private func show(_ change: (inout AppleArtistPage) -> Void) {
+        var next = page
+        change(&next)
+        loaded = next
+        AppleCatalog.recentArtists.keep(next, for: seed.id)
+    }
+
+    private func detailLine(_ detail: AppleArtistDetail?) -> String {
         guard let detail = detail else { return "" }
+        // Строка на месте сразу, иначе страница дёрнулась бы, когда придёт остальное
+        guard detail.isComplete else { return failed ? "Показана не вся дискография" : "Загружаем дискографию…" }
         var parts: [String] = []
         if !detail.albums.isEmpty { parts.append("Альбомов: \(detail.albums.count)") }
         if !detail.singles.isEmpty { parts.append("синглов: \(detail.singles.count)") }
@@ -695,20 +718,34 @@ struct AppleArtistView: View {
 
     private func load() async {
         failed = false
-        do {
-            let loaded = try await AppleCatalog.artist(id: seed.id)
-            detail = loaded
-            failed = loaded == nil
-            if let songs = loaded?.topSongs {
-                AppleSongPlayback.shared.prefetch(Array(songs.prefix(5)))
+        if loaded == nil { loaded = page }
+        let shown = page
+        if let songs = shown.detail?.topSongs { AppleSongPlayback.shared.prefetch(Array(songs.prefix(5))) }
+        if shown.isComplete, AppleCatalog.recentArtists.isFresh(seed.id) { return }
+
+        guard let detail = try? await AppleCatalog.artist(id: seed.id, onFirst: { first in
+            await MainActor.run {
+                guard !Task.isCancelled, page.detail == nil else { return }
+                show { $0.detail = first }
+                AppleSongPlayback.shared.prefetch(Array(first.topSongs.prefix(5)))
             }
-            if let loaded = loaded {
-                let complete = await AppleCatalog.allSongs(of: loaded)
-                allSongs = complete.isEmpty ? loaded.topSongs : complete
-            }
-        } catch {
-            failed = true
+        }) else {
+            // Страницу закрыли, не дождавшись, — это не ошибка. Не обновилась загруженная раньше — тоже: она вся на месте
+            failed = !page.isComplete && !Task.isCancelled
+            return
         }
+        if page.detail == nil { AppleSongPlayback.shared.prefetch(Array(detail.topSongs.prefix(5))) }
+        show { $0.detail = detail }
+        let all = await AppleCatalog.allSongs(of: detail)
+        // Страницу закрыли — песни пришли не все, догрузим, когда откроют снова
+        guard !Task.isCancelled else { return }
+        if all.isComplete || !page.isComplete {
+            show {
+                $0.allSongs = all.songs
+                $0.isComplete = all.isComplete
+            }
+        }
+        failed = !page.isComplete
     }
 }
 
@@ -718,9 +755,14 @@ struct ApplePlaylistView: View {
     let seed: ApplePlaylistItem
 
     @ObservedObject private var saved = SavedAlbumsManager.shared
-    @State private var detail: ApplePlaylistDetail? = nil
+    @State private var loaded: ApplePlaylistDetail? = nil
     @State private var failed = false
     @State private var palette: ArtworkPalette? = nil
+
+    /// Пока страница грузится — недавно открытая или сохранённая в медиатеке
+    private var detail: ApplePlaylistDetail? {
+        loaded ?? AppleCatalog.recentPlaylists.page(seed.id) ?? savedDetail
+    }
 
     private var pagePalette: ArtworkPalette? {
         palette ?? ArtworkColor.initialPalette(for: seed.artworkKey)
@@ -729,6 +771,7 @@ struct ApplePlaylistView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
+                let detail = self.detail
                 ApplePageHeader(
                     artwork: seed.artworkKey,
                     round: false,
@@ -772,7 +815,7 @@ struct ApplePlaylistView: View {
         .background(AppBackground(palette: pagePalette))
         .appNavigationBar(title: "")
         .task {
-            if detail == nil { await load() }
+            await load()
         }
     }
 
@@ -794,21 +837,24 @@ struct ApplePlaylistView: View {
 
     private func load() async {
         failed = false
-        do {
-            let loaded = try await AppleCatalog.playlist(id: seed.id)
-            detail = loaded ?? savedDetail
-            failed = detail == nil
-            if let songs = loaded?.songs {
-                AppleSongPlayback.shared.prefetch(Array(songs.prefix(8)))
-                // Плейлисты Apple обновляются — держим сохранённый состав свежим
-                if let loaded = loaded, saved.isSaved(savedKey) {
-                    saved.saveApple(playlist: loaded)
-                }
-            }
-        } catch {
-            detail = savedDetail
-            failed = detail == nil
+        // Что показали, то и держим: сохранённый плейлист могут убрать из медиатеки прямо здесь
+        if loaded == nil { loaded = detail }
+        let shown = loaded.map { Array($0.songs.prefix(8)) }
+        // Песни уже на экране — звук для них ищем, не дожидаясь ответа Apple Music
+        if let shown = shown { AppleSongPlayback.shared.prefetch(shown) }
+        guard !AppleCatalog.recentPlaylists.isFresh(seed.id) else { return }
+
+        guard let answer = try? await AppleCatalog.playlist(id: seed.id) else {
+            // Страницу закрыли, не дождавшись, — это не ошибка
+            failed = loaded == nil && !Task.isCancelled
+            return
         }
+        AppleCatalog.recentPlaylists.keep(answer, for: seed.id)
+        loaded = answer
+        let first = Array(answer.songs.prefix(8))
+        if first != shown { AppleSongPlayback.shared.prefetch(first) }
+        // Плейлисты Apple обновляются — держим сохранённый состав свежим
+        if saved.isSaved(savedKey) { saved.saveApple(playlist: answer) }
     }
 
     /// Сохранённый состав плейлиста (без сети)

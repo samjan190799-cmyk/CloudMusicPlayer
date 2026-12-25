@@ -53,21 +53,26 @@ actor AppleMusicCatalog {
     }
 
     private var songs: [String: AppleMusicSongInfo] = [:]
-    private var misses: Set<String> = []
+    /// Чего в Apple Music нет и когда это выяснили. Помним две недели: иначе редкие песни искались бы заново
+    /// при каждом запуске, а их обложка всё это время ждала бы
+    private var misses: [String: Date] = [:]
     private var albums: [String: AppleMusicAlbumInfo] = [:]
     private var albumMisses: Set<String> = []
     private var inFlight: [String: Task<SongLookup, Never>] = [:]
+    /// Сколько мест ждут песню, которую ищем
+    private var wanted: [String: Int] = [:]
     private var saveScheduled = false
     /// После ошибки каталога (нет сети, не включена служба MusicKit) делаем паузу, чтобы не тормозить загрузку обложек
     private var pausedUntil: Date? = nil
     private var motions: [String: AppleMusicMotion] = [:]
     private var motionMisses: Set<String> = []
-    private var storefront: String? = nil
 
     private enum SongLookup: Sendable {
         case found(AppleMusicSongInfo)
         case notFound
         case failed
+        /// Не искали: пока песня ждала очереди, её строку пролистали
+        case skipped
     }
 
     private var isPaused: Bool {
@@ -84,10 +89,19 @@ actor AppleMusicCatalog {
             .appendingPathComponent("AppleMusicCache.json")
     }
 
+    private static var missesURL: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("AppleMusicMisses.json")
+    }
+
     init() {
         if let data = try? Data(contentsOf: Self.cacheURL),
            let decoded = try? JSONDecoder().decode([String: AppleMusicSongInfo].self, from: data) {
             songs = decoded
+        }
+        if let data = try? Data(contentsOf: Self.missesURL),
+           let decoded = try? JSONDecoder().decode([String: Date].self, from: data) {
+            misses = decoded.filter { Date().timeIntervalSince($0.value) < 14 * 24 * 3600 }
         }
     }
 
@@ -95,56 +109,101 @@ actor AppleMusicCatalog {
 
     /// Песня по названию и исполнителю (результат кэшируется на устройстве)
     func song(title: String, artist: String) async -> AppleMusicSongInfo? {
-        let key = Self.key(title, artist)
-        guard !key.isEmpty else { return nil }
-        if let cached = songs[key] { return cached }
-        guard Self.isActive, !isPaused, !misses.contains(key) else { return nil }
-        if let task = inFlight[key] {
-            let pending = await task.value
-            if case .found(let info) = pending { return info }
-            return nil
-        }
+        if case .found(let info) = await lookup(title: title, artist: artist) { return info }
+        return nil
+    }
 
-        let task = Task<SongLookup, Never> { [weak self] in
-            await self?.acquire()
-            let result: SongLookup
-            do {
-                if let info = try await AppleMusicCatalog.searchSong(title: title, artist: artist) {
-                    result = .found(info)
-                } else {
-                    result = .notFound
-                }
-            } catch {
-                result = .failed
+    enum Cover {
+        /// Ссылка на обложку (любого размера)
+        case found(String)
+        /// В Apple Music такой песни нет
+        case absent
+        /// Каталог сейчас не ответил — спросить потом ещё раз
+        case unknown
+    }
+
+    /// Официальная обложка песни
+    func cover(title: String, artist: String) async -> Cover {
+        switch await lookup(title: title, artist: artist) {
+        case .found(let info):
+            return info.artworkURL(size: 1000).map { .found($0.absoluteString) } ?? .absent
+        case .notFound:
+            return .absent
+        case .failed, .skipped:
+            return .unknown
+        }
+    }
+
+    private func lookup(title: String, artist: String) async -> SongLookup {
+        let key = Self.key(title, artist)
+        guard !key.isEmpty else { return .notFound }
+        while true {
+            if let cached = songs[key] { return .found(cached) }
+            if misses[key] != nil { return .notFound }
+            guard Self.isActive, !isPaused else { return .failed }
+
+            let search = inFlight[key] ?? startSearch(key, title: title, artist: artist)
+            wanted[key, default: 0] += 1
+            let result = await withTaskCancellationHandler {
+                await search.value
+            } onCancel: {
+                Task { await self.loseInterest(in: key) }
             }
-            await self?.release()
+            // Строку пролистали, и поиск пропустили, но она снова на экране — ищем
+            if case .skipped = result, !Task.isCancelled { continue }
             return result
         }
-        inFlight[key] = task
-        let result = await task.value
+    }
+
+    /// Поиск один на всех, кто ждёт эту песню
+    private func startSearch(_ key: String, title: String, artist: String) -> Task<SongLookup, Never> {
+        let search = Task<SongLookup, Never> {
+            await self.acquire()
+            // Пока песня ждала очереди, её строку могли пролистать — тогда искать незачем
+            var result = SongLookup.skipped
+            if self.wanted[key, default: 0] > 0 {
+                result = await withDeadline(8) {
+                    guard AppleMusicCatalog.isActive else { return SongLookup.failed }
+                    do {
+                        return try await AppleMusicCatalog.searchSong(title: title, artist: artist).map(SongLookup.found) ?? .notFound
+                    } catch {
+                        return .failed
+                    }
+                } ?? .failed
+            }
+            self.release()
+            self.finish(key, with: result)
+            return result
+        }
+        inFlight[key] = search
+        return search
+    }
+
+    private func finish(_ key: String, with result: SongLookup) {
         inFlight[key] = nil
+        wanted[key] = nil
         switch result {
         case .found(let info):
             songs[key] = info
             scheduleSave()
-            return info
         case .notFound:
-            misses.insert(key)
-            return nil
+            misses[key] = Date()
+            scheduleSave()
         case .failed:
             pausedUntil = Date().addingTimeInterval(120)
-            return nil
+        case .skipped:
+            break
         }
+    }
+
+    private func loseInterest(in key: String) {
+        guard let count = wanted[key] else { return }
+        wanted[key] = max(count - 1, 0)
     }
 
     /// Что уже известно об этих песнях — без запросов к каталогу (жанр и год для ассистента)
     func known(_ list: [(title: String, artist: String)]) -> [AppleMusicSongInfo?] {
         list.map { songs[Self.key($0.title, $0.artist)] }
-    }
-
-    /// Официальная обложка песни нужного размера
-    func artworkURL(title: String, artist: String, size: Int) async -> URL? {
-        await song(title: title, artist: artist)?.artworkURL(size: size)
     }
 
     // MARK: Альбом
@@ -187,7 +246,7 @@ actor AppleMusicCatalog {
         defer { release() }
         let found: AppleMusicMotion?
         do {
-            let code = try await currentStorefront()
+            guard let code = await AppleStorefront.code() else { return nil }
             found = try await Self.fetchMotion(albumID: album.id, storefront: code)
         } catch {
             if Task.isCancelled { return nil }
@@ -199,13 +258,6 @@ actor AppleMusicCatalog {
             motionMisses.insert(album.id)
         }
         return found
-    }
-
-    private func currentStorefront() async throws -> String {
-        if let storefront = storefront { return storefront }
-        let code = try await MusicDataRequest.currentCountryCode
-        storefront = code
-        return code
     }
 
     private static func fetchMotion(albumID: String, storefront: String) async throws -> AppleMusicMotion? {
@@ -244,6 +296,7 @@ actor AppleMusicCatalog {
     /// Сбросить «не найдено» и паузу — после выдачи доступа или включения настройки
     func resetMisses() {
         misses.removeAll()
+        try? FileManager.default.removeItem(at: Self.missesURL)
         albumMisses.removeAll()
         motionMisses.removeAll()
         pausedUntil = nil
@@ -334,7 +387,8 @@ actor AppleMusicCatalog {
         if waiters.isEmpty {
             active = max(active - 1, 0)
         } else {
-            waiters.removeFirst().resume()
+            // Сначала последние: это строки, которые сейчас на экране, а первые уже пролистали
+            waiters.removeLast().resume()
         }
     }
 
@@ -351,6 +405,9 @@ actor AppleMusicCatalog {
         saveScheduled = false
         if let data = try? JSONEncoder().encode(songs) {
             try? data.write(to: Self.cacheURL, options: .atomic)
+        }
+        if let data = try? JSONEncoder().encode(misses) {
+            try? data.write(to: Self.missesURL, options: .atomic)
         }
     }
 

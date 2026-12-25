@@ -228,6 +228,7 @@ final class AppleSongPlayback: ObservableObject {
         if let data = try? Data(contentsOf: Self.linksURL),
            let links = try? JSONDecoder().decode([String: YouTubeTrack].self, from: data) {
             resolved = links
+            KnownCovers.remember(links.values)
         }
         missedDownloads = unfinishedFile.load().map { UnfinishedDownload(song: $0.song, reason: $0.shownReason) }
     }
@@ -556,6 +557,8 @@ final class AppleSongPlayback: ObservableObject {
                                localURL: own.localURL, remoteURL: own.remoteURL, googleFileId: own.googleFileId,
                                localCoverURL: own.localCoverURL, duration: own.duration)
         }
+        // В плеере — обложка из того же списка, где песню выбрали
+        KnownCovers.remember(track.thumbnailUrl, for: track.id)
         return PlayerTrack(
             id: track.id,
             title: track.title,
@@ -710,7 +713,7 @@ final class AppleSongPlayback: ObservableObject {
 
     /// Обложка заглушки (для очереди и мини-плеера)
     func placeholderArtworkURL(_ trackID: String) -> URL? {
-        placeholderLock.withLock { placeholderSongs[trackID] }?.artworkURL(size: 600)
+        placeholderLock.withLock { placeholderSongs[trackID] }?.artworkURL(size: Int(ArtworkLoader.playerPixels))
     }
 
     /// Пара уже найдена — готовый трек YouTube вместо заглушки
@@ -1018,6 +1021,7 @@ final class AppleSongPlayback: ObservableObject {
             // Песню могли искать одновременно в фоне и по нажатию. Остаётся первая пара: ей уже могли поставить ♥
             if let first = self.resolved[requested.id] { return (first, true) }
             self.resolved[requested.id] = track
+            KnownCovers.remember(track.thumbnailUrl, for: track.id)
             self.scheduleSave()
             return (track, true)
         }

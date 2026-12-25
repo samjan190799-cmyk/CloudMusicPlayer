@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import ImageIO
 import Combine
 
 // MARK: - Стабильный хеш (String.hashValue меняется между запусками)
@@ -235,32 +234,6 @@ struct ArtworkPalette: Equatable {
     }
 }
 
-// MARK: - Кеш изображений
-
-final class ThumbnailCache {
-    static let shared = ThumbnailCache()
-    private let cache = NSCache<NSString, UIImage>()
-
-    private init() {
-        cache.countLimit = 400
-        cache.totalCostLimit = 80 * 1024 * 1024
-    }
-
-    func get(_ key: String) -> UIImage? {
-        cache.object(forKey: key as NSString)
-    }
-
-    /// Освободить память (уход в фон на паузе, нехватка памяти); картинки загрузятся заново
-    func removeAll() {
-        cache.removeAllObjects()
-    }
-
-    func set(_ key: String, image: UIImage) {
-        let pixels = image.size.width * image.size.height * image.scale * image.scale
-        cache.setObject(image, forKey: key as NSString, cost: Int(pixels * 4))
-    }
-}
-
 // MARK: - Ключ обложки
 
 /// Описывает, откуда брать обложку трека
@@ -346,48 +319,9 @@ extension YouTubeTrack {
     }
 }
 
-// MARK: - Загрузчик обложек
+// MARK: - Чёрные поля
 
-enum ArtworkLoader {
-    private static let youTubeQualities = ["maxresdefault", "hqdefault", "mqdefault", "sddefault"]
-
-    static func cacheKey(for key: ArtworkKey, maxPixel: CGFloat) -> String {
-        // Обложка из Apple Music и обложка YouTube — разные картинки, кэшируем их отдельно
-        let catalog = key.artist != nil && AppleMusicCatalog.isActive ? "|am" : ""
-        return key.cacheID + catalog + "@\(Int(maxPixel))"
-    }
-
-    /// Загружает изображение для ключа. `maxPixel` ограничивает размер локальных файлов.
-    static func image(for key: ArtworkKey, maxPixel: CGFloat) async -> UIImage? {
-        let storageKey = cacheKey(for: key, maxPixel: maxPixel)
-        if let cached = ThumbnailCache.shared.get(storageKey) {
-            return cached
-        }
-
-        var result: UIImage? = nil
-        // YouTube-треки (и скачанные с YouTube): сначала официальная обложка из Apple Music
-        if let artist = key.artist, AppleMusicCatalog.isActive {
-            let size = Int(min(max(maxPixel, 300), 1200))
-            if let url = await AppleMusicCatalog.shared.artworkURL(title: key.title, artist: artist, size: size) {
-                result = await remoteImage(at: url)
-            }
-        }
-        if result == nil {
-            if let url = key.localCoverURL {
-                result = downsampledImage(at: url, maxPixel: maxPixel).map { trimmingLetterbox($0) }
-            } else if let ytID = key.youTubeID {
-                result = await youTubeImage(videoID: ytID)
-            } else if let url = key.remoteURL {
-                result = await remoteImage(at: url)
-            }
-        }
-
-        if let image = result {
-            ThumbnailCache.shared.set(storageKey, image: image)
-        }
-        return result
-    }
-
+extension ArtworkLoader {
     /// Убирает чёрные полосы по краям (превью YouTube: 16:9 внутри 4:3, квадратная обложка внутри 16:9).
     /// Режет только почти чёрные, однородные и симметричные поля — обычную тёмную обложку не трогает.
     static func trimmingLetterbox(_ image: UIImage) -> UIImage {
@@ -473,89 +407,6 @@ enum ArtworkLoader {
               let cropped = cgImage.cropping(to: cropRect) else { return image }
         return UIImage(cgImage: cropped, scale: image.scale, orientation: image.imageOrientation)
     }
-
-    /// Быстрое уменьшение локальной картинки через ImageIO без декодирования полного размера
-    static func downsampledImage(at url: URL, maxPixel: CGFloat) -> UIImage? {
-        let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, options) else { return nil }
-        let thumbOptions = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(maxPixel, 64)
-        ] as CFDictionary
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions) else { return nil }
-        return UIImage(cgImage: cgImage)
-    }
-
-    /// Картинка по произвольной ссылке (с одной повторной попыткой)
-    static func remoteImage(at url: URL) async -> UIImage? {
-        for attempt in 0..<2 {
-            if Task.isCancelled { return nil }
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 10
-            if let result = try? await URLSession.shared.data(for: request),
-               let http = result.1 as? HTTPURLResponse,
-               http.statusCode == 200,
-               let image = UIImage(data: result.0) {
-                return image
-            }
-            if attempt == 0 {
-                try? await Task.sleep(nanoseconds: 400_000_000)
-            }
-        }
-        return nil
-    }
-
-    /// Обложка YouTube с цепочкой качеств maxres → hq → mq → sd
-    static func youTubeImage(videoID: String) async -> UIImage? {
-        if let cached = ThumbnailCache.shared.get(videoID) {
-            return cached
-        }
-        for quality in youTubeQualities {
-            if Task.isCancelled { return nil }
-            guard let url = URL(string: "https://img.youtube.com/vi/\(videoID)/\(quality).jpg") else { continue }
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 8
-            guard let result = try? await URLSession.shared.data(for: request),
-                  let http = result.1 as? HTTPURLResponse,
-                  http.statusCode == 200,
-                  let image = UIImage(data: result.0) else {
-                continue
-            }
-            // YouTube отдаёт заглушку 120×90, если maxres нет
-            if quality == "maxresdefault" && image.size.width <= 120 {
-                continue
-            }
-            let trimmed = trimmingLetterbox(image)
-            ThumbnailCache.shared.set(videoID, image: trimmed)
-            return trimmed
-        }
-        return nil
-    }
-}
-
-// MARK: - Обложка для Lock Screen (используется AudioPlayerManager)
-
-enum RemoteCoverUtility {
-    /// Обложка трека для Lock Screen тем же путём, что и в приложении (в том числе из Apple Music)
-    static func loadCover(for key: ArtworkKey, completion: @escaping (UIImage?) -> Void) {
-        Task.detached(priority: .utility) {
-            let image = await ArtworkLoader.image(for: key, maxPixel: 1000)
-            completion(image)
-        }
-    }
-
-    static func loadCover(for videoId: String, completion: @escaping (UIImage?) -> Void) {
-        if let cached = ThumbnailCache.shared.get(videoId) {
-            completion(cached)
-            return
-        }
-        Task.detached(priority: .utility) {
-            let image = await ArtworkLoader.youTubeImage(videoID: videoId)
-            completion(image)
-        }
-    }
 }
 
 // MARK: - Вью обложки
@@ -572,13 +423,18 @@ struct ArtworkView: View {
     @State private var image: UIImage? = nil
     @State private var loadedID: String? = nil
 
+    /// Обложка уже в памяти — видна с первого кадра, без заглушки; нужный размер подтянется следом
+    private var shownImage: UIImage? {
+        loadedID == artwork.cacheID ? image : ArtworkLoader.inMemory(artwork)
+    }
+
     var body: some View {
         // Color.clear задаёт размер квадрата, а картинка лежит поверх и обрезается по нему:
         // иначе scaledToFill() раздувает размер вью, и широкие превью вылезают за рамку
         Color.clear
             .overlay(
                 Group {
-                    if let image = image, loadedID == artwork.cacheID {
+                    if let image = shownImage {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFill()
@@ -599,9 +455,13 @@ struct ArtworkView: View {
                 loadedID = nil
                 return
             }
-            let loaded = await ArtworkLoader.image(for: artwork, maxPixel: maxPixel)
+            let preview = ArtworkLoader.inMemory(artwork)
+            let started = Date()
+            let loaded = await ArtworkLoader.image(for: artwork, maxPixel: maxPixel) ?? preview
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) {
+            // Проявляем только то, чего пришлось ждать: картинка из памяти и с диска просто на месте
+            let waited = preview == nil && Date().timeIntervalSince(started) > 0.1
+            withAnimation(waited ? .easeOut(duration: 0.2) : nil) {
                 image = loaded
                 loadedID = artwork.cacheID
             }
@@ -793,10 +653,6 @@ final class NowPlayingArtwork: ObservableObject {
     @Published private(set) var edges: CoverEdges? = nil
     @Published private(set) var trackID: String? = nil
 
-    /// Размер обложки для плеера в пикселях
-    /// С запасом под обложку во весь экран: квадрат там растянут по высоте экрана (≈ 2,2 ширины)
-    private static let playerPixels: CGFloat = 1600
-
     private var cancellable: AnyCancellable?
     private var loadTask: Task<Void, Never>?
 
@@ -821,8 +677,10 @@ final class NowPlayingArtwork: ObservableObject {
         let key = track.artworkKey
         trackID = track.id
 
-        // Обложка уже в кеше — показываем сразу, без мигания заглушки
-        if let cached = ThumbnailCache.shared.get(ArtworkLoader.cacheKey(for: key, maxPixel: Self.playerPixels)) {
+        // Обложка уже в памяти — показываем сразу, без мигания заглушки.
+        // Есть только мелкая, из списка, — пока она, а крупная сменит её, как загрузится
+        let ready = ArtworkLoader.ready(key, maxPixel: ArtworkLoader.playerPixels)
+        if let cached = ready ?? ArtworkLoader.inMemory(key) {
             image = cached
             let uiColor = ArtworkColor.dominant(from: cached, cacheKey: key.cacheID)
             let cachedPalette = ArtworkColor.palette(from: cached, cacheKey: key.cacheID)
@@ -832,22 +690,22 @@ final class NowPlayingArtwork: ObservableObject {
                 palette = cachedPalette
                 edges = cachedEdges
             }
-            return
-        }
-
-        let fallbackColor = Color(ArtworkColor.fallback(for: key.id))
-        let fallbackPalette = ArtworkPalette.fallback(seed: key.id)
-        image = nil
-        withAnimation(.easeInOut(duration: 0.5)) {
-            color = fallbackColor
-            palette = fallbackPalette
-            edges = nil
+            if ready != nil { return }
+        } else {
+            let fallbackColor = Color(ArtworkColor.fallback(for: key.id))
+            let fallbackPalette = ArtworkPalette.fallback(seed: key.id)
+            image = nil
+            withAnimation(.easeInOut(duration: 0.5)) {
+                color = fallbackColor
+                palette = fallbackPalette
+                edges = nil
+            }
         }
 
         guard key.hasRemoteOrLocalImage else { return }
 
         loadTask = Task { [weak self] in
-            let loaded = await ArtworkLoader.image(for: key, maxPixel: Self.playerPixels)
+            let loaded = await ArtworkLoader.image(for: key, maxPixel: ArtworkLoader.playerPixels)
             guard !Task.isCancelled, let loaded = loaded else { return }
             let uiColor = ArtworkColor.dominant(from: loaded, cacheKey: key.cacheID)
             let loadedPalette = ArtworkColor.palette(from: loaded, cacheKey: key.cacheID)

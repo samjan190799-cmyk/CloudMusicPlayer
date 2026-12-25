@@ -53,16 +53,29 @@ final class AppleMusicChartsModel: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var errorMessage: String? = nil
 
-    private var cache: [AppleChartRegion: (songs: [AppleChartSong], title: String, date: Date)] = [:]
+    private struct Chart: Codable {
+        let songs: [AppleChartSong]
+        let title: String
+        let date: Date
+
+        /// Чарт обновляется раз в сутки — чаще раза в час не спрашиваем
+        var isFresh: Bool { Date().timeIntervalSince(date) < 3600 }
+    }
+
+    /// Чарты по коду региона. Копии лежат на телефоне: при запуске чарт на месте сразу, а свежий приходит следом
+    private var charts: [String: Chart] = [:]
     private var loadTask: Task<Void, Never>? = nil
+    /// Чарт уже открывали
+    private var isOpen = false
+    /// Для песен на экране звук уже ищется заранее
+    private var isPrepared = false
 
     /// Выбранный вручную регион (новый ключ: раньше по умолчанию сохранялась Россия)
     private static let regionKey = "appleChartRegionChoice"
-    private var homeResolved = false
     private var homeChecked = false
     /// Последняя известная страна витрины Apple ID — чтобы сразу при запуске не брать регион телефона
-    private static let storefrontKey = "appleStorefrontCode"
-    /// Глобальный «Топ-100: Мир» — запасной id, если список дневных чартов не пришёл
+    private static let storefrontKey = AppleStorefront.key
+    /// Глобальный «Топ-100: Мир»
     private static let globalPlaylistID = "pl.d25f5d1181894928af76c85c967f8f31"
 
     /// Регион, выбранный вручную в настройках («Мой регион»); без него — страна витрины Apple ID
@@ -83,6 +96,30 @@ final class AppleMusicChartsModel: ObservableObject {
         homeRegion = home
         let saved = UserDefaults.standard.string(forKey: Self.regionKey).map { AppleChartRegion(code: $0) }
         region = saved ?? home
+        let last = knownChart(for: region)
+        songs = last?.songs ?? []
+        chartTitle = last?.title ?? ""
+    }
+
+    private static func fileURL(_ region: AppleChartRegion) -> URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("AppleChart-\(region.code).json")
+    }
+
+    /// Последний чарт региона — из памяти или с телефона
+    private func knownChart(for region: AppleChartRegion) -> Chart? {
+        if let chart = charts[region.code] { return chart }
+        guard let data = try? Data(contentsOf: Self.fileURL(region)),
+              let chart = try? JSONDecoder().decode(Chart.self, from: data) else { return nil }
+        charts[region.code] = chart
+        return chart
+    }
+
+    private func keep(_ chart: Chart, for region: AppleChartRegion) {
+        charts[region.code] = chart
+        DispatchQueue.global(qos: .utility).async {
+            try? JSONEncoder().encode(chart).write(to: Self.fileURL(region), options: .atomic)
+        }
     }
 
     static var isAuthorized: Bool {
@@ -140,88 +177,77 @@ final class AppleMusicChartsModel: ObservableObject {
 
     func loadIfNeeded() {
         guard Self.isAuthorized else { return }
-        if !homeResolved {
-            resolveHomeThenLoad()
+        // Самый первый запуск: чью страну показывать, ещё не известно — чарт подождёт ответа. Дальше он её не ждёт
+        let isHomeKnown = Self.regionOverride != nil || UserDefaults.standard.string(forKey: Self.storefrontKey) != nil
+        if !isHomeKnown, songs.isEmpty {
+            guard !isLoading else { return }
+            isLoading = true
+            Task { @MainActor [weak self] in
+                await self?.findHome()
+                self?.isLoading = false
+                self?.load()
+            }
             return
         }
-        if songs.isEmpty && !isLoading {
-            load()
-        } else if let cached = cache[region], Date().timeIntervalSince(cached.date) > 3600 {
-            load(force: true)
-        }
+        refreshHomeRegion()
+        if !isLoading { load() }
     }
 
     /// Узнать страну витрины, не загружая чарт (главная: «Эфир», «Моя волна»)
     func refreshHomeRegion() {
-        guard Self.isAuthorized, !homeChecked, !homeResolved else { return }
+        guard Self.isAuthorized, !homeChecked else { return }
         homeChecked = true
-        Task { [weak self] in
-            guard let code = try? await MusicDataRequest.currentCountryCode, !code.isEmpty else { return }
-            await MainActor.run {
-                guard let self = self else { return }
-                let home = AppleChartRegion.country(code)
-                UserDefaults.standard.set(home.code, forKey: Self.storefrontKey)
-                // Вручную выбранный регион Apple ID не перебивает
-                guard Self.regionOverride == nil, home != self.homeRegion else { return }
-                self.homeRegion = home
-                if UserDefaults.standard.string(forKey: Self.regionKey) == nil, self.songs.isEmpty {
-                    self.region = home
-                }
-            }
-        }
+        Task { [weak self] in await self?.findHome() }
     }
 
     /// Страна витрины Apple ID — по ней открываем чарт по умолчанию
-    private func resolveHomeThenLoad() {
-        homeResolved = true
-        isLoading = true
-        Task { [weak self] in
-            let code = try? await MusicDataRequest.currentCountryCode
-            await MainActor.run {
-                guard let self = self else { return }
-                if let code = code, !code.isEmpty {
-                    let home = AppleChartRegion.country(code)
-                    UserDefaults.standard.set(home.code, forKey: Self.storefrontKey)
-                    // Вручную выбранный регион Apple ID не перебивает
-                    if Self.regionOverride == nil {
-                        self.homeRegion = home
-                        if UserDefaults.standard.string(forKey: Self.regionKey) == nil {
-                            self.region = home
-                        }
-                    }
-                }
-                self.isLoading = false
-                self.load()
-            }
-        }
-    }
-
-    func load(force: Bool = false) {
-        guard Self.isAuthorized else { return }
-        let target = region
-        if !force, let cached = cache[target], Date().timeIntervalSince(cached.date) < 3600 {
-            songs = cached.songs
-            chartTitle = cached.title
-            errorMessage = nil
-            AppleSongPlayback.shared.prefetch(songs)
+    @MainActor private func findHome() async {
+        guard let code = await AppleStorefront.current() else {
+            homeChecked = false
             return
         }
+        let home = AppleChartRegion.country(code)
+        // Вручную выбранный регион Apple ID не перебивает
+        guard Self.regionOverride == nil, home != homeRegion else { return }
+        homeRegion = home
+        guard UserDefaults.standard.string(forKey: Self.regionKey) == nil, region != home else { return }
+        region = home
+        // Чарт уже открыт на прежней стране — переключаем и его
+        if isOpen { load() } else { songs = [] }
+    }
 
+    /// Прошлый чарт показываем сразу; если ему больше часа — следом приходит свежий
+    func load(force: Bool = false) {
+        guard Self.isAuthorized else { return }
+        isOpen = true
+        let target = region
         loadTask?.cancel()
-        isLoading = true
         errorMessage = nil
-        if cache[target] == nil { songs = [] }
+        if let known = knownChart(for: target) {
+            show(known)
+            if known.isFresh, !force {
+                isLoading = false
+                return
+            }
+        } else {
+            songs = []
+        }
 
+        isLoading = true
         loadTask = Task { [weak self] in
-            let result = await Self.fetchChart(for: target)
+            let result = await Self.fetchChart(for: target) { half in
+                await MainActor.run {
+                    // Показать больше нечего — первые полсотни уже на экране, остальные допишутся
+                    guard let self = self, !Task.isCancelled, self.region == target, self.songs.isEmpty else { return }
+                    self.show(half)
+                }
+            }
             await MainActor.run {
                 guard let self = self, !Task.isCancelled, self.region == target else { return }
                 self.isLoading = false
                 if let result = result, !result.songs.isEmpty {
-                    self.cache[target] = (result.songs, result.title, Date())
-                    self.songs = result.songs
-                    self.chartTitle = result.title
-                    AppleSongPlayback.shared.prefetch(self.songs)
+                    self.keep(result, for: target)
+                    self.show(result)
                 } else if self.songs.isEmpty {
                     self.errorMessage = result == nil
                         ? "Apple Music не ответил. Проверьте интернет и попробуйте ещё раз."
@@ -229,6 +255,16 @@ final class AppleMusicChartsModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Чарт — на экран, а звук для верхних песен ищем заранее
+    private func show(_ chart: Chart) {
+        let isSameTop = isPrepared && songs.prefix(8) == chart.songs.prefix(8)
+        if songs != chart.songs { songs = chart.songs }
+        if chartTitle != chart.title { chartTitle = chart.title }
+        guard !isSameTop else { return }
+        isPrepared = true
+        AppleSongPlayback.shared.prefetch(songs)
     }
 
     // MARK: Воспроизведение через YouTube
@@ -244,31 +280,37 @@ final class AppleMusicChartsModel: ObservableObject {
 
     // MARK: Запросы к Apple Music API
 
-    private static func fetchChart(for region: AppleChartRegion) async -> (songs: [AppleChartSong], title: String)? {
-        do {
-            if region.isGlobal {
-                let playlistID = (try? await globalPlaylistIDFromCharts()) ?? globalPlaylistID
-                let songs = try await playlistSongs(id: playlistID, storefront: region.storefront)
-                return (songs, "Топ-100: Мир")
+    /// `onFirst` получает первую половину чарта, не дожидаясь второй. nil — Apple Music не ответил
+    private static func fetchChart(for region: AppleChartRegion, onFirst: (Chart) async -> Void) async -> Chart? {
+        if region.isGlobal {
+            // id этого плейлиста не меняется годами: спрашиваем сразу по нему, а ищем его, только если он не открылся
+            var songs = (try? await playlistSongs(id: globalPlaylistID, storefront: region.storefront)) ?? []
+            if songs.isEmpty {
+                guard let playlistID = try? await globalPlaylistIDFromCharts(),
+                      let found = try? await playlistSongs(id: playlistID, storefront: region.storefront) else { return nil }
+                songs = found
             }
-
-            var songs: [AppleChartSong] = []
-            var title = "Топ песен"
-            var path: String? = "/v1/catalog/\(region.storefront)/charts?types=songs&limit=50"
-            // Две страницы по 50 — топ-100
-            for _ in 0..<2 {
-                guard let current = path, let json = try await get(current),
-                      let results = json["results"] as? [String: Any],
-                      let charts = results["songs"] as? [[String: Any]],
-                      let chart = charts.first else { break }
-                if let name = chart["name"] as? String, !name.isEmpty { title = name }
-                songs += parseSongs(chart["data"] as? [[String: Any]] ?? [])
-                path = chart["next"] as? String
-            }
-            return (songs, title)
-        } catch {
-            return nil
+            return Chart(songs: songs, title: "Топ-100: Мир", date: Date())
         }
+
+        // Две страницы по 50 — топ-100
+        guard let half = try? await chartPage("/v1/catalog/\(region.storefront)/charts?types=songs&limit=50") else { return nil }
+        guard let path = half.next, !half.songs.isEmpty else {
+            return Chart(songs: half.songs, title: half.title, date: Date())
+        }
+        await onFirst(Chart(songs: half.songs, title: half.title, date: Date()))
+        guard let rest = try? await chartPage(path) else {
+            // Вторая половина не пришла — остаётся первая, а в следующий раз спросим снова
+            return Chart(songs: half.songs, title: half.title, date: .distantPast)
+        }
+        return Chart(songs: half.songs + rest.songs, title: half.title, date: Date())
+    }
+
+    private static func chartPage(_ path: String) async throws -> (songs: [AppleChartSong], title: String, next: String?) {
+        let results = try await get(path)?["results"] as? [String: Any]
+        let chart = (results?["songs"] as? [[String: Any]])?.first
+        let name = chart?["name"] as? String ?? ""
+        return (parseSongs(chart?["data"] as? [[String: Any]] ?? []), name.isEmpty ? "Топ песен" : name, chart?["next"] as? String)
     }
 
     /// id плейлиста «Топ-100: Мир» из списка дневных чартов

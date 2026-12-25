@@ -15,6 +15,9 @@ on:
       - "Sources/Services/StreamProxy.swift"
       - "Sources/Services/CacheManager.swift"
       - "Sources/Services/YouTubeService.swift"
+      - "Sources/Services/YouTubeLinks.swift"
+      - "Sources/Services/RangedDownloader.swift"
+      - "Sources/Services/CoverLoader.swift"
       - ".github/workflows/app-self-test.yml"
 
 permissions:

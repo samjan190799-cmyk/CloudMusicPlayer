@@ -90,7 +90,7 @@ enum AppleSongSearch {
         guard let item = found.first(where: { NameMatching.nameKey($0.name) == key })
                 ?? found.first(where: { NameMatching.contains($0.name, artist) }) else { return [] }
         guard let detail = try? await AppleCatalog.artist(id: item.id) else { return nil }
-        return withoutCopies(await AppleCatalog.allSongs(of: detail))
+        return withoutCopies(await AppleCatalog.allSongs(of: detail).songs)
     }
 
     /// Альбом по порядку. nil — каталог не ответил, пусто — такого альбома нет

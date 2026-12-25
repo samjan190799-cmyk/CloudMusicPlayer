@@ -147,6 +147,8 @@ final class AppSelfTest: ObservableObject {
         stage = "Эфирное радио"
         await liveRadioCheck()
         songOfDayCheck()
+        stage = "Обложки"
+        await coversCheck()
         stage = "Песни Apple Music"
         await appleMatchCheck()
         await genreRadioCheck()
@@ -780,6 +782,30 @@ final class AppSelfTest: ObservableObject {
         } else {
             check(false, "Радио по жанру: 8 песен подряд", "«\(station.title)»: сыграло \(starts.count) из \(Self.marathonLength)")
         }
+    }
+
+    /// Обложки: из сети и ещё раз, когда память очищена, — как после перезапуска приложения. Второй раз сеть не нужна
+    private func coversCheck() async {
+        let keys = ["dQw4w9WgXcQ", "jNQXAC9IVRw", "kJQP7kiw5Fk"].map {
+            ArtworkKey(id: $0, title: "", localCoverURL: nil, youTubeID: $0)
+        }
+        func load() async -> (count: Int, milliseconds: Int) {
+            ThumbnailCache.shared.removeAll()
+            let started = Date()
+            var count = 0
+            for key in keys {
+                if await ArtworkLoader.image(for: key, maxPixel: 160) != nil { count += 1 }
+            }
+            return (count, Int(Date().timeIntervalSince(started) * 1000))
+        }
+        let first = await load()
+        await sleepFor(1)
+        let second = await load()
+        guard first.count == keys.count else {
+            return record("Обложки", .warning, "загрузилось \(first.count) из \(keys.count) — картинки YouTube недоступны этой сети")
+        }
+        check(second.count == keys.count && ArtworkLoader.storedBytes > 0, "Обложки с диска",
+              "\(keys.count) обложки: в первый раз \(first.milliseconds) мс, повторно \(second.milliseconds) мс, на диске \(ArtworkLoader.storedBytes / 1024) КБ")
     }
 
     private func songOfDayCheck() {

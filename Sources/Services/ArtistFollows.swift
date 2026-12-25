@@ -196,18 +196,9 @@ final class ArtistFollows: ObservableObject {
 
     // MARK: Apple Music API
 
-    private static var cachedStorefront: String? = nil
-
-    private static func storefront() async -> String {
-        if let cached = cachedStorefront { return cached }
-        let code = (try? await MusicDataRequest.currentCountryCode) ?? "us"
-        cachedStorefront = code
-        return code
-    }
-
     /// Последний релиз исполнителя: «latest-release» из Apple Music API, иначе самый свежий из альбомов
     static func fetchLatestRelease(artistID: String) async -> KnownRelease? {
-        let front = await storefront()
+        let front = await AppleStorefront.code() ?? "us"
         if let json = await get("/v1/catalog/\(front)/artists/\(artistID)?views=latest-release"),
            let artists = json["data"] as? [[String: Any]],
            let views = artists.first?["views"] as? [String: Any],
