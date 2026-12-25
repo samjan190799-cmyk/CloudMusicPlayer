@@ -74,7 +74,7 @@ enum PastedLink: Equatable {
         func query(_ name: String) -> String? {
             address.queryItems?.first { $0.name == name }?.value
         }
-        let list = query("list")
+        let list = identifier(query("list"))
 
         if host.hasSuffix("youtu.be") {
             return videoID(path.first).map { .video(id: $0, playlist: playlistPage(list)) }
@@ -125,7 +125,8 @@ enum PastedLink: Equatable {
         return link
     }
 
-    private static func linkToPage(_ id: String) -> PastedLink? {
+    private static func linkToPage(_ browseID: String) -> PastedLink? {
+        guard let id = identifier(browseID) else { return nil }
         if id.hasPrefix("MPREb_") { return .album(id) }
         if id.hasPrefix("UC") { return .channel(id) }
         if id.hasPrefix("VL") { return linkToPlaylist(String(id.dropFirst(2))) }
@@ -151,10 +152,15 @@ enum PastedLink: Equatable {
 
     private static let ownerOnly: Set<String> = ["LL", "LM", "WL", "HL"]
 
-    /// Номер видео — ровно 11 знаков; то, что приклеилось следом («…&t=10», «…?si=»), отбрасываем
+    /// Номер видео — ровно 11 знаков
     private static func videoID(_ value: String?) -> String? {
+        identifier(value).flatMap { $0.count == 11 ? $0 : nil }
+    }
+
+    /// Номера YouTube — латиница, цифры, «-» и «_»; то, что приклеилось следом («…&t=10»), отбрасываем
+    private static func identifier(_ value: String?) -> String? {
         guard let value = value else { return nil }
         let id = value.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
-        return id.count == 11 ? String(id) : nil
+        return id.isEmpty ? nil : String(id)
     }
 }

@@ -742,7 +742,7 @@ class YouTubeService: ObservableObject {
                     } else {
                         self.tracks = []
                         self.canLoadMore = false
-                        self.errorMessage = "Ничего не найдено. Попробуйте другой запрос."
+                        self.errorMessage = "Ничего не найдено. Попробуйте другой запрос или ссылку из YouTube: поле для неё — под строкой поиска."
                     }
                 }
             } else {
