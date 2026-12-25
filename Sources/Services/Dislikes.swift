@@ -16,6 +16,11 @@ extension AppleSong: SongIdentity {
     var display: TrackText.Display { TrackText.Display(title: title, artist: artist) }
 }
 
+extension Dislikes.Mark: SongIdentity {
+    var id: String { ids.first ?? "" }
+    var display: TrackText.Display { TrackText.Display(title: title, artist: artist) }
+}
+
 /// 👎 «Не нравится» — одна отметка на все плееры: мини, полный и виджет.
 /// Песня с отметкой сама больше не включается: её нет в волне, радио, похожих и миксах, а альбомы
 /// и плейлисты идут мимо неё. Если нажать на неё в списке — сыграет.
@@ -137,25 +142,30 @@ final class Dislikes: ObservableObject {
         marks.append(mark)
         saveMarks()
 
-        let wave = MyWave.shared
-        let isArtistOut = wave.songDisliked(artistKey: artistKey, removedLikes: mark.favorites.count)
-        // Исполнитель ушёл из волны — ушли и его песни, которые уже ждали в очереди
-        let skipsArtist = isArtistOut && wave.isActive
-        let place = AudioPlayerManager.shared.leaveDisliked(track) { other in
-            same.contains(other) || (skipsArtist && Self.artistKey(other.display.artist) == artistKey)
+        let player = AudioPlayerManager.shared
+        let isArtistOut = MyWave.shared.songDisliked(artistKey: artistKey, removedLikes: mark.favorites.count)
+        let undoOnRadio = RadioPlayer.shared.songDisliked(track)
+        // Радио подбирает следующие песни заново, а этого исполнителя убирает из очереди сразу.
+        // Волна — только когда он ушёл из неё совсем. Песни, которые поставили в очередь сами, остаются
+        let skipsArtist = !artistKey.isEmpty && (undoOnRadio != nil || (isArtistOut && MyWave.shared.isActive))
+        let place = player.leaveDisliked(track) { other in
+            same.contains(other)
+                || (skipsArtist && !player.isHandPicked(other.id) && Self.artistKey(other.display.artist) == artistKey)
         }
         HapticManager.shared.triggerImpact(style: .medium)
 
         let message: String
         if isArtistOut {
-            message = "\(Self.short(WaveBuilder.primaryArtist(shown.artist))) больше не будет в «Моей волне»"
+            message = "\(Self.short(WaveBuilder.primaryArtist(shown.artist))) больше не будет в радио и «Моей волне»"
         } else {
-            message = "«\(Self.short(shown.title))» больше не включим" + (mark.favorites.isEmpty ? "" : ", из избранного убрали")
+            message = "«\(Self.short(shown.title))» больше не включим"
+                + (mark.favorites.isEmpty ? "" : ", из избранного убрали") + (undoOnRadio == nil ? "" : ", похожего будет меньше")
         }
         AppRouter.shared.showToast(message, icon: "hand.thumbsdown.fill", action: .init(title: "Вернуть") {
             self.unmark(track)
+            undoOnRadio?()
             HapticManager.shared.triggerImpact(style: .light)
-            AudioPlayerManager.shared.bringBack(track, to: place)
+            player.bringBack(track, to: place)
         })
     }
 

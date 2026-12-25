@@ -42,7 +42,7 @@ struct RadioSection: View {
     @State private var draggingRadio: String? = nil
 
     private var mode: Mode {
-        // Подборки по жанру и настроению берутся из Apple Music, эфир работает и без него
+        // Без Apple Music у песен по жанру нет обложек и пометок Explicit, а эфир работает и без него
         guard access.isAuthorized else { return .live }
         return Mode(rawValue: modeRaw) ?? .genre
     }
@@ -167,7 +167,7 @@ struct RadioSection: View {
                     .padding(.vertical, 4)
                 }
 
-                Text("Песни подбираются из Apple Music, звук — из YouTube. ♥ в плеере — в избранное. Зажмите карточку и тяните, чтобы поменять порядок.")
+                Text("Станция не кончается и подстраивается под вас: ♥ — больше похожего, 👎 — меньше. Зажмите карточку и тяните, чтобы поменять порядок.")
                     .font(.appCaption)
                     .foregroundColor(Palette.textTertiary)
                     .padding(.horizontal, Metrics.screenPadding)

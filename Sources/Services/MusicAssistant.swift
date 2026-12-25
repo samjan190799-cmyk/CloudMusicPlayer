@@ -31,15 +31,17 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     let role: Role
     var text: String
     var playlist: AssistantPlaylist? = nil
+    /// Что ассистент запомнил или забыл с этим ответом
+    var memoryNote: String? = nil
     var isError = false
     var date = Date()
 }
 
 // MARK: - Ассистент
 
-/// Музыкальный ассистент: отвечает на вопросы и собирает плейлисты.
+/// Музыкальный ассистент: отвечает на вопросы, собирает плейлисты и помнит вкус (`TasteMemory`, `MusicMemory`).
 /// Модель — та, что выбрана в Настройках → ИИ (Gemini, ChatGPT или Claude, ключ пользователя).
-/// Без ключа работает простой режим: поиск по каталогу Apple Music.
+/// Без ключа работает простой режим: поиск по каталогу Apple Music и просьбы о памяти (`MemoryCommand`).
 @MainActor
 final class MusicAssistant: ObservableObject {
     static let shared = MusicAssistant()
@@ -94,7 +96,9 @@ final class MusicAssistant: ObservableObject {
                 // Ссылка на Яндекс Музыку — переносим список песен, ИИ не нужен
                 answer = await yandexAnswer(link)
             } else if hasAI {
-                answer = await askAI()
+                answer = await askAI(trimmed)
+            } else if let command = MemoryCommand(trimmed), let done = await perform(command) {
+                answer = done
             } else {
                 answer = await simpleAnswer(for: trimmed)
             }
@@ -114,7 +118,8 @@ final class MusicAssistant: ObservableObject {
 
     // MARK: Ответ ИИ
 
-    private func askAI() async -> ChatMessage {
+    private func askAI(_ question: String) async -> ChatMessage {
+        let facts = MusicMemory.shared.facts
         let history = messages.suffix(12).map { message -> (role: String, text: String) in
             var text = message.text
             if let playlist = message.playlist {
@@ -128,43 +133,49 @@ final class MusicAssistant: ObservableObject {
             let raw = try await AssistantAPI.complete(
                 provider: provider,
                 apiKey: apiKey,
-                system: systemPrompt(),
+                system: systemPrompt(facts),
                 history: Array(history)
             )
-            return Self.parse(raw)
+            let answer = Self.parse(raw)
+            var message = answer.message
+            message.memoryNote = await updateMemory(answer, numbered: facts, question: question)
+            return message
         } catch {
+            // Запомнить и забыть можно и без ответа модели
+            if let command = MemoryCommand(question), let done = await perform(command) { return done }
             return ChatMessage(role: .assistant, text: Self.failureText(error, provider: provider), isError: true)
         }
     }
 
-    private func systemPrompt() -> String {
-        var taste: [String] = []
-        let top = ListeningHistory.shared.topTracks(limit: 12).map { "\($0.display.artist) — \($0.display.title)" }
-        if !top.isEmpty {
-            taste.append("Часто слушает: " + top.joined(separator: "; "))
-        }
-        let recent = ListeningHistory.shared.recentTracks(limit: 8).map { "\($0.display.artist) — \($0.display.title)" }
-        if !recent.isEmpty {
-            taste.append("Недавно: " + recent.joined(separator: "; "))
-        }
-        let tasteText = taste.isEmpty ? "Истории прослушиваний пока нет." : taste.joined(separator: "\n")
-
-        return """
+    private func systemPrompt(_ facts: [MusicMemory.Fact]) -> String {
+        """
         Ты — музыкальный ассистент в приложении-плеере CloudPlayer. Музыка в приложении берётся из каталога Apple Music.
         Отвечай по-русски, коротко и по делу, дружелюбно. Можешь отвечать на вопросы о музыке, исполнителях, жанрах, истории песен, советовать, что послушать.
         Когда пользователь просит плейлист, подборку, «что послушать», «похожее на …», музыку под настроение или занятие — собери плейлист из 15–30 РЕАЛЬНО существующих песен, которые есть в Apple Music. Не выдумывай песни. Учитывай пожелания (жанр, эпоха, язык, темп, настроение) и, если уместно, вкус пользователя.
-        Отвечай ТОЛЬКО одним JSON-объектом без пояснений и без markdown:
-        {"reply": "текст ответа", "playlist": null}
-        или, если собираешь плейлист:
-        {"reply": "короткий комментарий к подборке", "playlist": {"name": "короткое название", "description": "одна фраза", "songs": [{"title": "название песни", "artist": "исполнитель"}]}}
 
-        Вкус пользователя (может пригодиться):
-        \(tasteText)
+        У тебя есть память о вкусе пользователя: она в конце, хранится на его телефоне и не пропадает между разговорами. ♥ — нравится, 👎 — не нравится; этих отметок и записей слушаются радио, «Моя волна» и подборки. Не предлагай то, что с 👎, если пользователь сам этого не попросил. Спросит, что ты помнишь, — расскажи коротко.
+        Рассказал о своём вкусе (любимые и нелюбимые исполнители, песни, жанры, языки, что и когда слушает) или попросил запомнить — добавь запись в "remember". Разовые просьбы («плейлист для пробежки») и то, что уже есть в памяти, не записывай. Попросил забыть или запись устарела — поставь её номер в "forget".
+        Запись: {"text": "коротко, например «Любит джаз по вечерам»", "artist": null, "song": null, "opinion": null}. Любит исполнителя — "opinion": "love", просит его не включать — "opinion": "ban"; тогда "artist" — одно имя, как оно записано в Apple Music. Просит не включать одну песню — ещё и "song" с её названием.
+
+        Отвечай ТОЛЬКО одним JSON-объектом без пояснений и без markdown:
+        {"reply": "текст ответа", "playlist": null, "remember": [], "forget": []}
+        или, если собираешь плейлист:
+        {"reply": "короткий комментарий к подборке", "playlist": {"name": "короткое название", "description": "одна фраза", "songs": [{"title": "название песни", "artist": "исполнитель"}]}, "remember": [], "forget": []}
+
+        Память о вкусе пользователя:
+        \(TasteMemory.text(facts: facts))
         """
     }
 
+    /// Ответ модели: что показать в чате и что изменить в памяти (`forget` — номера записей с единицы)
+    struct Answer {
+        let message: ChatMessage
+        var remember: [MusicMemory.Fact] = []
+        var forget: [Int] = []
+    }
+
     /// Достаём JSON из ответа модели (иногда она добавляет ``` или текст вокруг)
-    static func parse(_ raw: String) -> ChatMessage {
+    static func parse(_ raw: String) -> Answer {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end {
             text = String(text[start...end])
@@ -172,7 +183,7 @@ final class MusicAssistant: ObservableObject {
         guard let data = text.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             // Модель ответила обычным текстом — показываем как есть
-            return ChatMessage(role: .assistant, text: raw.trimmingCharacters(in: .whitespacesAndNewlines))
+            return Answer(message: ChatMessage(role: .assistant, text: raw.trimmingCharacters(in: .whitespacesAndNewlines)))
         }
         let reply = (json["reply"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var playlist: AssistantPlaylist? = nil
@@ -190,7 +201,19 @@ final class MusicAssistant: ObservableObject {
                 )
             }
         }
-        return ChatMessage(role: .assistant, text: reply.isEmpty ? "Готово!" : reply, playlist: playlist)
+        return Answer(
+            message: ChatMessage(role: .assistant, text: reply.isEmpty ? "Готово!" : reply, playlist: playlist),
+            remember: (json["remember"] as? [Any] ?? []).compactMap(fact),
+            forget: (json["forget"] as? [Any] ?? []).compactMap { $0 as? Int ?? ($0 as? String).flatMap(Int.init) }
+        )
+    }
+
+    /// Запись от модели; иногда она присылает просто строку
+    private static func fact(_ item: Any) -> MusicMemory.Fact? {
+        if let text = item as? String { return MusicMemory.Fact(text: text) }
+        guard let note = item as? [String: Any], let text = note["text"] as? String else { return nil }
+        return MusicMemory.Fact(text: text, artist: note["artist"] as? String, song: note["song"] as? String,
+                                opinion: (note["opinion"] as? String).flatMap(MusicMemory.Opinion.init))
     }
 
     /// Что сказать, если ИИ не ответил: перегрузка, ключ, интернет — по-разному
@@ -221,6 +244,120 @@ final class MusicAssistant: ObservableObject {
         }
         save()
         send(question)
+    }
+
+    // MARK: Память
+
+    /// Запомнить и забыть то, о чём сказала модель. Возвращает подпись под ответом
+    private func updateMemory(_ answer: Answer, numbered facts: [MusicMemory.Fact], question: String) async -> String? {
+        let forgotten = answer.forget.compactMap { facts.indices.contains($0 - 1) ? facts[$0 - 1] : nil }
+        MusicMemory.shared.forget(Set(forgotten.map { $0.id }))
+        var wanted = answer.remember
+        // «Запомни…» и «не включай…» выполняем, даже если модель ответила только словами
+        switch MemoryCommand(question) {
+        case .note(let words)? where wanted.isEmpty && forgotten.isEmpty:
+            if let own = await fact(from: .note(words)) { wanted = [own.fact] }
+        case .ban(let words)? where !wanted.contains { $0.opinion == .ban }:
+            if let own = await fact(from: .ban(words)), own.isKnown || wanted.isEmpty { wanted = [own.fact] }
+        default:
+            break
+        }
+        var remembered: [MusicMemory.Fact] = []
+        for var fact in wanted.prefix(5) {
+            if let artist = fact.artist { fact.artist = await TasteMemory.artistName(artist) ?? artist }
+            if MusicMemory.shared.remember(fact) { remembered.append(fact) }
+        }
+        let lines = [("Запомнил", remembered), ("Забыл", forgotten)].filter { !$0.1.isEmpty }
+            .map { "\($0.0): " + $0.1.map { $0.text }.joined(separator: "; ") }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    /// Просьба о памяти без ИИ. nil — это всё-таки не о памяти: «люблю грозу» — скорее название песни
+    private func perform(_ command: MemoryCommand) async -> ChatMessage? {
+        let memory = MusicMemory.shared
+        let text: String
+        switch command {
+        case .show:
+            text = summary()
+        case .forgetAll:
+            memory.forget(Set(memory.facts.map { $0.id }))
+            text = "Забыл всё, что вы мне рассказали. ♥, 👎 и историю радио можно поправить в «Памяти» — кнопка вверху."
+        case .forget(let words):
+            let topic = MemoryCommand.topic(of: MemoryCommand.artist(in: words))
+            let found = topic.isEmpty ? [] : memory.facts.filter { topic.isSubset(of: MemoryCommand.topic(of: $0.text)) }
+            memory.forget(Set(found.map { $0.id }))
+            text = found.isEmpty
+                ? "Такой записи нет. Всё, что я помню, — в «Памяти», кнопка вверху."
+                : "Забыл: " + found.map { $0.text }.joined(separator: "; ")
+        case .ban(let words) where Self.isCurrent(words) && AudioPlayerManager.shared.currentTrack == nil:
+            text = "Сейчас ничего не играет. Когда заиграет, нажмите 👎 в плеере или напишите мне ещё раз."
+        case .ban, .opinion, .note:
+            guard let (fact, isKnown) = await fact(from: command) else { return nil }
+            memory.remember(fact)
+            let name = fact.song ?? fact.artist ?? ""
+            switch fact.opinion {
+            case .ban? where isKnown: text = "Запомнил: «\(name)» больше не будет ни в радио, ни в «Моей волне», ни в подборках."
+            case .ban?: text = "Запомнил: не включать «\(name)». Исполнителя с таким именем я не нашёл — если это он, напишите имя как в Apple Music."
+            case .love?: text = "Запомнил: \(name) в радио и «Моей волне» будет чаще."
+            case nil: text = "Запомнил: \(fact.text)"
+            }
+        }
+        return ChatMessage(role: .assistant, text: text)
+    }
+
+    /// Запись по словам человека; `isKnown` — такой исполнитель есть. nil — непонятно, об исполнителе ли речь
+    private func fact(from command: MemoryCommand) async -> (fact: MusicMemory.Fact, isKnown: Bool)? {
+        switch command {
+        case .note(let words):
+            // «Запомни, что я не люблю Тимати» — это ещё и просьба его не включать
+            if let inner = MemoryCommand(words), let own = await fact(from: inner), own.isKnown { return own }
+            return (MusicMemory.Fact(text: words.prefix(1).uppercased() + words.dropFirst()), true)
+        case .ban(let words):
+            if Self.isCurrent(words), let track = AudioPlayerManager.shared.currentTrack {
+                let shown = NowPlayingAppleInfo.shared.display(for: track)
+                let artist = WaveBuilder.primaryArtist(shown.artist)
+                let isAboutSong = words.range(of: "исполнител|групп|пев|артист|рэпер", options: [.regularExpression, .caseInsensitive]) == nil
+                return (MusicMemory.Fact(text: "Не включать: \(artist)" + (isAboutSong ? " — \(shown.title)" : ""),
+                                         artist: artist, song: isAboutSong ? shown.title : nil, opinion: .ban), true)
+            }
+            let name = MemoryCommand.artist(in: words)
+            let known = await TasteMemory.artistName(name)
+            return (MusicMemory.Fact(text: "Не включать: \(known ?? name)", artist: known ?? name, opinion: .ban), known != nil)
+        case .opinion(let opinion, let words):
+            guard let artist = await TasteMemory.artistName(MemoryCommand.artist(in: words)) else { return nil }
+            return (MusicMemory.Fact(text: (opinion == .ban ? "Не включать: " : "Любит: ") + artist, artist: artist, opinion: opinion), true)
+        case .show, .forgetAll, .forget:
+            return nil
+        }
+    }
+
+    /// «Эту песню», «этого исполнителя» — то, что сейчас в плеере
+    private static func isCurrent(_ words: String) -> Bool {
+        words.range(of: "^эт(?:у|о|от|ого|их)(?: |$)", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Коротко обо всём, что помним
+    private func summary() -> String {
+        var lines: [String] = []
+        let favorites = MyWave.favorites().count
+        if favorites > 0 {
+            let artists = TasteMemory.favoriteArtists().prefix(4).map { $0.name }
+            lines.append("♥ \(Formatters.tracks(favorites)) в избранном" + (artists.isEmpty ? "" : ", чаще всего — " + artists.joined(separator: ", ")))
+        }
+        let dislikes = Dislikes.shared.marks
+        if !dislikes.isEmpty {
+            lines.append("👎 \(Formatters.tracks(dislikes.count)), последние — " + dislikes.suffix(3).reversed().map { "«\($0.title)»" }.joined(separator: ", "))
+        }
+        let out = TasteMemory.artistsOut()
+        if !out.isEmpty { lines.append("Не включаю: " + out.prefix(10).joined(separator: ", ")) }
+        let stations = TasteMemory.stations().prefix(5).map { $0.title }
+        if !stations.isEmpty { lines.append("Радио: " + stations.joined(separator: ", ")) }
+        let notes = MusicMemory.shared.notes.suffix(10).reversed()
+        if !notes.isEmpty { lines.append("Вы рассказали: " + notes.joined(separator: "; ")) }
+        guard !lines.isEmpty else {
+            return "Пока ничего. Ставьте ♥ и 👎 в плеере или напишите, например: «не включай этого исполнителя», «люблю Кино»."
+        }
+        return "Вот что я помню:\n" + lines.joined(separator: "\n") + "\nВсё это можно поправить в «Памяти» — кнопка вверху."
     }
 
     // MARK: Перенос из Яндекс Музыки
@@ -332,7 +469,8 @@ final class MusicAssistant: ObservableObject {
             position += batch.count
             if let current = messages.firstIndex(where: { $0.id == messageID }) {
                 var seen = Set<String>()
-                messages[current].playlist?.songs = found.keys.sorted().compactMap { found[$0] }.filter { seen.insert($0.id).inserted }
+                let songs = found.keys.sorted().compactMap { found[$0] }.filter { seen.insert($0.id).inserted }
+                messages[current].playlist?.songs = playlist.source == nil ? Self.welcome(songs) : songs
             }
         }
         if let current = messages.firstIndex(where: { $0.id == messageID }) {
@@ -350,6 +488,12 @@ final class MusicAssistant: ObservableObject {
                 saveToLibrary(messages[current])
             }
         }
+    }
+
+    /// Подборка без 👎 и без тех, кого просили не включать. Если таких большинство — человек сам их и попросил
+    private static func welcome(_ songs: [AppleSong]) -> [AppleSong] {
+        let welcome = songs.filter { $0.isWelcome }
+        return welcome.count * 2 >= songs.count ? welcome : songs
     }
 
     /// Песня в Apple Music: совпадают название и исполнитель, иначе первая из выдачи

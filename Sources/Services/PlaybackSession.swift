@@ -56,6 +56,8 @@ struct PlaybackSession: Codable {
     var shuffle: Bool
     var repeatMode: String
     var savedAt: Date
+    /// Радио или волна, которым принадлежит очередь: после перезапуска они продолжают её пополнять
+    var context: String? = nil
 }
 
 enum PlaybackSessionStore {

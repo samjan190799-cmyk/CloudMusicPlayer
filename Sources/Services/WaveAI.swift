@@ -12,6 +12,8 @@ enum WaveAI {
         var topArtists: [String] = []
         /// «Не нравится» — исполнители, которых не предлагать
         var dislikedArtists: [String] = []
+        /// Что рассказал ассистенту: «Любит джаз по вечерам»
+        var notes: [String] = []
         /// Уже знакомые песни («исполнитель|название») — не предлагать
         var known: Set<String> = []
 
@@ -41,21 +43,14 @@ enum WaveAI {
     static func profile(taste: WaveTaste) -> Profile {
         var profile = Profile()
         profile.known = taste.knownSongs
-        let favorites = PlaylistManager.shared.playlists.first { $0.id == PlaylistManager.favoritesUUID }?.tracks ?? []
         var seen = Set<String>()
         // Избранное хранится в порядке добавления — свежие в конце
-        for track in favorites.reversed() {
-            guard track.sourceName != "Аудиокниги", !LiveRadio.isLive(track) else { continue }
-            let shown = NowPlayingAppleInfo.shared.cached(for: track.id).map { TrackText.Display(title: $0.title, artist: $0.artist) }
-                ?? track.display
-            let line = "\(shown.artist) — \(shown.title)"
-            if seen.insert(line.lowercased()).inserted {
-                profile.favorites.append(line)
-            }
-            if profile.favorites.count >= 60 { break }
-        }
+        let favorites = MyWave.favorites().reversed().map { "\($0.artist) — \($0.title)" }
+        profile.favorites = Array(favorites.filter { seen.insert($0.lowercased()).inserted }.prefix(60))
         profile.topArtists = Array(taste.seeds.prefix(15).map { $0.name })
-        profile.dislikedArtists = Array(taste.coolArtists.prefix(30))
+        let banned = MusicMemory.shared.artists(.ban)
+        profile.dislikedArtists = banned + taste.coolArtists.subtracting(banned.map(WaveBuilder.artistKey)).prefix(30)
+        profile.notes = MusicMemory.shared.notes.suffix(20)
         return profile
     }
 
@@ -99,12 +94,12 @@ enum WaveAI {
 
         var seen = Set<String>()
         var perArtist: [String: Int] = [:]
-        let disliked = Set(profile.dislikedArtists)
+        let disliked = Set(profile.dislikedArtists.map(WaveBuilder.artistKey))
         let songs = found.compactMap { $0 }.filter { song in
             let key = WaveBuilder.songKey(artist: song.artist, title: song.title)
             let artist = WaveBuilder.artistKey(song.artist)
             guard ContentFilter.allows(song), !TrackQuality.isJunkVersion(song.title),
-                  !profile.known.contains(key), !disliked.contains(artist), !Dislikes.shared.contains(song),
+                  !profile.known.contains(key), !disliked.contains(artist), song.isWelcome,
                   seen.insert(key).inserted, perArtist[artist, default: 0] < 3 else { return false }
             perArtist[artist, default: 0] += 1
             return true
@@ -145,6 +140,9 @@ enum WaveAI {
         }
         if !profile.topArtists.isEmpty {
             lines.append("\nЧасто слушает: " + profile.topArtists.joined(separator: ", "))
+        }
+        if !profile.notes.isEmpty {
+            lines.append("\nРассказал о своём вкусе (учитывай): " + profile.notes.joined(separator: "; "))
         }
         if !profile.dislikedArtists.isEmpty {
             lines.append("\nНе предлагать (не нравится): " + profile.dislikedArtists.joined(separator: ", "))

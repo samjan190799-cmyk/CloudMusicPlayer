@@ -3,10 +3,10 @@ import MusicKit
 import SwiftUI
 
 /// Радиостанция: бесконечный поток песен по жанру или настроению.
-/// Песни — из Apple Music (жанровые чарты страны, плейлисты Apple под настроение), звук — из YouTube.
+/// Песни — из плейлистов YouTube по запросам станции, подписи и обложки — из Apple Music.
 struct RadioStation: Identifiable, Hashable {
     enum Kind: Hashable {
-        /// Жанр Apple Music (id жанра для чартов)
+        /// Жанр Apple Music (id жанра для чартов — запасного источника песен)
         case genre(String)
         /// Настроение: поисковый запрос для плейлистов Apple Music
         case mood(String)
@@ -35,20 +35,40 @@ struct RadioStation: Identifiable, Hashable {
         }
     }
 
-    /// Запрос для поиска плейлистов YouTube — из них станция берёт песни
-    var youTubeQuery: String {
-        Self.youTubeQueries[id] ?? (title + " хиты")
+    /// Запросы для поиска плейлистов YouTube — из них станция берёт песни. Кончились плейлисты первого — идём по второму
+    var youTubeQueries: [String] {
+        Self.queries[id] ?? [title + " хиты", title + " песни"]
     }
 
-    private static let youTubeQueries: [String: String] = [
-        "rrupop": "русская поп музыка хиты", "rrurap": "русский рэп хиты", "schanson": "шансон хиты",
-        "g18": "hip hop hits", "g14": "pop hits", "g21": "rock hits", "g7": "electronic music hits",
-        "g17": "dance hits", "ptechhouse": "tech house hits", "ptechno": "techno hits", "g15": "r&b hits",
-        "g20": "alternative rock hits", "g1153": "metal hits", "g11": "jazz classics", "g5": "classical music best",
-        "g24": "reggae hits", "g12": "latin hits", "g51": "kpop hits", "g16": "movie soundtracks",
-        "mchill": "chill music", "mworkout": "workout music", "mgym": "gym music", "mparty": "party hits",
-        "mfocus": "music for work and focus", "mdrive": "road trip songs", "mlove": "love songs",
-        "msad": "sad songs", "msleep": "relaxing sleep music"
+    private static let queries: [String: [String]] = [
+        "rrupop": ["русская поп музыка хиты", "русские хиты новинки", "русские поп песни клипы"],
+        "rrurap": ["русский рэп хиты", "русский рэп новинки", "русский хип хоп лучшее"],
+        "schanson": ["шансон песни клипы", "михаил круг песни", "русский шансон лучшие песни клип"],
+        "g18": ["hip hop hits", "rap hits", "hip hop classics"],
+        "g14": ["pop hits", "top pop songs", "pop classics"],
+        "g21": ["rock hits", "classic rock songs", "modern rock songs"],
+        "g7": ["electronic music hits", "edm hits", "electronic music songs"],
+        "g17": ["dance hits", "dance pop songs", "eurodance hits"],
+        "ptechhouse": ["tech house hits", "tech house tracks", "tech house songs"],
+        "ptechno": ["peak time techno tracks", "melodic techno tracks", "techno classics detroit berlin"],
+        "g15": ["r&b hits", "rnb songs", "90s r&b hits"],
+        "g20": ["alternative rock hits", "indie rock songs", "alternative songs"],
+        "g1153": ["metal hits", "heavy metal songs", "metal songs"],
+        "g11": ["jazz classics", "vocal jazz songs", "smooth jazz songs"],
+        "g5": ["classical music best", "famous classical music pieces", "classical piano pieces"],
+        "g24": ["reggae hits", "reggae classics songs", "modern reggae songs"],
+        "g12": ["latin hits", "reggaeton hits", "latin pop songs"],
+        "g51": ["kpop hits", "kpop songs", "kpop mv playlist"],
+        "g16": ["movie soundtracks", "best movie songs", "film score themes"],
+        "mchill": ["chill music", "chill songs", "indie chill songs"],
+        "mworkout": ["energetic songs", "workout songs", "feel good songs"],
+        "mgym": ["gym music", "gym songs", "gym motivation songs"],
+        "mparty": ["best party songs of all time", "club party hits 2000s 2010s", "summer party hits"],
+        "mfocus": ["chill lofi hip hop tracks", "deep focus songs", "instrumental songs for studying"],
+        "mdrive": ["road trip songs", "driving songs", "car music songs"],
+        "mlove": ["love songs", "romantic songs", "best love songs"],
+        "msad": ["sad songs", "heartbreak songs", "emotional songs"],
+        "msleep": ["calm songs to fall asleep to", "yiruma einaudi piano songs", "soft acoustic songs calm"]
     ]
 
     // MARK: Станции
@@ -105,7 +125,7 @@ struct RadioStation: Identifiable, Hashable {
         genre("16", "Саундтреки", 0x7C9CC9, 0x4D6A9C)
     ]
 
-    /// Настроения: плейлисты Apple Music по запросу
+    /// Настроения; запрос — для запасных плейлистов Apple Music
     static let moods: [RadioStation] = [
         mood("chill", "Спокойное", "Chill", 0x8FC1D4, 0x6A9AC4),
         mood("workout", "Бодрое", "Workout", 0xF0845C, 0xE2525C),
@@ -120,8 +140,9 @@ struct RadioStation: Identifiable, Hashable {
     ]
 }
 
-/// Играющее радио: набирает песни станции, перемешивает и подкладывает новые по мере прослушивания
-final class RadioPlayer: ObservableObject {
+/// Радио по жанру и настроению: запускает станцию, а та сама подбирает песни и подстраивается под ♥ и 👎
+/// (`RadioSession` — откуда песни, `RadioMix` — какая следующая)
+final class RadioPlayer: ObservableObject, EndlessSource {
     static let shared = RadioPlayer()
 
     @Published private(set) var activeStation: RadioStation? = nil
@@ -129,25 +150,14 @@ final class RadioPlayer: ObservableObject {
     /// Жанры, для которых в стране пользователя есть чарт (сначала — все известные)
     @Published private(set) var genres: [RadioStation] = RadioStation.genres.filter { ContentFilter.allows($0) }
 
-    /// Песни станции, которые ещё не попали в очередь
-    private var pool: [AppleSong] = []
-    /// Песни, которые выбрал YouTube: id песни станции («yt:…») → ролик
-    private var ytSources: [String: YouTubeTrack] = [:]
-    private var queuedIDs: Set<String> = []
+    /// Играющая станция и та, что ещё загружается
+    private(set) var session: RadioSession? = nil
+    private var starting: RadioSession? = nil
     private var genresLoaded = false
-    private var refilling = false
-
-    private init() {
-        AppleSongPlayback.shared.onNearEnd = { [weak self] context in
-            self?.refill(context: context)
-        }
-    }
 
     /// Станция сейчас играет (а не просто была запущена раньше)
     func isPlaying(_ station: RadioStation) -> Bool {
-        activeStation?.id == station.id
-            && AppleSongPlayback.shared.playingContext == station.context
-            && AppleSongPlayback.shared.currentTrackInPlayingList
+        activeStation?.id == station.id && AppleSongPlayback.shared.isPlaying(context: station.context)
     }
 
     /// Нажатие на карточку: запустить станцию или поставить её на паузу / продолжить
@@ -160,200 +170,88 @@ final class RadioPlayer: ObservableObject {
     }
 
     func start(_ station: RadioStation) {
-        guard loadingStationID == nil else { return }
+        guard loadingStationID != station.id else { return }
         loadingStationID = station.id
         HapticManager.shared.triggerImpact(style: .medium)
-        Task { [weak self] in
-            let built = await Self.stationSongs(for: station)
-            let songs = built.songs
-            let shuffled = Self.popularFirstShuffle(songs)
-            // Первым песням — обложки и названия из Apple Music до старта
-            let first = await Self.decorate(Array(shuffled.prefix(14)), sources: built.sources)
-            await MainActor.run {
-                guard let self = self else { return }
-                self.loadingStationID = nil
-                guard !first.isEmpty else {
-                    let message = built.hadAny
-                        ? "В «\(station.title)» не нашлось подходящих песен — фильтр в Настройках → Фильтр песен"
-                        : "Радио «\(station.title)» сейчас недоступно"
-                    AppRouter.shared.showToast(message, icon: "exclamationmark.triangle.fill")
-                    return
+        let session = RadioSession(station: station)
+        starting = session
+        let queueNumber = AudioPlayerManager.shared.queueNumber
+        Task { @MainActor [weak self] in
+            let first = await session.begin()
+            // Пока станция загружалась, выбрали другую
+            guard let self = self, self.starting === session else { return }
+            self.starting = nil
+            self.loadingStationID = nil
+            // …или включили песню из другого места
+            guard AudioPlayerManager.shared.queueNumber == queueNumber else { return }
+            guard !first.isEmpty else {
+                let message = session.hadSongs
+                    ? "В «\(station.title)» не нашлось подходящих песен — фильтр в Настройках → Фильтр песен"
+                    : "Радио «\(station.title)» сейчас недоступно"
+                AppRouter.shared.showToast(message, icon: "exclamationmark.triangle.fill")
+                return
+            }
+            let previous = (session: self.session, station: self.activeStation)
+            self.session = session
+            self.activeStation = station
+            AudioPlayerManager.shared.isShuffleEnabled = false
+            AppleSongPlayback.shared.playFirstAvailable(first, context: station.context) { isStarted in
+                if isStarted {
+                    AppRouter.shared.showToast("Радио «\(station.title)»", icon: "dot.radiowaves.left.and.right")
+                } else if self.session === session {
+                    // Звука не нашлось — прежняя станция, если она играет, продолжает
+                    self.session = previous.session
+                    self.activeStation = previous.station
                 }
-                self.ytSources = built.sources
-                self.pool = Array(shuffled.dropFirst(14))
-                self.queuedIDs = Set(shuffled.prefix(14).map { $0.id })
-                self.activeStation = station
-                AudioPlayerManager.shared.isShuffleEnabled = false
-                AppleSongPlayback.shared.playFirstAvailable(first, context: station.context)
-                AppRouter.shared.showToast("Радио «\(station.title)»", icon: "dot.radiowaves.left.and.right")
             }
         }
     }
 
-    /// Подложить ещё песен в конец (бесконечное радио)
-    private func refill(context: String) {
-        guard let station = activeStation, station.context == context, !refilling else { return }
-        if pool.count < 10 {
-            refilling = true
-            Task { [weak self] in
-                let built = await Self.stationSongs(for: station)
-                let more = built.songs
-                await MainActor.run {
-                    guard let self = self else { return }
-                    self.refilling = false
-                    self.ytSources.merge(built.sources) { current, _ in current }
-                    // Всё уже звучало — начинаем круг заново, но в другом порядке
-                    let fresh = more.filter { !self.queuedIDs.contains($0.id) }
-                    self.pool.append(contentsOf: (fresh.isEmpty ? more : fresh).shuffled())
-                    if fresh.isEmpty { self.queuedIDs.removeAll() }
-                    self.pushFromPool(context: context)
-                }
-            }
+    // MARK: Пока играет
+
+    func addSongs() {
+        session?.work()
+    }
+
+    func songStarted(_ song: AppleSong) {
+        session?.songStarted(song)
+    }
+
+    func favoriteChanged(_ song: AppleSong, trackID: String, isFavorite: Bool) {
+        guard isFavorite else {
+            session?.songUnliked(song, videoID: trackID)
             return
         }
-        pushFromPool(context: context)
-    }
-
-    /// Отсев: ускоренные/замедленные и т. п. версии, фильтр содержания, песни с 👎, слишком короткие (< 75 с) и длинные (> 10 мин),
-    /// повторы одной песни (разные альбомы), не больше 4 песен одного исполнителя на станцию
-    static func curate(_ songs: [AppleSong]) -> [AppleSong] {
-        var seen = Set<String>()
-        var perArtist: [String: Int] = [:]
-        return songs.filter { song in
-            guard !TrackQuality.isJunkVersion(song.title), ContentFilter.allows(song), !Dislikes.shared.contains(song) else { return false }
-            if song.durationSeconds > 0 && (song.durationSeconds < 75 || song.durationSeconds > 600) { return false }
-            guard seen.insert(WaveBuilder.songKey(artist: song.artist, title: song.title)).inserted else { return false }
-            let artist = WaveBuilder.artistKey(song.artist)
-            guard perArtist[artist, default: 0] < 4 else { return false }
-            perArtist[artist, default: 0] += 1
-            return true
+        session?.songLiked(song, videoID: trackID)
+        // Кнопка ♥ показывает своё сообщение — это следом, вместо него
+        DispatchQueue.main.async {
+            AppRouter.shared.showToast("В избранном — дальше будет больше похожего", icon: "heart.fill")
         }
     }
 
-    /// Хиты (начало чарта и плейлистов) — первыми, но в случайном порядке внутри каждой дюжины
-    static func popularFirstShuffle(_ songs: [AppleSong]) -> [AppleSong] {
-        stride(from: 0, to: songs.count, by: 12).flatMap { start in
-            Array(songs[start..<min(start + 12, songs.count)]).shuffled()
-        }
+    func tasteChanged() {
+        session?.replan()
     }
 
-    private func pushFromPool(context: String) {
-        let batch = Array(pool.prefix(10))
-        pool.removeFirst(batch.count)
-        batch.forEach { queuedIDs.insert($0.id) }
-        let sources = ytSources
-        Task {
-            let ready = await Self.decorate(batch, sources: sources)
-            await MainActor.run {
-                AppleSongPlayback.shared.appendToPlayingList(ready, context: context)
-            }
-        }
+    /// Песне станции поставили 👎 (`Dislikes`). Возвращает, как это отменить; nil — радио не играет или песня не его
+    func songDisliked(_ track: PlayerTrack) -> (() -> Void)? {
+        guard let station = activeStation, let session = session, isPlaying(station),
+              let song = AppleSongPlayback.shared.playingSong(forTrackID: track.id) else { return nil }
+        return session.songDisliked(song, videoID: track.id)
     }
 
-    // MARK: Песни выбирает YouTube
-
-    /// Песни станции: из популярных плейлистов YouTube по запросу станции; если YouTube не ответил —
-    /// как раньше, по чартам и плейлистам Apple Music. `hadAny` — было из чего выбирать до фильтров
-    private static func stationSongs(for station: RadioStation) async -> (songs: [AppleSong], sources: [String: YouTubeTrack], hadAny: Bool) {
-        let videos = await youTubeCandidates(for: station)
-        var sources: [String: YouTubeTrack] = [:]
-        let synthetic = videos.map { video -> AppleSong in
-            let display = video.display
-            let id = "yt:" + video.id
-            sources[id] = video
-            return AppleSong(id: id, title: display.title, artist: display.artist, album: nil,
-                             durationSeconds: video.duration, artworkTemplate: video.thumbnailUrl)
-        }
-        let picked = curate(synthetic)
-        if picked.count >= 8 {
-            return (picked, sources, true)
-        }
-        let raw = await loadSongs(for: station)
-        return (curate(raw), [:], !raw.isEmpty || !videos.isEmpty)
+    func restore(context: String, upcoming: [AppleSong]) {
+        guard let station = (RadioStation.genres + RadioStation.moods).first(where: { $0.context == context }) else { return }
+        let session = RadioSession(station: station)
+        session.resume(upcoming: upcoming)
+        self.session = session
+        activeStation = station
     }
 
-    /// До трёх популярных плейлистов YouTube по запросу станции, по кругу (первые песни каждого, потом вторые…);
-    /// без длинных миксов и коротких отрывков, без живых записей и т. п. и без тёмной тематики
-    private static func youTubeCandidates(for station: RadioStation) async -> [YouTubeTrack] {
-        guard let playlists = await YouTubeChannelAPI.searchPlaylists(query: station.youTubeQuery) else { return [] }
-        var lists: [[YouTubeTrack]] = []
-        for playlist in playlists.prefix(5) where lists.count < 3 {
-            guard let page = await YouTubeChannelAPI.playlistPage(id: playlist.id), page.tracks.count >= 5 else { continue }
-            lists.append(page.tracks)
-        }
-        var result: [YouTubeTrack] = []
-        var seen = Set<String>()
-        let longest = lists.map { $0.count }.max() ?? 0
-        for index in 0..<longest {
-            for list in lists where index < list.count {
-                if seen.insert(list[index].id).inserted {
-                    result.append(list[index])
-                }
-            }
-        }
-        return result.filter { video in
-            video.duration >= 75 && video.duration <= 600
-                && !TrackQuality.introducesJunk(candidate: video.title, original: "")
-                && !(ContentFilter.hidesDark && ContentFilter.isDark(title: video.title, artist: video.uploader, album: nil))
-        }
-    }
-
-    /// Песням, которые выбрал YouTube, — обложка, название и пометка Explicit из Apple Music (если песня там есть),
-    /// и готовая пара, чтобы не искать звук заново. Остальные песни — как есть. Фильтр содержания — после этого
-    private static func decorate(_ songs: [AppleSong], sources: [String: YouTubeTrack]) async -> [AppleSong] {
-        let useApple = AppleMusicCatalog.isActive
-        var result = [AppleSong?](repeating: nil, count: songs.count)
-        await withTaskGroup(of: (Int, AppleSong?).self) { group in
-            for (index, song) in songs.enumerated() {
-                group.addTask {
-                    guard let video = sources[song.id] else { return (index, song) }
-                    var ready = song
-                    if useApple, let apple = await appleMatch(for: song) {
-                        ready = AppleSong(id: song.id, title: apple.title, artist: apple.artist, album: apple.album,
-                                          durationSeconds: song.durationSeconds,
-                                          artworkTemplate: apple.artworkTemplate ?? song.artworkTemplate,
-                                          isExplicit: apple.isExplicit)
-                    }
-                    // С подписями Apple Music песня с 👎 узнаётся и под другим роликом
-                    guard ContentFilter.allows(ready), !Dislikes.shared.contains(ready) else { return (index, nil) }
-                    let track = YouTubeTrack(
-                        id: video.id,
-                        title: ready.title,
-                        uploader: ready.artist,
-                        duration: video.duration,
-                        thumbnailUrl: ready.artworkURL(size: 1000)?.absoluteString ?? video.thumbnailUrl
-                    )
-                    let songID = ready.id
-                    await MainActor.run {
-                        AppleSongPlayback.shared.preset(track, for: songID)
-                    }
-                    return (index, ready)
-                }
-            }
-            for await (index, song) in group {
-                result[index] = song
-            }
-        }
-        return result.compactMap { $0 }
-    }
-
-    /// Та же песня в Apple Music: совпадают название и исполнитель
-    private static func appleMatch(for song: AppleSong) async -> AppleSong? {
-        guard let results = try? await AppleCatalog.search("\(song.artist) \(song.title)", limit: 5) else { return nil }
-        let wantedTitle = AppleMusicCatalog.normalized(AppleSongPlayback.cleanTitle(song.title))
-        let primary = AppleSongPlayback.primaryArtist(song.artist)
-        let wantedArtist = AppleMusicCatalog.normalized(primary)
-        guard !wantedTitle.isEmpty else { return nil }
-        return results.songs.first { candidate in
-            let title = AppleMusicCatalog.normalized(AppleSongPlayback.cleanTitle(candidate.title))
-            guard !title.isEmpty else { return false }
-            let titleOK = title == wantedTitle || title.hasPrefix(wantedTitle) || wantedTitle.hasPrefix(title)
-                || NameMatching.titlesAlike(candidate.title, song.title)
-            let artist = AppleMusicCatalog.normalized(candidate.artist)
-            let artistOK = wantedArtist.isEmpty || artist.contains(wantedArtist) || (!artist.isEmpty && wantedArtist.contains(artist))
-                || NameMatching.contains(candidate.artist, primary)
-            return titleOK && artistOK
-        }
+    /// Забыть, что звучало и нравилось на станции. Если она играет — продолжит с чистого листа
+    func forget(_ stationID: String) {
+        if session?.station.id == stationID { session?.forget() }
+        RadioMemoryStore.shared.forget(stationID)
     }
 
     // MARK: Жанры страны
@@ -395,9 +293,9 @@ final class RadioPlayer: ObservableObject {
         return Set(data.compactMap { $0["id"] as? String })
     }
 
-    // MARK: Песни станции
+    // MARK: Песни из Apple Music (если YouTube ничего не дал)
 
-    private static func loadSongs(for station: RadioStation) async -> [AppleSong] {
+    fileprivate static func appleSongs(for station: RadioStation) async -> [AppleSong] {
         switch station.kind {
         case .genre(let id):
             return await genreSongs(id)
@@ -525,5 +423,12 @@ final class RadioPlayer: ObservableObject {
                 isExplicit: (attributes["contentRating"] as? String) == "explicit"
             )
         }
+    }
+}
+
+extension RadioStation {
+    /// Запасной путь: жанровые чарты и плейлисты Apple Music
+    func appleSongs() async -> [AppleSong] {
+        await RadioPlayer.appleSongs(for: self)
     }
 }

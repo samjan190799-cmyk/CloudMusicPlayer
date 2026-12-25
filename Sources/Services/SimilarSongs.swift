@@ -71,8 +71,8 @@ enum SimilarSongs {
         var taken: Set<String> = [seed.id]
         var result: [AppleSong] = []
         func add(_ song: AppleSong) {
-            // Фильтр содержания (Настройки): без Explicit и без сатанинского; песни с 👎 не предлагаем
-            guard ContentFilter.allows(song), !Dislikes.shared.contains(song) else { return }
+            // Фильтр содержания (Настройки): без Explicit и без сатанинского; 👎 и «не включай …» тоже не предлагаем
+            guard ContentFilter.allows(song), song.isWelcome else { return }
             if taken.insert(WaveBuilder.songKey(artist: song.artist, title: song.title)).inserted {
                 result.append(song)
             }

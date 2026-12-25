@@ -102,6 +102,20 @@ enum YouTubeChannelAPI {
         return items
     }
 
+    // MARK: Похожее на песню
+
+    /// «Микс» YouTube — чем он сам продолжил бы эту песню (около 25 роликов, первым — она)
+    static func mix(videoID: String) async -> [YouTubeTrack]? {
+        guard let root = await post(path: "next", payload: ["videoId": videoID, "playlistId": "RD" + videoID]) else { return nil }
+        var videos: [YouTubeTrack] = []
+        walk(root) { dict in
+            guard let renderer = dict["playlistPanelVideoRenderer"] as? [String: Any] else { return false }
+            if let track = video(from: renderer, fallbackUploader: "") { videos.append(track) }
+            return true
+        }
+        return videos
+    }
+
     // MARK: Страница канала
 
     /// Вкладка «Видео»: первая страница вместе со сведениями о канале либо следующая по токену
@@ -489,7 +503,15 @@ enum YouTubeChannelAPI {
             }
         }
         guard duration > 0 else { return nil }
-        return makeTrack(id: id, title: title, uploader: fallbackUploader.isEmpty ? "YouTube" : fallbackUploader, duration: duration)
+
+        var uploader = fallbackUploader
+        // Нет исполнителя в названии («Исполнитель - Песня») — его подскажет канал
+        if uploader.isEmpty, ![" - ", " – ", " — ", " -- "].contains(where: title.contains) {
+            let details = (metadata?["metadata"] as? [String: Any])?["contentMetadataViewModel"] as? [String: Any]
+            let row = (details?["metadataRows"] as? [[String: Any]])?.first
+            uploader = text((row?["metadataParts"] as? [[String: Any]])?.first?["text"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return makeTrack(id: id, title: title, uploader: uploader.isEmpty ? "YouTube" : uploader, duration: duration)
     }
 
     private static func makeTrack(id: String, title: String, uploader: String, duration: Int) -> YouTubeTrack {

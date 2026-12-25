@@ -143,6 +143,22 @@ enum NameMatching {
         return a == b || a.hasPrefix(b) || b.hasPrefix(a)
     }
 
+    /// Один ключ на все написания имени: «Моргенштерн», «Моргенштерна» и «MORGENSHTERN». У коротких имён согласных
+    /// мало («Кино» и «Кони» совпали бы), поэтому они сравниваются с гласными, только без окончания: «Макана» — «MACAN»
+    static func nameKey(_ name: String) -> String {
+        let bones = skeleton(name).replacingOccurrences(of: "c", with: "k")
+        guard bones.count < 4 else { return "#" + bones }
+        var text = latinized(name).folding(options: .diacriticInsensitive, locale: nil)
+        for (from, to) in [("dzh", "j"), ("ck", "k"), ("c", "k"), ("q", "k"), ("x", "ks"), ("w", "v"), ("ph", "f"), ("y", "i")] {
+            text = text.replacingOccurrences(of: from, with: to)
+        }
+        var key = ""
+        for character in AppleMusicCatalog.normalized(text) where character != key.last { key.append(character) }
+        var stem = Substring(key)
+        while let last = stem.last, "aeiou".contains(last) { stem.removeLast() }
+        return stem.count >= 3 ? String(stem) : key
+    }
+
     /// В тексте (подпись ролика, канал) встречается имя `wanted` — с точностью до транслита
     static func contains(_ text: String, _ wanted: String, minLength: Int = 3) -> Bool {
         let key = skeleton(wanted)

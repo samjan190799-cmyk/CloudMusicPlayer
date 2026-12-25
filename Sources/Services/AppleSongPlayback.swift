@@ -54,6 +54,20 @@ extension AppleSong {
     }
 }
 
+/// Бесконечный список — радио или «Моя волна»: сам подкладывает песни, пока играет
+protocol EndlessSource: AnyObject {
+    /// Впереди осталось мало песен
+    func addSongs()
+    /// Песня списка зазвучала
+    func songStarted(_ song: AppleSong)
+    /// Песне списка поставили ♥ или сняли его
+    func favoriteChanged(_ song: AppleSong, trackID: String, isFavorite: Bool)
+    /// Ассистента попросили включать исполнителя чаще или не включать совсем
+    func tasteChanged()
+    /// Приложение открыли заново: очередь вернулась, впереди в ней `upcoming`
+    func restore(context: String, upcoming: [AppleSong])
+}
+
 /// Воспроизведение песен Apple Music через YouTube: поиск пары, очередь, скачивание.
 /// Пары запоминаются на устройстве (`Documents/AppleChartLinks2.json`).
 final class AppleSongPlayback: ObservableObject {
@@ -76,16 +90,10 @@ final class AppleSongPlayback: ObservableObject {
 
     /// Список, из которого сейчас играем (альбом, чарт, выдача, радио)
     private var playingList: [AppleSong] = []
-    /// Метка списка: радио помечает свой («radio:…»), чтобы пополнять его бесконечно
+    /// Метка бесконечного списка: радио («radio:…») или волна. У альбомов и чартов её нет
     @Published private(set) var playingContext: String? = nil
-    /// Вызывается, когда до конца списка осталось мало песен (радио подкладывает новые)
-    var onNearEnd: ((String) -> Void)? = nil
-    /// Другие бесконечные списки («Моя волна») — каждый проверяет свою метку
-    private var nearEndHandlers: [(String) -> Void] = []
-
-    func addNearEndHandler(_ handler: @escaping (String) -> Void) {
-        nearEndHandlers.append(handler)
-    }
+    /// Номер очереди плеера, которую запустили мы: включат другой список — номер у плеера вырастет
+    private var queueNumber = -1
 
     /// Песня Apple Music, которую сейчас играет трек YouTube из нашего списка
     func playingSong(forTrackID trackID: String) -> AppleSong? {
@@ -97,11 +105,101 @@ final class AppleSongPlayback: ObservableObject {
         resolved.filter { $0.value.id == trackID }.map { $0.key }
     }
 
+    // MARK: Бесконечный список
+
+    /// Сколько песен держать впереди. Меньше — радио и волна подкладывают: с запасом, чтобы хватило
+    /// и на перелистывание подряд, и на медленную сеть
+    static let songsAhead = 12
+
+    private var isQueueOurs: Bool {
+        queueNumber == AudioPlayerManager.shared.queueNumber
+    }
+
+    /// Плеер играет радио или волну: их очередь не кончается
+    var isEndlessQueue: Bool {
+        playingContext != nil && isQueueOurs
+    }
+
+    /// Плеер играет именно этот бесконечный список (или песню, которую поставили в него вручную)
+    func isPlaying(context: String) -> Bool {
+        playingContext == context && isQueueOurs
+    }
+
+    private var endlessSource: EndlessSource? {
+        guard isEndlessQueue else { return nil }
+        return playingContext == MyWave.context ? MyWave.shared : RadioPlayer.shared
+    }
+
+    /// Впереди мало песен — попросить ещё
+    func askForMore() {
+        guard AudioPlayerManager.shared.upNext.count < Self.songsAhead else { return }
+        endlessSource?.addSongs()
+    }
+
+    /// ♥ на песне, которую подобрали радио или волна, — дальше будет больше похожего
+    func favoriteChanged(trackID: String, isFavorite: Bool) {
+        guard let song = playingSong(forTrackID: trackID) else { return }
+        endlessSource?.favoriteChanged(song, trackID: trackID, isFavorite: isFavorite)
+    }
+
+    /// Ассистента попросили включать исполнителя чаще или не включать совсем: второй уходит из очереди сразу
+    func tasteChanged() {
+        guard isEndlessQueue, let context = playingContext else { return }
+        let waiting = upcomingSongs
+        let welcome = waiting.filter { $0.isWelcome }
+        if welcome.count < waiting.count { replaceUpcoming(with: welcome, context: context) }
+        endlessSource?.tasteChanged()
+    }
+
+    /// Песни списка, которые ещё впереди, — без поставленных в очередь вручную
+    var upcomingSongs: [AppleSong] {
+        let player = AudioPlayerManager.shared
+        let songs = Dictionary(playingList.map { (queueTrack(for: $0).id, $0) }, uniquingKeysWith: { first, _ in first })
+        return player.upNext.filter { !player.isHandPicked($0.id) }.compactMap { songs[$0.id] }
+    }
+
+    /// После ♥ и 👎: вместо песен, которые ещё не звучали, — новые
+    func replaceUpcoming(with songs: [AppleSong], context: String) {
+        guard isPlaying(context: context) else { return }
+        let replaced = Set((upcomingSongs + songs).map { $0.id })
+        let current = AudioPlayerManager.shared.currentTrack.flatMap { playingSong(forTrackID: $0.id) }
+        playingList = playingList.filter { !replaced.contains($0.id) || $0.id == current?.id } + songs.filter { $0.id != current?.id }
+        AudioPlayerManager.shared.replaceUpcoming(with: songs.map { queueTrack(for: $0) })
+        if let current = current { resolvePlayingListInBackground(after: current) }
+    }
+
+    /// После перезапуска приложения вернулась очередь радио или волны — пусть пополняется дальше, а не замолкает в конце
+    func restoreEndless(context: String, tracks: [PlaybackSession.Track]) {
+        let known = Dictionary(resolved.map { ($0.value.id, $0.key) }, uniquingKeysWith: { first, _ in first })
+        playingList = tracks.map { track in
+            if let song = track.appleSong { return song }
+            let song = AppleSong(id: known[track.id] ?? "yt:" + track.id, title: track.title, artist: track.artist, album: nil,
+                                 durationSeconds: Int(track.duration ?? 0), artworkTemplate: nil)
+            if resolved[song.id] == nil {
+                resolved[song.id] = YouTubeTrack(id: track.id, title: track.title, uploader: track.artist,
+                                                 duration: song.durationSeconds, thumbnailUrl: "")
+            }
+            return song
+        }
+        playingContext = context
+        queueNumber = AudioPlayerManager.shared.queueNumber
+        endlessSource?.restore(context: context, upcoming: upcomingSongs)
+    }
+
     /// Очередь, которую мы отдали плееру (чтобы дополнять её, пока она не изменилась)
     private var lastQueueIDs: [String] = []
     private var playingTask: Task<Void, Never>? = nil
     /// Номер последнего запуска списка (чтобы запоздавший поиск не перебил новый)
     private var startToken = 0
+    /// Список, который включится, когда найдётся звук его песни. До этого играющий список — прежний:
+    /// если песни на YouTube не окажется, радио продолжит пополняться
+    private struct PendingStart {
+        let songs: [AppleSong]
+        let song: AppleSong
+        let context: String?
+        let queueNumber: Int
+    }
+    private var pendingStart: PendingStart? = nil
     private var browseTask: Task<Void, Never>? = nil
     private var saveScheduled = false
 
@@ -130,12 +228,19 @@ final class AppleSongPlayback: ObservableObject {
         // Любой новый запуск отменяет ещё не начавшийся `playFirstAvailable`
         startToken += 1
         let song = songs[index]
-        playingList = songs
-        playingContext = context
-        if resolved[song.id] != nil {
-            startPlayback(from: song)
+        let player = AudioPlayerManager.shared
+        if let track = resolved[song.id] {
+            pendingStart = nil
+            // Звучащую песню нажали в другом списке — это пауза, а не новый список. Раньше радио теряло здесь
+            // свою метку, больше не пополнялось и замолкало
+            if context == nil, track.id == player.currentTrack?.id, player.playbackState != .stopped {
+                TrackActions.playOrToggle(playerTrack(for: track), in: [])
+            } else {
+                startPlayback(of: songs, from: song, context: context)
+            }
             return
         }
+        pendingStart = PendingStart(songs: songs, song: song, context: context, queueNumber: player.queueNumber)
         guard !resolving.contains(song.id) else { return }
         resolving.insert(song.id)
         let started = Date()
@@ -144,9 +249,13 @@ final class AppleSongPlayback: ObservableObject {
             await MainActor.run {
                 guard let self = self else { return }
                 self.resolving.remove(song.id)
+                // Пока искали звук, включили другое — его не перебиваем
+                guard let start = self.pendingStart, start.song.id == song.id,
+                      start.queueNumber == AudioPlayerManager.shared.queueNumber else { return }
+                self.pendingStart = nil
                 if outcome?.track != nil {
                     print("AppleSongPlayback: ⏱ звук для «\(song.title)» найден на YouTube за \(String(format: "%.1f", Date().timeIntervalSince(started))) с")
-                    self.startPlayback(from: song)
+                    self.startPlayback(of: start.songs, from: song, context: start.context)
                 } else {
                     AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false, title: song.title), icon: "exclamationmark.triangle.fill")
                 }
@@ -414,13 +523,22 @@ final class AppleSongPlayback: ObservableObject {
         return placeholderTrack(for: song)
     }
 
-    private func startPlayback(from song: AppleSong) {
+    private func startPlayback(of songs: [AppleSong], from song: AppleSong, context: String?) {
         guard let track = resolved[song.id] else { return }
+        playingList = songs
+        playingContext = context
         let start = playerTrack(for: track)
         HapticManager.shared.triggerImpact(style: .medium)
-        TrackActions.playOrToggle(start, in: queue(playing: start.id))
-        lastQueueIDs = AudioPlayerManager.shared.activeQueue.map { $0.id }
-        resolvePlayingListInBackground(after: song)
+        let player = AudioPlayerManager.shared
+        if playingContext == nil {
+            TrackActions.playOrToggle(start, in: queue(playing: start.id))
+        } else {
+            // Радио и волна начинаются заново, даже если их первая песня уже звучит
+            player.play(track: start, in: queue(playing: start.id))
+        }
+        queueNumber = player.queueNumber
+        lastQueueIDs = player.activeQueue.map { $0.id }
+        currentTrackChanged(start.id)
     }
 
     // MARK: Заглушки в очереди
@@ -483,36 +601,25 @@ final class AppleSongPlayback: ObservableObject {
         return await MainActor.run { (self.playerTrack(for: found), true) }
     }
 
-    /// Сейчас играет песня из нашего списка (а не трек, запущенный из другого места)
-    var currentTrackInPlayingList: Bool {
-        guard let id = AudioPlayerManager.shared.currentTrack?.id else { return false }
-        return playingList.contains { resolved[$0.id]?.id == id }
-    }
-
-    /// Плеер перешёл к треку: ищем пары для следующих песен списка, а радио просит ещё песен
+    /// Плеер перешёл к треку: ищем пары для следующих песен списка, а радио и волна следят, хватает ли песен впереди
     func currentTrackChanged(_ youTubeID: String) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { self.currentTrackChanged(youTubeID) }
             return
         }
-        guard let index = playingList.firstIndex(where: { resolved[$0.id]?.id == youTubeID }) else { return }
-        if let context = playingContext, playingList.count - index <= 6 {
-            onNearEnd?(context)
-            nearEndHandlers.forEach { $0(context) }
-        }
-        resolvePlayingListInBackground(after: playingList[index])
+        guard isQueueOurs else { return }
+        // Песню могли поставить в очередь вручную — радио и волна всё равно готовятся
+        askForMore()
+        guard let song = playingSong(forTrackID: youTubeID) else { return }
+        endlessSource?.songStarted(song)
+        resolvePlayingListInBackground(after: song)
     }
 
-    /// Очередь плеера кончилась, а в нашем списке ещё есть песни без пары (фоновый поиск отстал
-    /// или отдыхает после сбоев) — находим следующую по-настоящему и продолжаем, чтобы радио и волна не замолкали
+    /// Очередь альбома или чарта кончилась, а в списке ещё есть песни без пары (фоновый поиск отстал
+    /// или отдыхает после сбоев) — находим следующую по-настоящему и продолжаем. Радио и волна ждут новых песен сами
     @discardableResult
     func continueAfterQueueEnd(currentTrackID: String) -> Bool {
         guard let index = playingList.firstIndex(where: { resolved[$0.id]?.id == currentTrackID }) else { return false }
-        let context = playingContext
-        if let context = context, playingList.count - index <= 6 {
-            onNearEnd?(context)
-            nearEndHandlers.forEach { $0(context) }
-        }
         let candidates = Array(playingList[(index + 1)...].filter { !Dislikes.shared.contains($0) }.prefix(6))
         guard !candidates.isEmpty else { return false }
         print("AppleSongPlayback: очередь кончилась — ищем следующую песню списка (\(candidates.count) на выбор)")
@@ -522,10 +629,10 @@ final class AppleSongPlayback: ObservableObject {
                 guard await self.resolve(song) != nil else { continue }
                 await MainActor.run {
                     // Пока искали, человек мог включить что-то другое
-                    guard self.playingContext == context,
+                    guard self.playingContext == nil,
                           AudioPlayerManager.shared.currentTrack?.id == currentTrackID,
                           let position = self.playingList.firstIndex(of: song) else { return }
-                    self.play(self.playingList, at: position, context: context)
+                    self.play(self.playingList, at: position)
                 }
                 return
             }
@@ -533,21 +640,19 @@ final class AppleSongPlayback: ObservableObject {
         return true
     }
 
-    /// Дописать песни в конец играющего списка (радио)
+    /// Дописать песни в конец играющего списка (радио и волна): сразу и в очередь плеера — заглушками, если пары ещё нет.
+    /// Песня, которая уже отзвучала, может прийти снова и переезжает в конец
     func appendToPlayingList(_ songs: [AppleSong], context: String) {
-        guard playingContext == context else { return }
-        let known = Set(playingList.map { $0.id })
-        let fresh = songs.filter { !known.contains($0.id) }
+        guard isPlaying(context: context) else { return }
+        let current = AudioPlayerManager.shared.currentTrack.flatMap { playingSong(forTrackID: $0.id) }
+        let ahead = Set(upcomingSongs.map { $0.id } + [current?.id].compactMap { $0 })
+        let fresh = songs.filter { !ahead.contains($0.id) }
         guard !fresh.isEmpty else { return }
+        let ids = Set(fresh.map { $0.id })
+        playingList.removeAll { ids.contains($0.id) }
         playingList.append(contentsOf: fresh)
-        // Плеер играет наш список — новые песни сразу в конец очереди (заглушками, если пары ещё нет)
-        if currentTrackInPlayingList {
-            AudioPlayerManager.shared.appendTracks(fresh.map { queueTrack(for: $0) })
-        }
-        if let current = AudioPlayerManager.shared.currentTrack,
-           let song = playingList.first(where: { resolved[$0.id]?.id == current.id }) {
-            resolvePlayingListInBackground(after: song)
-        }
+        AudioPlayerManager.shared.appendTracks(fresh.map { queueTrack(for: $0) })
+        if let current = current { resolvePlayingListInBackground(after: current) }
     }
 
     /// Когда фоном нашлись новые пары, дополняем «Далее», если в плеере всё ещё наш список без ручных правок

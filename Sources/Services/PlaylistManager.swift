@@ -159,7 +159,8 @@ class PlaylistManager: ObservableObject {
             return
         }
         guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
-        if !playlists[index].tracks.contains(where: { $0.id == track.id }) {
+        let isNew = !playlists[index].tracks.contains { $0.id == track.id }
+        if isNew {
             var added = track
             added.addedAt = Date()
             playlists[index].tracks.append(added)
@@ -167,6 +168,8 @@ class PlaylistManager: ObservableObject {
         }
         if playlistId == PlaylistManager.favoritesUUID {
             Dislikes.shared.favoriteAdded(track)
+            // Радио и волна подстраиваются под ♥ сразу
+            if isNew { AppleSongPlayback.shared.favoriteChanged(trackID: track.id, isFavorite: true) }
         }
     }
     
@@ -189,8 +192,12 @@ class PlaylistManager: ObservableObject {
     /// Удаление трека из конкретного плейлиста
     func removeTrack(trackId: String, from playlistId: UUID) {
         guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
+        let wasThere = playlists[index].tracks.contains { $0.id == trackId }
         playlists[index].tracks.removeAll { $0.id == trackId }
         savePlaylists()
+        if wasThere, playlistId == PlaylistManager.favoritesUUID {
+            AppleSongPlayback.shared.favoriteChanged(trackID: trackId, isFavorite: false)
+        }
     }
     
     /// Проверка, добавлен ли трек в плейлист

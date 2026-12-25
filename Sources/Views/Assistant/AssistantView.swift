@@ -9,10 +9,14 @@ struct AssistantView: View {
     @StateObject private var keyboard = KeyboardObserver()
     @State private var draft = ""
     @FocusState private var inputFocused: Bool
+    @State private var showsMemory = false
+    @ObservedObject private var playlists = PlaylistManager.shared
+    @ObservedObject private var dislikes = Dislikes.shared
 
     private let suggestions = [
         "Собери плейлист для пробежки",
         "Что-то похожее на мою любимую музыку",
+        "Что ты обо мне помнишь?",
         "Русский рок 2000-х",
         "Спокойная музыка для работы",
         "Лучшие песни Eminem",
@@ -25,15 +29,27 @@ struct AssistantView: View {
         // оказывалась под плавающим таб-баром, и поля не было видно
         VStack(spacing: 0) {
             NavigationStack {
-                messagesList
-                    .background(AppBackground())
-                    .hiddenNavigationBar(floatingPanels: false)
+                // Шапка на месте и в длинном чате: из неё открывается память
+                VStack(spacing: 0) {
+                    header
+                        .padding(.vertical, 8)
+                    messagesList
+                        .overlay(alignment: .top) {
+                            // Сообщения уходят под шапку плавно, а не обрезаются по линии
+                            LinearGradient(colors: [Palette.background, Palette.background.opacity(0)], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 12)
+                                .allowsHitTesting(false)
+                        }
+                }
+                .background(AppBackground())
+                .hiddenNavigationBar(floatingPanels: false)
             }
 
             inputBar
                 .padding(.bottom, keyboardLift)
         }
         .animation(.easeOut(duration: 0.25), value: keyboard.height)
+        .sheet(isPresented: $showsMemory) { MemoryView() }
     }
 
     /// Приложение держит таб-бар и мини-плеер на месте под клавиатурой, поэтому поле поднимаем сами
@@ -47,14 +63,12 @@ struct AssistantView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        header
-
                         if assistant.messages.isEmpty {
                             welcome
                         }
 
                         ForEach(assistant.messages) { message in
-                            MessageBubble(message: message)
+                            MessageBubble(message: message, showMemory: { showsMemory = true })
                                 .id(message.id)
                         }
 
@@ -65,7 +79,7 @@ struct AssistantView: View {
 
                         Color.clear.frame(height: 8).id("bottom")
                     }
-                    .padding(.top, 8)
+                    .padding(.top, 12)
                 }
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.interactively)
@@ -94,11 +108,23 @@ struct AssistantView: View {
                 Text("Ассистент")
                     .font(.appLargeTitle)
                     .foregroundColor(Palette.textPrimary)
-                Text(assistant.hasAI ? assistant.provider.displayName : "Простой режим — без ИИ")
+                Text(caption)
                     .font(.appCaption)
                     .foregroundColor(Palette.textTertiary)
+                    .lineLimit(1)
             }
             Spacer()
+            Button {
+                showsMemory = true
+            } label: {
+                Image(systemName: "brain.head.profile")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(Palette.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .controlBackground(cornerRadius: 22)
+            }
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("Память")
             Menu {
                 Button {
                     AppRouter.shared.select(.settings)
@@ -123,6 +149,14 @@ struct AssistantView: View {
         .padding(.horizontal, Metrics.screenPadding)
     }
 
+    /// «Помнит 34 ♥ и 5 👎 · Gemini»
+    private var caption: String {
+        let likes = playlists.playlists.first { $0.id == PlaylistManager.favoritesUUID }?.tracks.count ?? 0
+        let counts = [likes > 0 ? "\(likes) ♥" : nil, dislikes.marks.isEmpty ? nil : "\(dislikes.marks.count) 👎"].compactMap { $0 }
+        let memory = counts.isEmpty ? nil : "Помнит " + counts.joined(separator: " и ")
+        return [memory, assistant.hasAI ? assistant.provider.displayName : "Без ИИ"].compactMap { $0 }.joined(separator: " · ")
+    }
+
     // MARK: Приветствие
 
     private var welcome: some View {
@@ -139,6 +173,10 @@ struct AssistantView: View {
                 Text("Спросите что угодно о музыке или попросите собрать плейлист — под настроение, занятие, жанр или «как вот эта песня».")
                     .font(.appBody)
                     .foregroundColor(Palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Помню ваши ♥ и 👎 и всё, что расскажете: «не включай этого исполнителя», «по вечерам слушаю джаз». Радио и «Моя волна» это учитывают.")
+                    .font(.appCaption)
+                    .foregroundColor(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("Вставьте ссылку на плейлист или «Мне нравится» из Яндекс Музыки — перенесу песни в медиатеку.")
                     .font(.appCaption)
@@ -262,6 +300,7 @@ final class KeyboardObserver: ObservableObject {
 
 private struct MessageBubble: View {
     let message: ChatMessage
+    let showMemory: () -> Void
     @Environment(\.accent) private var accent
     @ObservedObject private var assistant = MusicAssistant.shared
 
@@ -277,6 +316,18 @@ private struct MessageBubble: View {
                     .padding(.vertical, 10)
                     .background(bubbleBackground)
                     .frame(maxWidth: 320, alignment: message.role == .user ? .trailing : .leading)
+            }
+            // «Запомнил: …» — нажатие открывает память, там запись можно стереть
+            if let note = message.memoryNote {
+                Button(action: showMemory) {
+                    Label(note, systemImage: "brain.head.profile")
+                        .font(.appCaption)
+                        .foregroundColor(Palette.textSecondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 4)
             }
             if message.playlist != nil {
                 AssistantPlaylistCard(message: message)
