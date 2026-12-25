@@ -218,10 +218,12 @@ final class Dislikes: ObservableObject {
 
     // MARK: Как узнаём песню
 
-    /// id без пометки источника: заглушка «am:123» — песня Apple Music 123, песня радио «yt:abc» — ролик abc
+    /// id без пометок источника: заглушка «am:123» — песня Apple Music 123, песня радио «yt:abc» — ролик abc,
+    /// запись пользователя «own:abc» — трек abc
     private static func plainID(_ id: String) -> String {
-        for prefix in [AppleSongPlayback.placeholderPrefix, "yt:"] where id.hasPrefix(prefix) {
-            return String(id.dropFirst(prefix.count))
+        var id = id
+        for prefix in [AppleSongPlayback.placeholderPrefix, "yt:", AppleSongPlayback.ownPrefix] where id.hasPrefix(prefix) {
+            id = String(id.dropFirst(prefix.count))
         }
         return id
     }

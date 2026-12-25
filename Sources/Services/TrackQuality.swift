@@ -31,6 +31,16 @@ enum TrackQuality {
         return videoMarkers.contains { contains(have, $0) && !contains(wanted, $0) }
     }
 
+    /// Пометки другой записи: «Песня (Remix)» — не то же, что «Песня». Ничего не отсеивают — только различают
+    private static let recordingMarkers = ["remix", "ремикс", "mix", "live", "концерт", "acoustic", "акуст", "instrumental", "инструментал",
+                                           "karaoke", "караоке", "минус", "cover", "кавер", "slowed", "reverb", "sped", "nightcore",
+                                           "remake", "reprise", "demo", "демо"]
+
+    static func recordingMarks(_ text: String) -> Set<String> {
+        let words = text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted)
+        return Set(recordingMarkers.filter { mark in words.contains { $0.hasPrefix(mark) } })
+    }
+
     /// Допустимая разница длительностей, секунд: у клипа бывает вступление, но не вдвое длиннее
     static func allowedGap(_ seconds: Int) -> Int {
         max(40, seconds / 4)

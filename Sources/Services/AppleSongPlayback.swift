@@ -28,7 +28,9 @@ struct AppleSong: Identifiable, Codable, Hashable {
     }
 
     var artworkKey: ArtworkKey {
-        ArtworkKey(id: "am:" + id, title: title, localCoverURL: nil, youTubeID: nil, remoteURL: artworkURL(size: 600))
+        // Запись из медиатеки показываем с той же обложкой, что и там
+        if let own = AppleSongPlayback.shared.ownTrack(for: id) { return own.artworkKey }
+        return ArtworkKey(id: "am:" + id, title: title, localCoverURL: nil, youTubeID: nil, remoteURL: artworkURL(size: 600))
     }
 }
 
@@ -177,7 +179,7 @@ final class AppleSongPlayback: ObservableObject {
 
     /// После перезапуска приложения вернулась очередь радио или волны — пусть пополняется дальше, а не замолкает в конце
     func restoreEndless(context: String, tracks: [PlaybackSession.Track]) {
-        let known = Dictionary(resolved.map { ($0.value.id, $0.key) }, uniquingKeysWith: { first, _ in first })
+        let known = Dictionary(resolved.filter { !Self.isOwn($0.key) }.map { ($0.value.id, $0.key) }, uniquingKeysWith: { first, _ in first })
         playingList = tracks.map { track in
             if let song = track.appleSong { return song }
             let song = AppleSong(id: known[track.id] ?? "yt:" + track.id, title: track.title, artist: track.artist, album: nil,
@@ -234,6 +236,7 @@ final class AppleSongPlayback: ObservableObject {
         guard songs.indices.contains(index) else { return }
         // Любой новый запуск отменяет ещё не начавшийся `playFirstAvailable`
         startToken += 1
+        adoptOwn(songs)
         let song = songs[index]
         let player = AudioPlayerManager.shared
         if let track = resolved[song.id] {
@@ -318,6 +321,7 @@ final class AppleSongPlayback: ObservableObject {
     func shuffle(_ songs: [AppleSong]) {
         guard !songs.isEmpty else { return }
         AudioPlayerManager.shared.isShuffleEnabled = true
+        adoptOwn(songs)
         let allowed = songs.indices.filter { !Dislikes.shared.contains(songs[$0]) }
         let ready = allowed.filter { resolved[songs[$0].id] != nil }
         play(songs, at: ready.randomElement() ?? allowed.randomElement() ?? Int.random(in: songs.indices))
@@ -325,7 +329,12 @@ final class AppleSongPlayback: ObservableObject {
 
     /// Скачать песню (ищем пару на YouTube, если нужно)
     func download(_ song: AppleSong) {
+        adoptOwn([song])
         if let track = resolved[song.id] {
+            guard TrackActions.isDownloadable(playerTrack(for: track)) else {
+                AppRouter.shared.showToast("Песня уже на iPhone", icon: "checkmark.circle.fill")
+                return
+            }
             startDownload(track, for: song)
             AppRouter.shared.showToast("Загрузка началась", icon: "arrow.down.circle.fill")
             return
@@ -356,10 +365,13 @@ final class AppleSongPlayback: ObservableObject {
     /// Ставит в очередь песни, которых ещё нет на устройстве. Возвращает, сколько добавлено. Только главный поток
     @discardableResult
     func enqueueDownloads(_ songs: [AppleSong]) -> Int {
+        adoptOwn(songs)
         var known = Set<String>()
         let fresh = songs.filter { song in
-            known.insert(song.id).inserted && !isDownloading(song)
-                && !DownloadManager.shared.isDownloaded(trackId: resolved[song.id]?.id ?? "")
+            guard known.insert(song.id).inserted, !isDownloading(song) else { return false }
+            guard let track = resolved[song.id] else { return true }
+            // Своя музыка с iPhone и файлы уже здесь — качать нечего
+            return !DownloadManager.shared.isDownloaded(trackId: track.id) && TrackActions.isDownloadable(playerTrack(for: track))
         }
         guard !fresh.isEmpty else { return 0 }
         missedDownloads.removeAll { missed in fresh.contains { $0.id == missed.song.id } }
@@ -513,8 +525,7 @@ final class AppleSongPlayback: ObservableObject {
             return
         }
         if let track = resolved[song.id] {
-            let playlistTrack = playerTrack(for: track).toPlaylistTrack()
-            PlaylistManager.shared.toggleFavorite(track: playlistTrack)
+            PlaylistManager.shared.toggleFavorite(track: playlistTrack(for: song, playedBy: track))
             Self.announceFavorite(PlaylistManager.shared.isTrackFavorite(trackId: track.id))
             return
         }
@@ -524,7 +535,7 @@ final class AppleSongPlayback: ObservableObject {
             self.awaitingFavorite.remove(song.id)
             if let track = track {
                 // Песня могла быть в избранном и раньше — из другого раздела: там и остаётся
-                PlaylistManager.shared.addFavorite(self.playerTrack(for: track).toPlaylistTrack())
+                PlaylistManager.shared.addFavorite(self.playlistTrack(for: song, playedBy: track))
                 Self.announceFavorite(true)
             } else {
                 Self.announceFailure(song, reachable: reachable)
@@ -538,7 +549,12 @@ final class AppleSongPlayback: ObservableObject {
     }
 
     func playerTrack(for track: YouTubeTrack) -> PlayerTrack {
-        PlayerTrack(
+        if let own = placeholderLock.withLock({ ownTracks[track.id] }) {
+            return PlayerTrack(id: own.id, title: track.title, artist: track.uploader, sourceName: own.sourceName,
+                               localURL: own.localURL, remoteURL: own.remoteURL, googleFileId: own.googleFileId,
+                               localCoverURL: own.localCoverURL, duration: own.duration)
+        }
+        return PlayerTrack(
             id: track.id,
             title: track.title,
             artist: track.uploader,
@@ -549,6 +565,59 @@ final class AppleSongPlayback: ObservableObject {
             localCoverURL: nil,
             duration: track.duration > 0 ? Double(track.duration) : nil
         )
+    }
+
+    // MARK: Записи пользователя
+
+    /// Песня из медиатеки или плейлиста пользователя: «own:» и id его трека. Ни в каталоге, ни на YouTube её не ищут —
+    /// играет та самая запись
+    static let ownPrefix = "own:"
+
+    static func isOwn(_ songID: String) -> Bool {
+        songID.hasPrefix(ownPrefix)
+    }
+
+    static func ownSong(_ track: PlayerTrack, shown: TrackText.Display) -> AppleSong {
+        AppleSong(id: ownPrefix + track.id, title: shown.title, artist: shown.artist, album: nil,
+                  durationSeconds: Int(track.duration ?? 0), artworkTemplate: nil)
+    }
+
+    /// id трека → как он записан у пользователя (под `placeholderLock`)
+    private var ownTracks: [String: PlayerTrack] = [:]
+
+    func ownTrack(for songID: String) -> PlayerTrack? {
+        guard Self.isOwn(songID) else { return nil }
+        return placeholderLock.withLock { ownTracks[String(songID.dropFirst(Self.ownPrefix.count))] }
+    }
+
+    /// Найти записи для песен «own:» в медиатеке и плейлистах. Не нашлось (песню удалили, она была в облаке) —
+    /// её поищут на YouTube по названию, как любую другую. Только главный поток
+    func adoptOwn(_ songs: [AppleSong]) {
+        let wanted = songs.filter { Self.isOwn($0.id) && resolved[$0.id] == nil }
+        guard !wanted.isEmpty else { return }
+        var tracks: [String: PlayerTrack] = [:]
+        for track in PlaylistManager.shared.playlists.flatMap({ $0.tracks }) { tracks[track.id] = track.toPlayerTrack() }
+        for track in LibraryStore.shared.tracks { tracks[track.id] = track.toPlayerTrack() }
+        var links = resolved
+        for song in wanted {
+            guard let track = tracks[String(song.id.dropFirst(Self.ownPrefix.count))] else { continue }
+            let isOnYouTube = TrackActions.isDownloadable(track)
+            guard isOnYouTube || Self.isOnDevice(track) else { continue }
+            placeholderLock.withLock { ownTracks[track.id] = track }
+            links[song.id] = YouTubeTrack(id: track.id, title: song.title, uploader: song.artist, duration: song.durationSeconds,
+                                          thumbnailUrl: isOnYouTube ? "https://img.youtube.com/vi/\(track.id)/hqdefault.jpg" : "")
+        }
+        resolved = links
+    }
+
+    private static func isOnDevice(_ track: PlayerTrack) -> Bool {
+        guard let url = track.localURL else { return false }
+        return url.scheme == "ipod-library" || FileManager.default.fileExists(atPath: url.path)
+    }
+
+    /// Песня в том виде, в каком её кладут в плейлист: своя — ровно так, как уже записана в медиатеке
+    func playlistTrack(for song: AppleSong, playedBy track: YouTubeTrack) -> PlaylistTrack {
+        (ownTrack(for: song.id) ?? playerTrack(for: track)).toPlaylistTrack()
     }
 
     /// Пара известна заранее (радио: песню выбрал YouTube) — искать не нужно. Вызывать с главного потока
@@ -740,6 +809,7 @@ final class AppleSongPlayback: ObservableObject {
     /// Заранее найти пары для списка на экране (чарт, альбом) — тогда песни стартуют мгновенно
     func prefetch(_ songs: [AppleSong], limit: Int = 8) {
         browseTask?.cancel()
+        adoptOwn(songs)
         guard !Self.isBackgroundPaused else { return }
         let pending = Array(songs.filter { resolved[$0.id] == nil }.prefix(limit))
         let resolving = pending.isEmpty ? nil : resolveTask(for: pending, afterBatch: nil)
@@ -756,12 +826,19 @@ final class AppleSongPlayback: ObservableObject {
             }
             for song in first {
                 guard !Task.isCancelled, let self = self else { return }
-                guard let videoID = await MainActor.run(body: { self.resolved[song.id]?.id }) else { continue }
+                guard let videoID = await MainActor.run(body: { self.onlineID(for: song) }) else { continue }
                 await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                     YouTubeService.shared.getAudioURL(for: videoID) { _ in continuation.resume() }
                 }
             }
         }
+    }
+
+    /// id ролика, если песня играет из интернета (файлам на iPhone ссылка не нужна)
+    private func onlineID(for song: AppleSong) -> String? {
+        guard let track = resolved[song.id], !DownloadManager.shared.isDownloaded(trackId: track.id),
+              TrackActions.isDownloadable(playerTrack(for: track)) else { return nil }
+        return track.id
     }
 
     private func resolvePlayingListInBackground(after song: AppleSong) {
@@ -841,8 +918,11 @@ final class AppleSongPlayback: ObservableObject {
     /// Ищет пару на YouTube. `reachable == false` — YouTube не ответил ни на один запрос (сеть), а не «не нашли»
     /// `thorough == false` (фон): только поиск песен YouTube Music, без клипов и обычного YouTube
     /// (где YouTube Music не отвечает на поиск — один запрос к обычному YouTube)
-    private func resolveDetailed(_ requested: AppleSong, thorough: Bool = true) async -> (track: YouTubeTrack?, reachable: Bool) {
-        let known: YouTubeTrack? = await MainActor.run { self.resolved[requested.id] }
+    func resolveDetailed(_ requested: AppleSong, thorough: Bool = true) async -> (track: YouTubeTrack?, reachable: Bool) {
+        let known: YouTubeTrack? = await MainActor.run {
+            self.adoptOwn([requested])
+            return self.resolved[requested.id]
+        }
         if let known = known { return (known, true) }
         let song = await Self.withLength(requested)
 
@@ -1064,12 +1144,13 @@ final class AppleSongPlayback: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self = self else { return }
             self.saveScheduled = false
-            var links = self.resolved
+            // Записи пользователя в файл не пишем: их каждый раз берём из медиатеки
+            var links = self.resolved.filter { !Self.isOwn($0.key) }
             if links.count > 3000 {
                 // Оставляем пары для текущего списка
                 let keep = Set(self.playingList.map { $0.id })
                 links = links.filter { keep.contains($0.key) }
-                self.resolved = links
+                self.resolved = self.resolved.filter { Self.isOwn($0.key) || keep.contains($0.key) }
             }
             if let data = try? JSONEncoder().encode(links) {
                 try? data.write(to: Self.linksURL, options: .atomic)

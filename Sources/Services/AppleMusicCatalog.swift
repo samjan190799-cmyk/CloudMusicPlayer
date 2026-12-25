@@ -137,6 +137,11 @@ actor AppleMusicCatalog {
         }
     }
 
+    /// Что уже известно об этих песнях — без запросов к каталогу (жанр и год для ассистента)
+    func known(_ list: [(title: String, artist: String)]) -> [AppleMusicSongInfo?] {
+        list.map { songs[Self.key($0.title, $0.artist)] }
+    }
+
     /// Официальная обложка песни нужного размера
     func artworkURL(title: String, artist: String, size: Int) async -> URL? {
         await song(title: title, artist: artist)?.artworkURL(size: size)

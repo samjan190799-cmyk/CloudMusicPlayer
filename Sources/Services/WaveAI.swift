@@ -81,7 +81,8 @@ enum WaveAI {
                 for index in start..<end {
                     let item = wanted[index]
                     group.addTask {
-                        let song = await find(title: item.title, artist: item.artist)
+                        let answer = await AppleSongSearch.find(title: item.title, artist: item.artist, isThorough: false)
+                        guard case .found(let song) = answer else { return (index, nil) }
                         return (index, song)
                     }
                 }
@@ -165,27 +166,6 @@ enum WaveAI {
             guard let title = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
             let artist = (item["artist"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return (title, artist)
-        }
-    }
-
-    /// Песня в Apple Music: совпадают название и исполнитель (чужую песню с похожим названием не берём)
-    private static func find(title: String, artist: String) async -> AppleSong? {
-        let term = artist.isEmpty ? title : "\(artist) \(title)"
-        guard let results = try? await AppleCatalog.search(term, limit: 6) else { return nil }
-        let wantedTitle = AppleMusicCatalog.normalized(AppleSongPlayback.cleanTitle(title))
-        let primary = AppleSongPlayback.primaryArtist(artist)
-        let wantedArtist = AppleMusicCatalog.normalized(primary)
-        guard !wantedTitle.isEmpty else { return nil }
-        return results.songs.first { song in
-            let songTitle = AppleMusicCatalog.normalized(AppleSongPlayback.cleanTitle(song.title))
-            guard !songTitle.isEmpty else { return false }
-            let titleOK = songTitle == wantedTitle || songTitle.hasPrefix(wantedTitle) || wantedTitle.hasPrefix(songTitle)
-                || NameMatching.titlesAlike(song.title, title)
-            let songArtist = AppleMusicCatalog.normalized(song.artist)
-            let artistOK = wantedArtist.isEmpty || songArtist.contains(wantedArtist)
-                || (!songArtist.isEmpty && wantedArtist.contains(songArtist))
-                || NameMatching.contains(song.artist, primary)
-            return titleOK && artistOK
         }
     }
 }

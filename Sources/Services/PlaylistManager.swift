@@ -16,6 +16,8 @@ struct PlaylistTrack: Identifiable, Codable, Equatable {
     
     var localURL: URL? {
         guard let relativePath = localRelativePath else { return nil }
+        // Песня из «Музыки» на iPhone: это ссылка системы, а не файл в Documents
+        if relativePath.hasPrefix("ipod-library://") || relativePath.hasPrefix("file://") { return URL(string: relativePath) }
         let documentsDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return documentsDirectory.appendingPathComponent(relativePath)
     }
@@ -173,6 +175,23 @@ class PlaylistManager: ObservableObject {
         }
     }
     
+    /// Добавить сразу много песен — одной записью в файл. Те, что уже в плейлисте, пропускаются; возвращает, сколько добавлено
+    @discardableResult
+    func addTracks(_ tracks: [PlaylistTrack], to playlistId: UUID) -> Int {
+        guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return 0 }
+        var known = Set(playlists[index].tracks.map { $0.id })
+        let now = Date()
+        let added = tracks.filter { !AppleSongPlayback.isPlaceholder($0.id) && known.insert($0.id).inserted }.map { track -> PlaylistTrack in
+            var added = track
+            added.addedAt = now
+            return added
+        }
+        guard !added.isEmpty else { return 0 }
+        playlists[index].tracks.append(contentsOf: added)
+        savePlaylists()
+        return added.count
+    }
+
     /// Свой порядок песен (перетаскивание в плейлисте)
     func moveTracks(in playlistId: UUID, from source: IndexSet, to destination: Int) {
         guard let index = playlists.firstIndex(where: { $0.id == playlistId }) else { return }

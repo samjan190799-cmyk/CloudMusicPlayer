@@ -37,6 +37,8 @@ struct CloudMusicPlayerApp: App {
                         // Холодный запуск: заряженный сюрприз — после первого кадра
                         try? await Task.sleep(nanoseconds: 900_000_000)
                         SurpriseCenter.shared.checkPending()
+                        // Приложение закрыли, пока ассистент собирал плейлист, — доделает
+                        MusicAssistant.resumeAfterLaunch()
                     }
                 }
         }

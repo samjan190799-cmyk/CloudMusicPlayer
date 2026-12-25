@@ -283,8 +283,14 @@ enum AppleCatalog {
     /// Треки нескольких релизов одним запросом Apple Music API
     private static func albumTracks(ids: [String], storefront: String) async -> [String: [AppleSong]] {
         let joined = ids.joined(separator: ",")
-        guard let url = URL(string: "https://api.music.apple.com/v1/catalog/\(storefront)/albums?ids=\(joined)&include=tracks"),
-              let response = try? await MusicDataRequest(urlRequest: URLRequest(url: url)).response(),
+        guard let url = URL(string: "https://api.music.apple.com/v1/catalog/\(storefront)/albums?ids=\(joined)&include=tracks") else { return [:] }
+        var answer = try? await MusicDataRequest(urlRequest: URLRequest(url: url)).response()
+        if answer == nil {
+            // Сбой на одном запросе — это сразу двадцать релизов: спрашиваем ещё раз
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            answer = try? await MusicDataRequest(urlRequest: URLRequest(url: url)).response()
+        }
+        guard let response = answer,
               let json = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any],
               let albums = json["data"] as? [[String: Any]] else { return [:] }
         var result: [String: [AppleSong]] = [:]

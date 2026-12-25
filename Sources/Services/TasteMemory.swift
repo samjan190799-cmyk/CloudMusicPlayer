@@ -51,13 +51,7 @@ enum TasteMemory {
         }
         func line(_ song: SongIdentity) -> String { "\(song.display.artist) — \(song.display.title)" }
 
-        if let track = AudioPlayerManager.shared.currentTrack {
-            let station = RadioPlayer.shared.activeStation.flatMap { RadioPlayer.shared.isPlaying($0) ? " (радио «\($0.title)»)" : nil } ?? ""
-            let shown = NowPlayingAppleInfo.shared.display(for: track)
-            add("Сейчас в плеере", ["\(shown.artist) — \(shown.title)\(station)"])
-        }
-        let favorites = MyWave.favorites().reversed().map { "\($0.artist) — \($0.title)" }
-        add("♥ Избранное (всего \(favorites.count), свежие первыми)", Array(favorites.prefix(40)))
+        // Сами песни с ♥ — в `AssistantLibrary`, все до одной
         add("♥ Больше всего песен", favoriteArtists().prefix(12).filter { $0.songs > 1 }.map { "\($0.name) (\($0.songs))" })
         add("Подписки на исполнителей", ArtistFollows.shared.artists.prefix(20).map { $0.name })
         let dislikes = Dislikes.shared.marks
@@ -70,9 +64,14 @@ enum TasteMemory {
             return "\(station.title) (\(parts.joined(separator: ", ")))"
         })
         add("Часто слушает", ListeningHistory.shared.topTracks(limit: 12).map(line))
-        add("Недавно слушал", ListeningHistory.shared.recentTracks(limit: 8).map(line))
         if !facts.isEmpty {
             lines.append("Рассказал тебе сам:\n" + facts.enumerated().map { "\($0 + 1). \($1.text)" }.joined(separator: "\n"))
+        }
+        add("Недавно слушал", ListeningHistory.shared.recentTracks(limit: 8).map(line))
+        if let track = AudioPlayerManager.shared.currentTrack {
+            let station = RadioPlayer.shared.activeStation.flatMap { RadioPlayer.shared.isPlaying($0) ? " (радио «\($0.title)»)" : nil } ?? ""
+            let shown = NowPlayingAppleInfo.shared.display(for: track)
+            add("Сейчас в плеере", ["\(shown.artist) — \(shown.title)\(station)"])
         }
         return lines.isEmpty ? "Пока пусто: ни ♥, ни 👎, ни истории." : lines.joined(separator: "\n")
     }

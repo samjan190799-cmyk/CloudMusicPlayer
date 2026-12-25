@@ -54,9 +54,12 @@ struct AppleSongDownloadButton: View {
 
     var body: some View {
         if let track = playback.resolved[song.id] {
-            LiveDownloadButton(trackID: track.id) {
-                HapticManager.shared.triggerImpact(style: .light)
-                DownloadManager.shared.downloadYouTubeTrack(track)
+            // Свой файл и музыка с iPhone уже здесь — качать нечего
+            if TrackActions.isDownloadable(playback.playerTrack(for: track)) {
+                LiveDownloadButton(trackID: track.id) {
+                    HapticManager.shared.triggerImpact(style: .light)
+                    DownloadManager.shared.downloadYouTubeTrack(track)
+                }
             }
         } else if playback.resolving.contains(song.id) {
             ProgressView()
@@ -96,13 +99,12 @@ struct AppleSongMenu: View {
 
     var body: some View {
         if let track = playback.resolved[song.id] {
-            let downloads = DownloadManager.shared
-            let canDownload = !downloads.isDownloaded(trackId: track.id) && downloads.activeDownloads[track.id] == nil
-            let download: (() -> Void)? = canDownload ? {
-                downloads.downloadYouTubeTrack(track)
+            let playerTrack = playback.playerTrack(for: track)
+            let download: (() -> Void)? = TrackActions.canDownload(playerTrack) ? {
+                DownloadManager.shared.downloadYouTubeTrack(track)
                 AppRouter.shared.showToast("Загрузка началась", icon: "arrow.down.circle.fill")
             } : nil
-            TrackMenuItems(track: playback.playerTrack(for: track), onDownload: download)
+            TrackMenuItems(track: playerTrack, onDownload: download)
         } else {
             Button {
                 playback.play([song], at: 0)

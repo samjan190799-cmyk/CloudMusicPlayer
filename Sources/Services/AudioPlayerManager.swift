@@ -2752,7 +2752,8 @@ extension PlayerTrack {
                 }
                 relativePath = rel
             } else {
-                relativePath = localURL.lastPathComponent
+                // Песня из «Музыки» на iPhone — ссылка «ipod-library://…», её нужно сохранить целиком
+                relativePath = localURL.isFileURL ? localURL.lastPathComponent : localURL.absoluteString
             }
         }
         

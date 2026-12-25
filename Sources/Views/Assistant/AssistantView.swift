@@ -10,19 +10,31 @@ struct AssistantView: View {
     @State private var draft = ""
     @FocusState private var inputFocused: Bool
     @State private var showsMemory = false
+    /// Из чата открыли плейлист: поле ввода там ни к чему
+    @State private var showsPlaylist = false
     @ObservedObject private var playlists = PlaylistManager.shared
     @ObservedObject private var dislikes = Dislikes.shared
 
-    private let suggestions = [
-        "Собери плейлист для пробежки",
-        "Что-то похожее на мою любимую музыку",
-        "Что ты обо мне помнишь?",
-        "Русский рок 2000-х",
-        "Спокойная музыка для работы",
-        "Лучшие песни Eminem",
-        "Что послушать вечером под дождь?",
-        "Расскажи историю песни «Bohemian Rhapsody»"
-    ]
+    private var suggestions: [String] {
+        let favorites = [
+            "Собери плейлист из всего моего избранного",
+            "Разложи моё избранное по плейлистам",
+            "Найди новое, похожее на моё избранное"
+        ]
+        return (likes > 0 ? favorites : []) + [
+            "Создай плейлист для дороги на 50 песен",
+            "Собери плейлист для пробежки",
+            "Что ты обо мне помнишь?",
+            "Русский рок 2000-х",
+            "Спокойная музыка для работы",
+            "Лучшие песни Eminem",
+            "Расскажи историю песни «Bohemian Rhapsody»"
+        ]
+    }
+
+    private var likes: Int {
+        playlists.playlists.first { $0.id == PlaylistManager.favoritesUUID }?.tracks.count ?? 0
+    }
 
     var body: some View {
         // Поле ввода — под лентой, вне NavigationStack: внутри него в iOS 26 нижняя вставка
@@ -43,10 +55,14 @@ struct AssistantView: View {
                 }
                 .background(AppBackground())
                 .hiddenNavigationBar(floatingPanels: false)
+                .onAppear { showsPlaylist = false }
+                .onDisappear { showsPlaylist = true }
             }
 
-            inputBar
-                .padding(.bottom, keyboardLift)
+            if !showsPlaylist {
+                inputBar
+                    .padding(.bottom, keyboardLift)
+            }
         }
         .animation(.easeOut(duration: 0.25), value: keyboard.height)
         .sheet(isPresented: $showsMemory) { MemoryView() }
@@ -73,7 +89,7 @@ struct AssistantView: View {
                         }
 
                         if assistant.isThinking {
-                            ThinkingBubble()
+                            ThinkingBubble(note: assistant.thinkingNote)
                                 .id("thinking")
                         }
 
@@ -151,7 +167,6 @@ struct AssistantView: View {
 
     /// «Помнит 34 ♥ и 5 👎 · Gemini»
     private var caption: String {
-        let likes = playlists.playlists.first { $0.id == PlaylistManager.favoritesUUID }?.tracks.count ?? 0
         let counts = [likes > 0 ? "\(likes) ♥" : nil, dislikes.marks.isEmpty ? nil : "\(dislikes.marks.count) 👎"].compactMap { $0 }
         let memory = counts.isEmpty ? nil : "Помнит " + counts.joined(separator: " и ")
         return [memory, assistant.hasAI ? assistant.provider.displayName : "Без ИИ"].compactMap { $0 }.joined(separator: " · ")
@@ -174,7 +189,11 @@ struct AssistantView: View {
                     .font(.appBody)
                     .foregroundColor(Palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Помню ваши ♥ и 👎 и всё, что расскажете: «не включай этого исполнителя», «по вечерам слушаю джаз». Радио и «Моя волна» это учитывают.")
+                Text("Знаю все ваши ♥, загрузки и плейлисты: «собери все медленные из избранного», «добавь это в мой плейлист». Скажете «создай» — сразу сохраню в медиатеку, а чего не найду, перечислю.")
+                    .font(.appCaption)
+                    .foregroundColor(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Помню ♥, 👎 и всё, что расскажете: «не включай этого исполнителя», «по вечерам слушаю джаз». Радио и «Моя волна» это учитывают.")
                     .font(.appCaption)
                     .foregroundColor(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -365,6 +384,9 @@ private struct MessageBubble: View {
 }
 
 private struct ThinkingBubble: View {
+    /// Чем занят, если отвечает дольше обычного
+    let note: String?
+
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { context in
             let phase = context.date.timeIntervalSinceReferenceDate * 3
@@ -374,6 +396,12 @@ private struct ThinkingBubble: View {
                         .fill(Palette.textSecondary)
                         .frame(width: 8, height: 8)
                         .opacity(0.35 + 0.65 * max(0, sin(phase - Double(index) * 0.8)))
+                }
+                if let note = note {
+                    Text(note)
+                        .font(.appCaption)
+                        .foregroundColor(Palette.textSecondary)
+                        .padding(.leading, 4)
                 }
             }
             .padding(.horizontal, 16)
@@ -391,11 +419,17 @@ private struct AssistantPlaylistCard: View {
     let message: ChatMessage
 
     @ObservedObject private var assistant = MusicAssistant.shared
+    /// Сохранённый плейлист могли удалить в медиатеке — тогда его снова можно сохранить
+    @ObservedObject private var playlists = PlaylistManager.shared
     @Environment(\.accent) private var accent
     @State private var expanded = false
 
+    /// Список длиннее открывается отдельной страницей: сотню строк внутри карточки не пролистать
+    private static let rowLimit = 30
+
     var body: some View {
         if let playlist = message.playlist {
+            let step = assistant.progress[message.id]
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 12) {
                     mosaic(playlist.songs)
@@ -410,11 +444,16 @@ private struct AssistantPlaylistCard: View {
                                 .foregroundColor(Palette.textSecondary)
                                 .lineLimit(2)
                         }
-                        Text(statusLine(playlist))
+                        Text(step?.line ?? (playlist.isResolved ? playlist.size : "Ищу песни…"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(Palette.textTertiary)
                     }
                     Spacer(minLength: 0)
+                }
+
+                if let step = step, step.total > 0 {
+                    ProgressView(value: Double(min(step.done, step.total)), total: Double(step.total))
+                        .tint(accent)
                 }
 
                 if !playlist.songs.isEmpty {
@@ -428,49 +467,57 @@ private struct AssistantPlaylistCard: View {
                         saveButton(playlist)
                     }
 
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.25)) { expanded.toggle() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(expanded ? "Скрыть песни" : "Показать песни")
-                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 11, weight: .bold))
+                    if playlist.songs.count > Self.rowLimit {
+                        NavigationLink {
+                            AssistantPlaylistView(messageID: message.id)
+                        } label: {
+                            rowsLabel("Показать все песни", icon: "chevron.right")
                         }
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(accent)
-                    }
-                    .buttonStyle(.plain)
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.25)) { expanded.toggle() }
+                        } label: {
+                            rowsLabel(expanded ? "Скрыть песни" : "Показать песни", icon: expanded ? "chevron.up" : "chevron.down")
+                        }
+                        .buttonStyle(.plain)
 
-                    if expanded {
-                        VStack(spacing: 2) {
-                            ForEach(Array(playlist.songs.enumerated()), id: \.element.id) { index, song in
-                                AppleSongRow(song: song, number: index + 1) {
-                                    AudioPlayerManager.shared.isShuffleEnabled = false
-                                    AppleSongPlayback.shared.play(playlist.songs, at: index)
+                        if expanded {
+                            VStack(spacing: 2) {
+                                ForEach(Array(playlist.songs.enumerated()), id: \.element.id) { index, song in
+                                    AppleSongRow(song: song, number: index + 1) {
+                                        AudioPlayerManager.shared.isShuffleEnabled = false
+                                        AppleSongPlayback.shared.play(playlist.songs, at: index)
+                                    }
                                 }
                             }
                         }
                     }
-                } else if playlist.isResolved {
-                    Text("Песни не нашлись в Apple Music — попробуйте переформулировать просьбу.")
+                } else if playlist.isResolved, playlist.gaps.isEmpty {
+                    Text("Песни не нашлись — попробуйте сказать иначе.")
                         .font(.appCaption)
                         .foregroundColor(Palette.textSecondary)
                 }
+
+                AssistantPlaylistGaps(message: message, playlist: playlist)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .glass(cornerRadius: 22)
+            // Чат открыли заново: свои песни узнаём по медиатеке, чтобы в строках были их загрузка и ♥
+            .onAppear { AppleSongPlayback.shared.adoptOwn(playlist.songs) }
         }
     }
 
-    private func statusLine(_ playlist: AssistantPlaylist) -> String {
-        if !playlist.isResolved {
-            return "Ищем в Apple Music… \(playlist.songs.count) из \(playlist.requested.count)"
+    private func rowsLabel(_ title: String, icon: String) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .bold))
         }
-        let total = playlist.songs.reduce(0) { $0 + $1.durationSeconds }
-        var parts = [Formatters.tracks(playlist.songs.count)]
-        if total > 0 { parts.append(Formatters.longDuration(Double(total))) }
-        return parts.joined(separator: " · ")
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundColor(accent)
+        .contentShape(Rectangle())
     }
 
     private func mosaic(_ songs: [AppleSong]) -> some View {
@@ -509,43 +556,141 @@ private struct AssistantPlaylistCard: View {
 
     private func actionButton(_ title: String, icon: String, filled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                if !title.isEmpty {
-                    Text(title)
-                }
-            }
-            .font(.system(size: 14, weight: .bold))
-            .foregroundColor(filled ? .white : Palette.textPrimary)
-            .padding(.horizontal, title.isEmpty ? 12 : 16)
-            .frame(height: 38)
-            .background(Capsule().fill(filled ? accent : Palette.surface))
+            actionLabel(title, icon: icon, filled: filled)
         }
         .buttonStyle(PressableButtonStyle())
     }
 
+    private func actionLabel(_ title: String, icon: String, filled: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+            if !title.isEmpty {
+                Text(title)
+                    .lineLimit(1)
+            }
+        }
+        .font(.system(size: 14, weight: .bold))
+        .foregroundColor(filled ? .white : Palette.textPrimary)
+        .padding(.horizontal, title.isEmpty ? 12 : 16)
+        .frame(height: 38)
+        .background(Capsule().fill(filled ? accent : Palette.surface))
+    }
+
     @ViewBuilder
     private func saveButton(_ playlist: AssistantPlaylist) -> some View {
-        if assistant.savingMessageID == message.id {
-            HStack(spacing: 6) {
-                ProgressView()
-                    .scaleEffect(0.8)
-                Text("Сохраняем")
+        if assistant.isSaved(playlist), let id = playlist.savedPlaylistID {
+            // Нажатие открывает сам плейлист
+            NavigationLink {
+                PlaylistDetailView(playlistID: id)
+            } label: {
+                actionLabel("В медиатеке", icon: "checkmark", filled: false)
             }
-            .font(.system(size: 14, weight: .bold))
-            .foregroundColor(Palette.textSecondary)
-            .padding(.horizontal, 12)
-            .frame(height: 38)
-        } else if playlist.savedPlaylistID != nil {
-            Label("В медиатеке", systemImage: "checkmark")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundColor(Palette.textSecondary)
-                .padding(.horizontal, 12)
-                .frame(height: 38)
-        } else {
-            actionButton("Сохранить", icon: "plus", filled: false) {
+            .buttonStyle(PressableButtonStyle())
+        } else if assistant.stalledSaves.contains(message.id) {
+            actionButton("Досохранить", icon: "arrow.clockwise", filled: false) {
+                assistant.saveToLibrary(message)
+            }
+        } else if !(playlist.unsaved ?? []).isEmpty {
+            ProgressView()
+                .scaleEffect(0.8)
+                .frame(width: 44, height: 38)
+        } else if playlist.isResolved {
+            actionButton(playlist.target == nil ? "Сохранить" : "Добавить", icon: "plus", filled: false) {
                 assistant.saveToLibrary(message)
             }
         }
+    }
+}
+
+/// Чего в плейлисте нет и почему: не нашлось, не искалось из-за связи, нет на YouTube
+private struct AssistantPlaylistGaps: View {
+    let message: ChatMessage
+    let playlist: AssistantPlaylist
+    /// Перечислить все песни, а не первые несколько
+    var showsAll = false
+
+    @ObservedObject private var assistant = MusicAssistant.shared
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        let gaps = playlist.gaps
+        if !gaps.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(gaps, id: \.title) { gap in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(gap.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(Palette.textPrimary)
+                        if !gap.songs.isEmpty {
+                            Text(list(gap.songs))
+                                .font(.appCaption)
+                                .foregroundColor(Palette.textSecondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                Button {
+                    assistant.searchAgain(message)
+                } label: {
+                    Label("Искать ещё раз", systemImage: "arrow.clockwise")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(accent)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.surface))
+        }
+    }
+
+    private func list(_ songs: [String]) -> String {
+        guard !showsAll, songs.count > 6 else { return songs.joined(separator: "\n") }
+        return songs.prefix(5).joined(separator: "\n") + "\nи ещё \(songs.count - 5)"
+    }
+}
+
+/// Плейлист из чата целиком
+private struct AssistantPlaylistView: View {
+    let messageID: UUID
+
+    @ObservedObject private var assistant = MusicAssistant.shared
+
+    var body: some View {
+        let message = assistant.messages.first { $0.id == messageID }
+        ScrollView {
+            if let message = message, let playlist = message.playlist {
+                VStack(spacing: 16) {
+                    Text(assistant.progress[messageID]?.line ?? playlist.size)
+                        .font(.appCaption)
+                        .foregroundColor(Palette.textSecondary)
+                    PlayShuffleButtons {
+                        assistant.play(message)
+                    } onShuffle: {
+                        assistant.play(message, shuffle: true)
+                    }
+                    .padding(.horizontal, Metrics.screenPadding)
+                    AssistantPlaylistGaps(message: message, playlist: playlist, showsAll: true)
+                        .padding(.horizontal, Metrics.screenPadding)
+                    AppleSongList(songs: playlist.songs, numbered: true)
+                }
+                .padding(.vertical, 12)
+            } else {
+                EmptyStateView(icon: "text.bubble", title: "Чат очищен", message: "Плейлиста в нём больше нет.")
+            }
+        }
+        .scrollIndicators(.hidden)
+        .background(AppBackground())
+        .appNavigationBar(title: message?.playlist?.name ?? "")
+    }
+}
+
+private extension AssistantPlaylist {
+    /// «30 треков · 1 ч 52 мин»
+    var size: String {
+        let seconds = songs.reduce(0) { $0 + $1.durationSeconds }
+        return [Formatters.tracks(songs.count), seconds > 0 ? Formatters.longDuration(Double(seconds)) : nil]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 }
