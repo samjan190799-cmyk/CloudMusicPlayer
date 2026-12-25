@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// Shazam: узнать песню вокруг и сразу слушать, скачать в медиатеку, добавить в избранное или плейлист
+/// Shazam: узнать песню вокруг и сразу слушать, добавить в избранное или плейлист, скачать в медиатеку
 struct ShazamView: View {
     @ObservedObject private var shazam = ShazamService.shared
-    @ObservedObject private var status = PlaybackStatus.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accent) private var accent
 
@@ -19,10 +18,8 @@ struct ShazamView: View {
                     statusText
 
                     switch shazam.state {
-                    case .searching(let record):
-                        resultCard(record, isSearching: true)
                     case .result(let record):
-                        resultCard(record, isSearching: false)
+                        resultCard(record)
                     case .notFound:
                         messageCard(
                             icon: "questionmark.circle",
@@ -52,6 +49,9 @@ struct ShazamView: View {
                     }
                 }
             }
+        }
+        .onAppear {
+            shazam.prepareHistory()
         }
         .onDisappear {
             shazam.cancel()
@@ -110,8 +110,6 @@ struct ShazamView: View {
         switch shazam.state {
         case .listening:
             text = "Слушаю… Поднесите iPhone к музыке"
-        case .searching:
-            text = "Нашли! Ищем песню в YouTube Music…"
         case .result:
             text = "Нажмите ещё раз, чтобы узнать другую песню"
         default:
@@ -127,23 +125,11 @@ struct ShazamView: View {
 
     // MARK: Результат
 
-    private func artworkKey(for record: ShazamRecord) -> ArtworkKey {
-        ArtworkKey(
-            id: "shazam:" + record.id,
-            title: record.title,
-            localCoverURL: nil,
-            youTubeID: record.artworkURL == nil ? record.youTubeID : nil,
-            remoteURL: record.artworkURL
-        )
-    }
-
-    private func resultCard(_ record: ShazamRecord, isSearching: Bool) -> some View {
-        let key = artworkKey(for: record)
-
-        return VStack(spacing: 16) {
+    private func resultCard(_ record: ShazamRecord) -> some View {
+        VStack(spacing: 16) {
             // Обложка в рамке с паспарту в тон и свечением из самой обложки
             FramedArtwork(
-                artwork: key,
+                artwork: record.artworkKey,
                 cornerRadius: 20,
                 maxPixel: 600,
                 mat: 10,
@@ -170,24 +156,10 @@ struct ShazamView: View {
                 }
             }
 
-            if isSearching {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Ищем в YouTube Music…")
-                        .font(.appSubheadline)
-                        .foregroundColor(Palette.textSecondary)
-                }
-                .padding(.vertical, 8)
-            } else if let track = record.youTubeTrack {
-                ShazamActions(track: track, onAddToPlaylist: { addToPlaylist(track) })
-            } else {
-                Text("Эту песню не нашли в YouTube Music. Попробуйте найти её в поиске по названию.")
-                    .font(.appSubheadline)
-                    .foregroundColor(Palette.textSecondary)
-                    .multilineTextAlignment(.center)
-            }
+            ShazamActions(song: record.song)
         }
-        .padding(20)
+        .padding(.vertical, 20)
+        .padding(.horizontal, 14)
         .frame(maxWidth: .infinity)
         .glass(cornerRadius: 28, tint: palette?.soft)
         .padding(.horizontal, Metrics.screenPadding)
@@ -196,15 +168,6 @@ struct ShazamView: View {
     private func messageCard(icon: String, title: String, message: String) -> some View {
         EmptyStateView(icon: icon, title: title, message: message, actionTitle: "Попробовать снова") {
             shazam.start()
-        }
-    }
-
-    /// Лист «В плейлист» показывает корень приложения — сначала закрываем Shazam
-    private func addToPlaylist(_ track: YouTubeTrack) {
-        let playlistTrack = track.playerTrack().toPlaylistTrack()
-        dismiss()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-            AppRouter.shared.addToPlaylist(playlistTrack)
         }
     }
 
@@ -218,48 +181,170 @@ struct ShazamView: View {
                 SectionHeader(title: "Недавно найденные")
                 VStack(spacing: 4) {
                     ForEach(records) { record in
-                        historyRow(record)
+                        ShazamHistoryRow(record: record)
                     }
                 }
                 .padding(.horizontal, Metrics.screenPadding)
             }
         }
     }
+}
 
-    private func historyRow(_ record: ShazamRecord) -> some View {
-        let track = record.youTubeTrack
-        let playerTrack = track?.playerTrack()
-        let subtitle = record.artist.isEmpty
-            ? Self.dateFormatter.string(from: record.foundAt)
-            : "\(record.artist) · \(Self.dateFormatter.string(from: record.foundAt))"
+private extension ShazamRecord {
+    var artworkKey: ArtworkKey {
+        ArtworkKey(
+            id: "shazam:" + id,
+            title: title,
+            localCoverURL: nil,
+            youTubeID: artworkURL == nil ? youTubeID : nil,
+            remoteURL: artworkURL
+        )
+    }
+}
 
-        return Button {
-            if let playerTrack = playerTrack {
-                HapticManager.shared.triggerImpact(style: .medium)
-                TrackActions.playOrToggle(playerTrack, in: [playerTrack])
+// MARK: - Действия с найденной песней
+
+/// Кнопки результата. Видны сразу: звук ещё ищется, а песню уже можно включить или добавить в избранное.
+/// Отдельная вью: следит за поиском, загрузкой и избранным, не перерисовывая весь экран
+private struct ShazamActions: View {
+    let song: AppleSong
+
+    @ObservedObject private var playback = AppleSongPlayback.shared
+    @ObservedObject private var downloads = DownloadManager.shared
+    @ObservedObject private var playlists = PlaylistManager.shared
+    @ObservedObject private var status = PlaybackStatus.shared
+
+    var body: some View {
+        let youTubeID = playback.youTubeID(for: song)
+        let isPlaying = youTubeID.map(status.isPlayingTrack) ?? false
+        let isFavorite = playback.isFavorite(song)
+        let download = youTubeID.map { downloads.getDownloadStatus(for: $0) } ?? .notDownloaded
+
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Button {
+                    HapticManager.shared.triggerImpact(style: .medium)
+                    playback.play([song], at: 0)
+                } label: {
+                    Label(isPlaying ? "Пауза" : "Слушать", systemImage: isPlaying ? "pause.fill" : "play.fill")
+                }
+                .buttonStyle(PrimaryCapsuleButtonStyle())
+
+                Button {
+                    HapticManager.shared.triggerImpact(style: .light)
+                    playback.toggleFavorite(song)
+                } label: {
+                    Label(isFavorite ? "В избранном" : "В избранное", systemImage: isFavorite ? "heart.fill" : "heart")
+                }
+                .buttonStyle(SecondaryCapsuleButtonStyle())
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+
+            HStack(spacing: 10) {
+                Button {
+                    HapticManager.shared.triggerImpact(style: .light)
+                    playback.download(song)
+                } label: {
+                    libraryLabel(download)
+                }
+                .buttonStyle(SecondaryCapsuleButtonStyle())
+                .disabled(!canDownload(download))
+
+                Button {
+                    playback.withPlayerTrack(song) { track in
+                        AppRouter.shared.addToPlaylist(track.toPlaylistTrack())
+                    }
+                } label: {
+                    Label("В плейлист", systemImage: "text.badge.plus")
+                }
+                .buttonStyle(SecondaryCapsuleButtonStyle())
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+
+            if playback.resolving.contains(song.id) {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    note("Ищем звук на YouTube…")
+                }
+                .padding(.top, 4)
+            } else if let failure = playback.failures[song.id] {
+                VStack(spacing: 10) {
+                    note(failure)
+                    Button("Искать ещё раз") {
+                        playback.prepare(song)
+                    }
+                    .buttonStyle(SecondaryCapsuleButtonStyle())
+                }
+                .padding(.top, 4)
+            }
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.appSubheadline)
+            .foregroundColor(Palette.textSecondary)
+            .multilineTextAlignment(.center)
+    }
+
+    /// Скачанную и ту, что уже качается, второй раз не скачать
+    private func canDownload(_ status: DownloadStatus) -> Bool {
+        switch status {
+        case .notDownloaded, .failed: return true
+        case .downloading, .downloaded: return false
+        }
+    }
+
+    /// «В медиатеку» — скачать: скачанное сразу появляется в медиатеке и играет без интернета
+    @ViewBuilder
+    private func libraryLabel(_ status: DownloadStatus) -> some View {
+        switch status {
+        case .downloaded:
+            Label("В медиатеке", systemImage: "checkmark")
+        case .downloading(let progress):
+            Label("\(Int(progress * 100))%", systemImage: "arrow.down.circle")
+        case .notDownloaded, .failed:
+            Label("В медиатеку", systemImage: "plus")
+        }
+    }
+}
+
+// MARK: - Строка истории
+
+/// Нажатие включает песню; ♥, загрузка и меню — как в остальных списках
+private struct ShazamHistoryRow: View {
+    let record: ShazamRecord
+
+    @ObservedObject private var playback = AppleSongPlayback.shared
+    @ObservedObject private var status = PlaybackStatus.shared
+
+    var body: some View {
+        let song = record.song
+        let youTubeID = playback.youTubeID(for: song)
+        let date = Self.dateFormatter.string(from: record.foundAt)
+
+        Button {
+            HapticManager.shared.triggerImpact(style: .medium)
+            playback.play([song], at: 0)
         } label: {
             TrackRow(
-                artwork: artworkKey(for: record),
+                artwork: record.artworkKey,
                 title: record.title,
-                subtitle: subtitle,
-                isCurrent: track.map { status.isCurrent($0.id) } ?? false,
-                isPlaying: track.map { status.isPlayingTrack($0.id) } ?? false
+                subtitle: record.artist.isEmpty ? date : "\(record.artist) · \(date)",
+                isCurrent: youTubeID.map(status.isCurrent) ?? false,
+                isPlaying: youTubeID.map(status.isPlayingTrack) ?? false,
+                song: song
             ) {
                 HStack(spacing: 0) {
-                    if let track = track {
-                        LiveDownloadButton(trackID: track.id) {
-                            HapticManager.shared.triggerImpact(style: .light)
-                            DownloadManager.shared.downloadYouTubeTrack(track)
-                        }
-                    }
+                    AppleSongFavoriteButton(song: song)
+                    AppleSongDownloadButton(song: song)
                     Menu {
-                        if let playerTrack = playerTrack {
-                            TrackMenuItems(track: playerTrack)
-                            Divider()
-                        }
+                        AppleSongMenu(song: song)
+                        Divider()
                         Button(role: .destructive) {
-                            shazam.removeFromHistory(record)
+                            ShazamService.shared.removeFromHistory(record)
                         } label: {
                             Label("Убрать из истории", systemImage: "trash")
                         }
@@ -278,86 +363,4 @@ struct ShazamView: View {
         formatter.dateFormat = "d MMM, HH:mm"
         return formatter
     }()
-}
-
-// MARK: - Действия с найденной песней
-
-/// Кнопки результата. Отдельная вью: следит за прогрессом загрузки и избранным, не перерисовывая весь экран.
-private struct ShazamActions: View {
-    let track: YouTubeTrack
-    let onAddToPlaylist: () -> Void
-
-    @ObservedObject private var downloads = DownloadManager.shared
-    @ObservedObject private var playlists = PlaylistManager.shared
-
-    var body: some View {
-        let playerTrack = track.playerTrack()
-        let isFavorite = playlists.isTrackFavorite(trackId: track.id)
-        let downloadStatus = downloads.getDownloadStatus(for: track.id)
-
-        VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                Button {
-                    HapticManager.shared.triggerImpact(style: .medium)
-                    TrackActions.playOrToggle(playerTrack, in: [playerTrack])
-                } label: {
-                    Label("Слушать", systemImage: "play.fill")
-                }
-                .buttonStyle(PrimaryCapsuleButtonStyle())
-
-                Button {
-                    addToLibrary()
-                } label: {
-                    libraryLabel(downloadStatus)
-                }
-                .buttonStyle(SecondaryCapsuleButtonStyle())
-                .disabled(isInLibrary(downloadStatus))
-            }
-
-            HStack(spacing: 12) {
-                Button {
-                    playlists.toggleFavorite(track: playerTrack.toPlaylistTrack())
-                    HapticManager.shared.triggerImpact(style: .light)
-                } label: {
-                    Label(isFavorite ? "В избранном" : "В избранное", systemImage: isFavorite ? "heart.fill" : "heart")
-                }
-                .buttonStyle(SecondaryCapsuleButtonStyle())
-
-                Button(action: onAddToPlaylist) {
-                    Label("В плейлист", systemImage: "text.badge.plus")
-                }
-                .buttonStyle(SecondaryCapsuleButtonStyle())
-            }
-        }
-    }
-
-    private func isInLibrary(_ status: DownloadStatus) -> Bool {
-        if case .downloaded = status { return true }
-        return false
-    }
-
-    @ViewBuilder
-    private func libraryLabel(_ status: DownloadStatus) -> some View {
-        switch status {
-        case .downloaded:
-            Label("В медиатеке", systemImage: "checkmark")
-        case .downloading(let progress):
-            Label("\(Int(progress * 100))%", systemImage: "arrow.down.circle")
-        default:
-            Label("В медиатеку", systemImage: "plus")
-        }
-    }
-
-    /// «В медиатеку» — скачиваем песню: скачанное сразу появляется в медиатеке и играет без интернета
-    private func addToLibrary() {
-        switch downloads.getDownloadStatus(for: track.id) {
-        case .downloaded, .downloading:
-            return
-        default:
-            break
-        }
-        DownloadManager.shared.downloadYouTubeTrack(track)
-        HapticManager.shared.triggerNotification(type: .success)
-        AppRouter.shared.showToast("Скачиваем «\(track.title)» в медиатеку", icon: "arrow.down.circle.fill")
-    }
 }

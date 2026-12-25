@@ -596,18 +596,31 @@ struct FavoriteButton: View {
     let track: PlayerTrack
 
     @ObservedObject private var playlists = PlaylistManager.shared
-    @Environment(\.accent) private var accent
 
     var body: some View {
         let isFavorite = playlists.isTrackFavorite(trackId: track.id)
 
-        Button {
+        HeartButton(isFavorite: isFavorite) {
             playlists.toggleFavorite(track: track.toPlaylistTrack())
-            HapticManager.shared.triggerImpact(style: .light)
             AppRouter.shared.showToast(
                 isFavorite ? "Убрано из избранного" : "Добавлено в избранное",
                 icon: isFavorite ? "heart.slash" : "heart.fill"
             )
+        }
+    }
+}
+
+/// Кнопка ♥ в строке песни
+struct HeartButton: View {
+    let isFavorite: Bool
+    let action: () -> Void
+
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        Button {
+            HapticManager.shared.triggerImpact(style: .light)
+            action()
         } label: {
             Image(systemName: isFavorite ? "heart.fill" : "heart")
                 .font(.system(size: 16, weight: .semibold))

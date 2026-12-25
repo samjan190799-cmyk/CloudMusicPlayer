@@ -259,6 +259,12 @@ class PlaylistManager: ObservableObject {
         savePlaylists()
     }
 
+    /// Поставить ♥. Песня, у которой он уже есть, остаётся в избранном: `toggleFavorite` её бы убрал
+    func addFavorite(_ track: PlaylistTrack) {
+        guard !isTrackFavorite(trackId: track.id) else { return }
+        toggleFavorite(track: track)
+    }
+
     static var autoDownloadFavorites: Bool {
         UserDefaults.standard.object(forKey: "autoDownloadFavorites") as? Bool ?? true
     }

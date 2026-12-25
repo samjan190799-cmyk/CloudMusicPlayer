@@ -49,6 +49,7 @@ struct LivePlayedView: View {
                 Button("Очистить", role: .destructive) { live.clearPlayed() }
             }
         }
+        .overlay { ToastOverlay() }
     }
 
     private var emptyState: some View {

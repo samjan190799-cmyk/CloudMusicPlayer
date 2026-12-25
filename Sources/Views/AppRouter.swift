@@ -87,17 +87,35 @@ final class AppRouter: ObservableObject {
     }
 
     func addToPlaylist(_ track: PlaylistTrack) {
-        addToPlaylistTrack = track
+        closingSongSheet { self.addToPlaylistTrack = track }
     }
 
     func showStory(_ track: PlayerTrack) {
-        storyTrack = track
+        closingSongSheet { self.storyTrack = track }
     }
 
     /// «Искать похожую»: лист с песнями того же исполнителя и похожих на него
     func showSimilar(_ seed: SimilarSeed) {
         HapticManager.shared.triggerSelection()
-        similarSeed = seed
+        // В самом листе «Похожие» просто меняется песня
+        if similarSeed != nil {
+            similarSeed = seed
+        } else {
+            closingSongSheet { self.similarSeed = seed }
+        }
+    }
+
+    /// Листы показывает корень приложения, по одному: пока открыт лист с песнями (Shazam, «Похожие», релиз),
+    /// другой не появится. Поэтому сначала закрываем его, а когда он уедет — открываем нужный
+    private func closingSongSheet(_ open: @escaping () -> Void) {
+        guard isShazamPresented || similarSeed != nil || releaseToOpen != nil else {
+            open()
+            return
+        }
+        isShazamPresented = false
+        similarSeed = nil
+        releaseToOpen = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: open)
     }
 
     func showToast(_ message: String, icon: String = "checkmark.circle.fill", action: ToastAction? = nil) {

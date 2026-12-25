@@ -30,24 +30,7 @@ struct AppleSongRow: View {
                 song: song
             ) {
                 HStack(spacing: 0) {
-                    if let track = playback.resolved[song.id] {
-                        LiveDownloadButton(trackID: track.id) {
-                            HapticManager.shared.triggerImpact(style: .light)
-                            DownloadManager.shared.downloadYouTubeTrack(track)
-                        }
-                    } else if playback.resolving.contains(song.id) {
-                        ProgressView()
-                            .frame(width: 34, height: 44)
-                    } else {
-                        DownloadStatusButton(
-                            status: .notDownloaded,
-                            onDownload: {
-                                HapticManager.shared.triggerImpact(style: .light)
-                                playback.download(song)
-                            },
-                            onCancel: {}
-                        )
-                    }
+                    AppleSongDownloadButton(song: song)
                     Menu {
                         AppleSongMenu(song: song)
                     } label: {
@@ -59,6 +42,48 @@ struct AppleSongRow: View {
         .buttonStyle(.plain)
         .contextMenu {
             AppleSongMenu(song: song)
+        }
+    }
+}
+
+/// Загрузка песни в строке: пока её пара на YouTube ищется — индикатор
+struct AppleSongDownloadButton: View {
+    let song: AppleSong
+
+    @ObservedObject private var playback = AppleSongPlayback.shared
+
+    var body: some View {
+        if let track = playback.resolved[song.id] {
+            LiveDownloadButton(trackID: track.id) {
+                HapticManager.shared.triggerImpact(style: .light)
+                DownloadManager.shared.downloadYouTubeTrack(track)
+            }
+        } else if playback.resolving.contains(song.id) {
+            ProgressView()
+                .frame(width: 34, height: 44)
+        } else {
+            DownloadStatusButton(
+                status: .notDownloaded,
+                onDownload: {
+                    HapticManager.shared.triggerImpact(style: .light)
+                    playback.download(song)
+                },
+                onCancel: {}
+            )
+        }
+    }
+}
+
+/// ♥ песни в строке: горит сразу, даже если её пара на YouTube ещё ищется
+struct AppleSongFavoriteButton: View {
+    let song: AppleSong
+
+    @ObservedObject private var playback = AppleSongPlayback.shared
+    @ObservedObject private var playlists = PlaylistManager.shared
+
+    var body: some View {
+        HeartButton(isFavorite: playback.isFavorite(song)) {
+            playback.toggleFavorite(song)
         }
     }
 }
@@ -100,12 +125,13 @@ struct AppleSongMenu: View {
                 }
             }
             Button {
-                playback.withPlayerTrack(song) { track in
-                    PlaylistManager.shared.toggleFavorite(track: track.toPlaylistTrack())
-                    AppRouter.shared.showToast("Добавлено в избранное", icon: "heart.fill")
-                }
+                playback.toggleFavorite(song)
             } label: {
-                Label("В избранное", systemImage: "heart")
+                if playback.isFavorite(song) {
+                    Label("Убрать из избранного", systemImage: "heart.slash")
+                } else {
+                    Label("В избранное", systemImage: "heart")
+                }
             }
             RemoveDislikeButton(song: song)
             Button {

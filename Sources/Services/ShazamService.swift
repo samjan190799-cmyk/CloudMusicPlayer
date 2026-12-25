@@ -1,17 +1,18 @@
 import Foundation
 import AVFoundation
+import Combine
 import ShazamKit
 
-/// Песня, найденная Shazam (и её версия в YouTube Music, если нашлась)
+/// Песня, найденная Shazam. Для остального приложения она — песня Apple Music (`song`): звук для неё ищется
+/// на YouTube так же, как для чартов и альбомов, и те же у неё ♥, загрузка и меню
 struct ShazamRecord: Identifiable, Codable, Equatable {
     let id: String
     let title: String
     let artist: String
     let artworkURLString: String?
     let appleMusicURLString: String?
+    /// Найденный звук. Хранится вместе с песней: общий список пар чистится, и ♥ в истории погасли бы
     var youTubeID: String?
-    var youTubeTitle: String?
-    var youTubeArtist: String?
     var youTubeDuration: Int?
     let foundAt: Date
 
@@ -19,46 +20,76 @@ struct ShazamRecord: Identifiable, Codable, Equatable {
         artworkURLString.flatMap { URL(string: $0) }
     }
 
-    /// Трек YouTube Music для воспроизведения и скачивания (обложка — из Shazam, она квадратная и чёткая)
+    /// Та же песня для очереди, ♥, загрузки и меню
+    var song: AppleSong {
+        AppleSong(
+            id: songID,
+            title: title,
+            artist: artist,
+            album: nil,
+            durationSeconds: 0,
+            // «…/400x400cc.jpg» → «…/{w}x{h}cc.jpg»
+            artworkTemplate: artworkURLString?.replacingOccurrences(
+                of: #"/\d+x\d+(?=[^/]*$)"#, with: "/{w}x{h}", options: .regularExpression
+            )
+        )
+    }
+
     var youTubeTrack: YouTubeTrack? {
         guard let id = youTubeID else { return nil }
         return YouTubeTrack(
             id: id,
-            title: youTubeTitle ?? title,
-            uploader: youTubeArtist ?? artist,
+            title: title,
+            uploader: artist,
             duration: youTubeDuration ?? 0,
             thumbnailUrl: artworkURLString ?? "https://img.youtube.com/vi/\(id)/hqdefault.jpg"
         )
     }
+
+    var songID: String {
+        appleMusicID ?? "shazam:" + id
+    }
+
+    /// id песни из её ссылки: «…/album/1444888936?i=1444889206» или «…/song/1444889206»
+    private var appleMusicID: String? {
+        guard let link = appleMusicURLString.flatMap({ URLComponents(string: $0) }) else { return nil }
+        let path = link.path.split(separator: "/").map(String.init)
+        let id = link.queryItems?.first { $0.name == "i" }?.value ?? (path.contains("song") ? path.last : nil)
+        return id.flatMap { Int($0) == nil ? nil : $0 }
+    }
 }
 
-/// Распознавание музыки вокруг через ShazamKit: слушает микрофон до 15 секунд,
-/// находит песню в каталоге Shazam, а затем её же — в YouTube Music, чтобы сразу слушать или скачать.
+/// Распознавание музыки вокруг через ShazamKit: слушает микрофон до 15 секунд и находит песню в каталоге Shazam.
+/// Звук для неё сразу же ищет `AppleSongPlayback`.
 final class ShazamService: NSObject, ObservableObject {
     static let shared = ShazamService()
 
     enum State: Equatable {
         case idle
         case listening
-        /// Shazam узнал песню, ищем её в YouTube Music
-        case searching(ShazamRecord)
         case result(ShazamRecord)
         case notFound
         case failed(String)
     }
 
     @Published private(set) var state: State = .idle
-    @Published private(set) var history: [ShazamRecord] = []
+    @Published private(set) var history: [ShazamRecord] = [] {
+        didSet { withoutPair = history.filter { $0.youTubeID == nil }.map { $0.songID } }
+    }
 
     private let engine = AVAudioEngine()
     private var session: SHSession?
     private var timeoutWork: DispatchWorkItem?
+    private var pairs: AnyCancellable?
+    /// id песен истории, звук для которых ещё не нашли
+    private var withoutPair: [String] = []
     private let historyKey = "shazamHistory"
     private let listenSeconds: Double = 15
 
     private override init() {
         super.init()
         loadHistory()
+        pairs = AppleSongPlayback.shared.$resolved.sink { [weak self] in self?.keepPairs($0) }
     }
 
     var isListening: Bool {
@@ -183,28 +214,9 @@ final class ShazamService: NSObject, ObservableObject {
         guard state == .listening else { return }
         stopListening()
         HapticManager.shared.triggerNotification(type: .success)
-        state = .searching(record)
-
-        Task { [weak self] in
-            let query = record.artist.isEmpty ? record.title : "\(record.artist) \(record.title)"
-            let found = await YouTubeService.shared.searchMusicSongs(query: query)?.tracks.first
-            await MainActor.run {
-                guard let self = self else { return }
-                var updated = record
-                if let track = found {
-                    updated.youTubeID = track.id
-                    updated.youTubeTitle = track.title
-                    updated.youTubeArtist = track.uploader
-                    updated.youTubeDuration = track.duration
-                    YouTubeService.shared.rememberTrack(track)
-                }
-                // Пока искали, пользователь мог закрыть результат или начать заново
-                if case .searching(let current) = self.state, current.id == record.id {
-                    self.state = .result(updated)
-                }
-                self.addToHistory(updated)
-            }
-        }
+        state = .result(record)
+        addToHistory(record)
+        AppleSongPlayback.shared.prepare(record.song)
     }
 
     fileprivate func handleError(_ error: Error) {
@@ -222,6 +234,35 @@ final class ShazamService: NSObject, ObservableObject {
         if history.count > 50 {
             history.removeLast(history.count - 50)
         }
+        saveHistory()
+        // Звук этой песни мог быть уже известен — из чарта, альбома или прошлого раза
+        keepPairs(AppleSongPlayback.shared.resolved)
+    }
+
+    /// Экран открыт: у песен истории должны сразу работать ♥ и «Слушать»
+    func prepareHistory() {
+        let playback = AppleSongPlayback.shared
+        for record in history where playback.youTubeID(for: record.song) == nil {
+            if let track = record.youTubeTrack {
+                playback.preset(track, for: record.song.id)
+            }
+        }
+        let unknown = history.map { $0.song }.filter { playback.youTubeID(for: $0) == nil }
+        if !unknown.isEmpty {
+            playback.prefetch(unknown)
+        }
+    }
+
+    /// Записать к песням истории найденный для них звук. Вызывается на каждую новую пару в приложении
+    private func keepPairs(_ found: [String: YouTubeTrack]) {
+        guard withoutPair.contains(where: { found[$0] != nil }) else { return }
+        var updated = history
+        for index in updated.indices where updated[index].youTubeID == nil {
+            guard let track = found[updated[index].songID] else { continue }
+            updated[index].youTubeID = track.id
+            updated[index].youTubeDuration = track.duration
+        }
+        history = updated
         saveHistory()
     }
 
@@ -252,8 +293,6 @@ extension ShazamService: SHSessionDelegate {
             artworkURLString: item.artworkURL?.absoluteString,
             appleMusicURLString: item.appleMusicURL?.absoluteString,
             youTubeID: nil,
-            youTubeTitle: nil,
-            youTubeArtist: nil,
             youTubeDuration: nil,
             foundAt: Date()
         )

@@ -51,19 +51,8 @@ struct ContentView: View {
             TrackPlaqueOverlay()
                 .zIndex(2.5)
 
-            if let toast = router.toast {
-                VStack {
-                    ToastView(toast: toast)
-                        // Сообщение с кнопкой закрывает собой верх экрана — касание мимо кнопки его убирает
-                        .onTapGesture { router.hideToast() }
-                        .padding(.top, 8)
-                        .padding(.horizontal, 12)
-                    Spacer()
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
+            ToastOverlay()
                 .zIndex(3)
-                .allowsHitTesting(toast.action != nil)
-            }
 
             // Тайный сюрприз — поверх всего (см. SurpriseCenter)
             if let note = surprise.presenting {
@@ -86,16 +75,19 @@ struct ContentView: View {
         }
         .sheet(item: $router.similarSeed) { seed in
             SimilarSongsView(seed: seed)
+                .overlay { ToastOverlay() }
                 .themed()
         }
         .sheet(isPresented: $router.isShazamPresented) {
             ShazamView()
+                .overlay { ToastOverlay() }
                 .themed()
         }
         .sheet(item: $router.releaseToOpen) { album in
             NavigationStack {
                 AppleAlbumView(seed: album)
             }
+            .overlay { ToastOverlay() }
             .themed()
         }
         .onChange(of: router.selectedTab) { tab in

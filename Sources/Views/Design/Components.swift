@@ -694,6 +694,28 @@ struct PlaylistArtwork: View {
 
 // MARK: - Всплывающее уведомление
 
+/// Сообщение вверху экрана. Кроме корня приложения нужно и листам с песнями: сообщения корня лист закрывает собой
+struct ToastOverlay: View {
+    @ObservedObject private var router = AppRouter.shared
+
+    var body: some View {
+        ZStack {
+            if let toast = router.toast {
+                VStack {
+                    ToastView(toast: toast)
+                        // Сообщение с кнопкой закрывает собой верх экрана — касание мимо кнопки его убирает
+                        .onTapGesture { router.hideToast() }
+                        .padding(.top, 8)
+                        .padding(.horizontal, 12)
+                    Spacer()
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .allowsHitTesting(toast.action != nil)
+            }
+        }
+    }
+}
+
 struct ToastView: View {
     let toast: AppRouter.Toast
 

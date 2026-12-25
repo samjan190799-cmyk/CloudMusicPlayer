@@ -81,5 +81,6 @@ struct ArtistSheet: View {
                 }
             }
         }
+        .overlay { ToastOverlay() }
     }
 }

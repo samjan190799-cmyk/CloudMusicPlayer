@@ -498,10 +498,7 @@ final class LiveRadio: NSObject, ObservableObject {
                 }
                 AppleSongPlayback.shared.withPlayerTrack(song) { track in
                     self.savingSong = false
-                    let playlistTrack = track.toPlaylistTrack()
-                    if !PlaylistManager.shared.isTrackFavorite(trackId: playlistTrack.id) {
-                        PlaylistManager.shared.toggleFavorite(track: playlistTrack)
-                    }
+                    PlaylistManager.shared.addFavorite(track.toPlaylistTrack())
                     self.markSaved(text)
                     AppRouter.shared.showToast("«\(song.title)» — в избранном", icon: "heart.fill")
                 }

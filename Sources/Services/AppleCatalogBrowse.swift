@@ -165,6 +165,11 @@ enum AppleCatalog {
         )
     }
 
+    static func song(id: String) async throws -> AppleSong? {
+        let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(id))
+        return try await request.response().items.first.map { AppleSong($0) }
+    }
+
     static func album(id: String) async throws -> AppleAlbumDetail? {
         let request = MusicCatalogResourceRequest<Album>(matching: \.id, equalTo: MusicItemID(id))
         guard let base = try await request.response().items.first else { return nil }

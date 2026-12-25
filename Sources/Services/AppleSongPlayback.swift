@@ -80,6 +80,10 @@ final class AppleSongPlayback: ObservableObject {
     @Published private(set) var resolved: [String: YouTubeTrack] = [:]
     /// Песни, которые сейчас ищем по нажатию
     @Published private(set) var resolving: Set<String> = []
+    /// Чем кончился неудачный поиск: id песни → сообщение. Держится, пока песню не поищут ещё раз
+    @Published private(set) var failures: [String: String] = [:]
+    /// Песни, которым поставили ♥, пока ищется их пара: сердечко уже горит, в избранное попадут, когда она найдётся
+    @Published private(set) var awaitingFavorite: Set<String> = []
     /// Очередь «Скачать всё»: пару на YouTube для этих песен ещё не нашли (первую ищем сейчас)
     @Published private(set) var waitingDownloads: [AppleSong] = [] {
         didSet { saveUnfinishedDownloads() }
@@ -244,24 +248,17 @@ final class AppleSongPlayback: ObservableObject {
             return
         }
         pendingStart = PendingStart(songs: songs, song: song, context: context, queueNumber: player.queueNumber)
-        guard !resolving.contains(song.id) else { return }
-        resolving.insert(song.id)
         let started = Date()
-        Task { [weak self] in
-            let outcome = await self?.resolveDetailed(song)
-            await MainActor.run {
-                guard let self = self else { return }
-                self.resolving.remove(song.id)
-                // Пока искали звук, включили другое — его не перебиваем
-                guard let start = self.pendingStart, start.song.id == song.id,
-                      start.queueNumber == AudioPlayerManager.shared.queueNumber else { return }
-                self.pendingStart = nil
-                if outcome?.track != nil {
-                    print("AppleSongPlayback: ⏱ звук для «\(song.title)» найден на YouTube за \(String(format: "%.1f", Date().timeIntervalSince(started))) с")
-                    self.startPlayback(of: start.songs, from: song, context: start.context)
-                } else {
-                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false, title: song.title), icon: "exclamationmark.triangle.fill")
-                }
+        findPair(song) { [weak self] track, reachable in
+            // Пока искали звук, включили другое — его не перебиваем
+            guard let self = self, let start = self.pendingStart, start.song.id == song.id,
+                  start.queueNumber == AudioPlayerManager.shared.queueNumber else { return }
+            self.pendingStart = nil
+            if track != nil {
+                print("AppleSongPlayback: ⏱ звук для «\(song.title)» найден на YouTube за \(String(format: "%.1f", Date().timeIntervalSince(started))) с")
+                self.startPlayback(of: start.songs, from: song, context: start.context)
+            } else {
+                Self.announceFailure(song, reachable: reachable)
             }
         }
     }
@@ -338,18 +335,13 @@ final class AppleSongPlayback: ObservableObject {
             downloadAll([song])
             return
         }
-        resolving.insert(song.id)
-        Task { [weak self] in
-            let outcome = await self?.resolveDetailed(song)
-            await MainActor.run {
-                self?.resolving.remove(song.id)
-                if let track = outcome?.track {
-                    self?.startDownload(track, for: song)
-                    AppRouter.shared.showToast("Загрузка началась", icon: "arrow.down.circle.fill")
-                } else {
-                    self?.rememberMissed(song, reachable: outcome?.reachable ?? false)
-                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false, title: song.title), icon: "exclamationmark.triangle.fill")
-                }
+        findPair(song) { [weak self] track, reachable in
+            if let track = track {
+                self?.startDownload(track, for: song)
+                AppRouter.shared.showToast("Загрузка началась", icon: "arrow.down.circle.fill")
+            } else {
+                self?.rememberMissed(song, reachable: reachable)
+                Self.announceFailure(song, reachable: reachable)
             }
         }
     }
@@ -455,26 +447,94 @@ final class AppleSongPlayback: ObservableObject {
         }
     }
 
-    /// Найти пару и выполнить действие с треком плеера (в избранное, в плейлист, «играть следующим»)
+    // MARK: Поиск пары по нажатию
+
+    /// Что сделать, когда пара найдётся: id песни → всё, о чём попросили, пока её ищут
+    private var waitingForPair: [String: [(_ track: YouTubeTrack?, _ reachable: Bool) -> Void]] = [:]
+
+    /// Найти пару и выполнить `action`. Песню, которую уже ищут, второй раз не ищем — действие дождётся того же ответа:
+    /// раньше ♥, «Слушать» и меню, нажатые в этот момент, молча пропадали. Только главный поток
+    private func findPair(_ song: AppleSong, then action: @escaping (_ track: YouTubeTrack?, _ reachable: Bool) -> Void) {
+        waitingForPair[song.id, default: []].append(action)
+        guard !resolving.contains(song.id) else { return }
+        resolving.insert(song.id)
+        failures[song.id] = nil
+        Task { [weak self] in
+            let outcome = await self?.resolveDetailed(song)
+            await MainActor.run {
+                guard let self = self else { return }
+                let reachable = outcome?.reachable ?? false
+                self.resolving.remove(song.id)
+                if outcome?.track == nil {
+                    self.failures[song.id] = Self.failureMessage(reachable: reachable, title: song.title)
+                }
+                let actions = self.waitingForPair.removeValue(forKey: song.id) ?? []
+                actions.forEach { $0(outcome?.track, reachable) }
+            }
+        }
+    }
+
+    /// Найти пару заранее и молча: песню только что узнал Shazam — сейчас её включат или добавят в избранное.
+    /// Не нашлась — причина в `failures`
+    func prepare(_ song: AppleSong) {
+        guard resolved[song.id] == nil else { return }
+        findPair(song) { _, _ in }
+    }
+
+    /// Найти пару и выполнить действие с треком плеера (в плейлист, «играть следующим», «поделиться»)
     func withPlayerTrack(_ song: AppleSong, perform action: @escaping (PlayerTrack) -> Void) {
         if let track = resolved[song.id] {
             action(playerTrack(for: track))
             return
         }
-        guard !resolving.contains(song.id) else { return }
-        resolving.insert(song.id)
-        Task { [weak self] in
-            let outcome = await self?.resolveDetailed(song)
-            await MainActor.run {
-                guard let self = self else { return }
-                self.resolving.remove(song.id)
-                if let track = outcome?.track {
-                    action(self.playerTrack(for: track))
-                } else {
-                    AppRouter.shared.showToast(Self.failureMessage(reachable: outcome?.reachable ?? false, title: song.title), icon: "exclamationmark.triangle.fill")
-                }
+        findPair(song) { [weak self] track, reachable in
+            if let self = self, let track = track {
+                action(self.playerTrack(for: track))
+            } else {
+                Self.announceFailure(song, reachable: reachable)
             }
         }
+    }
+
+    // MARK: ♥
+
+    /// Горит ли ♥ у песни
+    func isFavorite(_ song: AppleSong) -> Bool {
+        if awaitingFavorite.contains(song.id) { return true }
+        guard let track = resolved[song.id] else { return false }
+        return PlaylistManager.shared.isTrackFavorite(trackId: track.id)
+    }
+
+    /// Нажали ♥. Пара ещё не найдена — сердечко загорается сразу, а в избранное песня попадёт, когда она найдётся
+    func toggleFavorite(_ song: AppleSong) {
+        // Второе нажатие, пока пара ищется, снимает ♥
+        if awaitingFavorite.contains(song.id) {
+            awaitingFavorite.remove(song.id)
+            return
+        }
+        if let track = resolved[song.id] {
+            let playlistTrack = playerTrack(for: track).toPlaylistTrack()
+            PlaylistManager.shared.toggleFavorite(track: playlistTrack)
+            Self.announceFavorite(PlaylistManager.shared.isTrackFavorite(trackId: track.id))
+            return
+        }
+        awaitingFavorite.insert(song.id)
+        findPair(song) { [weak self] track, reachable in
+            guard let self = self, self.awaitingFavorite.contains(song.id) else { return }
+            self.awaitingFavorite.remove(song.id)
+            if let track = track {
+                // Песня могла быть в избранном и раньше — из другого раздела: там и остаётся
+                PlaylistManager.shared.addFavorite(self.playerTrack(for: track).toPlaylistTrack())
+                Self.announceFavorite(true)
+            } else {
+                Self.announceFailure(song, reachable: reachable)
+            }
+        }
+    }
+
+    private static func announceFavorite(_ isFavorite: Bool) {
+        AppRouter.shared.showToast(isFavorite ? "Добавлено в избранное" : "Убрано из избранного",
+                                   icon: isFavorite ? "heart.fill" : "heart.slash")
     }
 
     func playerTrack(for track: YouTubeTrack) -> PlayerTrack {
@@ -505,6 +565,10 @@ final class AppleSongPlayback: ObservableObject {
 
     private static func failureMessage(reachable: Bool, title: String) -> String {
         reachable ? "«\(title)» нет на YouTube" : "YouTube не ответил — проверьте интернет и нажмите ещё раз"
+    }
+
+    private static func announceFailure(_ song: AppleSong, reachable: Bool) {
+        AppRouter.shared.showToast(failureMessage(reachable: reachable, title: song.title), icon: "exclamationmark.triangle.fill")
     }
 
     /// Очередь — весь список по порядку: песни с найденной парой — сразу треками YouTube,
@@ -777,9 +841,10 @@ final class AppleSongPlayback: ObservableObject {
     /// Ищет пару на YouTube. `reachable == false` — YouTube не ответил ни на один запрос (сеть), а не «не нашли»
     /// `thorough == false` (фон): только поиск песен YouTube Music, без клипов и обычного YouTube
     /// (где YouTube Music не отвечает на поиск — один запрос к обычному YouTube)
-    private func resolveDetailed(_ song: AppleSong, thorough: Bool = true) async -> (track: YouTubeTrack?, reachable: Bool) {
-        let known: YouTubeTrack? = await MainActor.run { self.resolved[song.id] }
+    private func resolveDetailed(_ requested: AppleSong, thorough: Bool = true) async -> (track: YouTubeTrack?, reachable: Bool) {
+        let known: YouTubeTrack? = await MainActor.run { self.resolved[requested.id] }
         if let known = known { return (known, true) }
+        let song = await Self.withLength(requested)
 
         let primaryArtist = Self.primaryArtist(song.artist)
         let clean = Self.cleanTitle(song.title)
@@ -867,11 +932,20 @@ final class AppleSongPlayback: ObservableObject {
             thumbnailUrl: song.artworkURL(size: 1000)?.absoluteString ?? found.thumbnailUrl
         )
         YouTubeService.shared.rememberTrack(track)
-        await MainActor.run {
-            self.resolved[song.id] = track
+        return await MainActor.run { () -> (track: YouTubeTrack?, reachable: Bool) in
+            // Песню могли искать одновременно в фоне и по нажатию. Остаётся первая пара: ей уже могли поставить ♥
+            if let first = self.resolved[requested.id] { return (first, true) }
+            self.resolved[requested.id] = track
             self.scheduleSave()
+            return (track, true)
         }
-        return (track, true)
+    }
+
+    /// Shazam не сообщает длительность, а по ней выбирается запись (альбомная, а не клип со вступлением или сборник).
+    /// Её знает Apple Music — если доступ к нему есть
+    private static func withLength(_ song: AppleSong) async -> AppleSong {
+        guard song.durationSeconds == 0, Int(song.id) != nil, AppleCatalog.isAvailable else { return song }
+        return await withDeadline(3) { try? await AppleCatalog.song(id: song.id) } ?? song
     }
 
     static func primaryArtist(_ artist: String) -> String {
