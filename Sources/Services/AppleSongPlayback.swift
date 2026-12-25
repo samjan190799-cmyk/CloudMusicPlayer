@@ -94,7 +94,10 @@ final class AppleSongPlayback: ObservableObject {
     @Published private(set) var missedDownloads: [UnfinishedDownload<AppleSong>] = [] {
         didSet { saveUnfinishedDownloads() }
     }
-    private var downloadQueueTask: Task<Void, Never>? = nil
+    /// Песни из очереди скачивания, пару которых ищут прямо сейчас (id Apple Music)
+    @Published private(set) var pairingDownloads: Set<String> = []
+    /// Сколько пар для скачивания ищем сразу. Больше не стоит: много запросов подряд YouTube принимает за бота
+    private static let parallelPairs = 2
     private let unfinishedFile = UnfinishedDownloadsFile<AppleSong>(name: "UnfinishedAppleDownloads.json")
 
     /// Список, из которого сейчас играем (альбом, чарт, выдача, радио)
@@ -387,21 +390,20 @@ final class AppleSongPlayback: ObservableObject {
             || DownloadManager.shared.activeDownloads[resolved[song.id]?.id ?? ""] != nil
     }
 
-    /// По одной песне, чтобы не заваливать YouTube запросами
+    /// Ищет пары для песен из очереди — по `parallelPairs` сразу, по порядку. Только главный поток
     private func runDownloadQueue() {
-        guard downloadQueueTask == nil else { return }
-        downloadQueueTask = Task {
-            while let song = await MainActor.run(body: { self.nextWaitingDownload() }) {
+        while pairingDownloads.count < Self.parallelPairs,
+              let song = waitingDownloads.first(where: { !pairingDownloads.contains($0.id) }) {
+            pairingDownloads.insert(song.id)
+            Task {
                 let outcome = await self.resolveDetailed(song)
-                await MainActor.run { self.finishWaiting(song, track: outcome.track, reachable: outcome.reachable) }
+                await MainActor.run {
+                    self.pairingDownloads.remove(song.id)
+                    self.finishWaiting(song, track: outcome.track, reachable: outcome.reachable)
+                    self.runDownloadQueue()
+                }
             }
         }
-    }
-
-    /// Очередь пуста — работа закончена, следующий вызов `runDownloadQueue` начнёт новую
-    private func nextWaitingDownload() -> AppleSong? {
-        if waitingDownloads.isEmpty { downloadQueueTask = nil }
-        return waitingDownloads.first
     }
 
     /// Поиск пары закончился

@@ -207,12 +207,11 @@ struct DownloadsProgress: View {
                 remove: { downloads.cancelDownload(trackId: download.id) }
             )
         }
-        let firstWaiting = appleMusic.waitingDownloads.first?.id
         let waiting = appleMusic.waitingDownloads.map { song in
             Item(
                 id: song.id,
                 title: song.title,
-                detail: song.id == firstWaiting ? "Ищем на YouTube…" : "В очереди",
+                detail: appleMusic.pairingDownloads.contains(song.id) ? "Ищем на YouTube…" : "В очереди",
                 progress: 0,
                 remove: { appleMusic.cancelWaitingDownload(song.id) }
             )

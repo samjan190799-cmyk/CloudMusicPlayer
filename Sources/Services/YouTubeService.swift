@@ -558,22 +558,6 @@ class YouTubeService: ObservableObject {
         return combined.lowestResolutionStream() ?? combined.first
     }
 
-    /// Получение прямого видеопотока для захвата обложки или предварительного просмотра
-    func getVideoURL(for videoId: String, completion: @escaping (URL?) -> Void) {
-        Task {
-            do {
-                let video = YouTube(videoID: videoId)
-                let streams = try await video.streams
-                let mp4 = streams.filterVideoAndAudio().filter { $0.fileExtension == .mp4 }.first
-                    ?? streams.filterVideoOnly().filter { $0.fileExtension == .mp4 }.first
-                completion(mp4?.url)
-            } catch {
-                print("YouTubeService: Ошибка получения видеопотока: \(error.localizedDescription)")
-                completion(nil)
-            }
-        }
-    }
-
     // MARK: - Валидация Музыкального Контента (Фильтрация шума)
 
     private func isMusicTrack(_ item: YouTubeTrack) -> Bool {

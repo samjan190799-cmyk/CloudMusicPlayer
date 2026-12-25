@@ -818,21 +818,19 @@ extension DownloadManager: URLSessionDownloadDelegate {
             let isAIEnabled = !activeApiKey.isEmpty
             
             if isAIEnabled && source == .youtube {
-                print("ИИ: очистка метаданных для видео '\(title)'...")
-                AIService.shared.cleanMetadata(rawTitle: title) { aiTitle, aiArtist in
-                    let finalTitle = aiTitle ?? title
-                    let finalArtist = aiArtist ?? artist
-                    print("ИИ: очищенные метаданные -> Title: '\(finalTitle)', Artist: '\(finalArtist ?? "")'")
-                    
-                    print("ИИ: получение видеопотока для захвата кадра...")
-                    YouTubeService.shared.getVideoURL(for: trackId) { videoURL in
-                        if let videoURL = videoURL {
-                            self.extractFrame(from: videoURL, filename: trackId) { coverPath in
-                                proceedSaving(finalTitle: finalTitle, finalArtist: finalArtist, finalDuration: duration, finalCoverPath: coverPath)
-                            }
-                        } else {
-                            proceedSaving(finalTitle: finalTitle, finalArtist: finalArtist, finalDuration: duration, finalCoverPath: nil)
+                Task {
+                    // Нашлась в Apple Music — оттуда и название, и обложка (ответ уже запомнен каталогом), ИИ не нужен
+                    if AppleMusicCatalog.isActive {
+                        let display = TrackText.display(title: title, artist: artist)
+                        if await AppleMusicCatalog.shared.song(title: display.title, artist: display.artist) != nil {
+                            proceedSaving(finalTitle: title, finalArtist: artist, finalDuration: duration, finalCoverPath: nil)
+                            return
                         }
+                    }
+                    print("ИИ: очистка метаданных для видео '\(title)'...")
+                    AIService.shared.cleanMetadata(rawTitle: title) { aiTitle, aiArtist in
+                        proceedSaving(finalTitle: aiTitle ?? title, finalArtist: aiArtist ?? artist,
+                                      finalDuration: duration, finalCoverPath: nil)
                     }
                 }
             } else {
@@ -864,56 +862,6 @@ extension DownloadManager: URLSessionDownloadDelegate {
              }
         }
     }
-    
-    /// Извлечение кадра из видеопотока на 15-й секунде, кадрирование и сжатие в 800x800
-    func extractFrame(from videoURL: URL, filename: String, completion: @escaping (String?) -> Void) {
-        let asset = AVAsset(url: videoURL)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        
-        let time = CMTime(seconds: 15.0, preferredTimescale: 600)
-        generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: time)]) { [weak self] _, cgImage, _, _, error in
-            guard let self = self else {
-                completion(nil)
-                return
-            }
-            if let cgImage = cgImage {
-                let rawImage = UIImage(cgImage: cgImage)
-                // Сжимаем кадр до 800x800 (квадрат высокого разрешения)
-                let resizedImage = rawImage.resized(to: CGSize(width: 800, height: 800)) ?? rawImage
-                
-                if let data = resizedImage.jpegData(compressionQuality: 0.85) {
-                    let fileManager = FileManager.default
-                    guard let documentsURL = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first else {
-                        completion(nil)
-                        return
-                    }
-                    let relativePath = "\(self.coversFolder)/\(filename.uuidCompatible).jpg"
-                    let fileURL = documentsURL.appendingPathComponent(relativePath)
-                    
-                    // Убедимся, что директория существует
-                    let coversDir = documentsURL.appendingPathComponent(self.coversFolder, isDirectory: true)
-                    try? fileManager.createDirectory(at: coversDir, withIntermediateDirectories: true)
-                    
-                    do {
-                        try data.write(to: fileURL)
-                        print("Кадр успешно извлечен, сжат в 800x800 и сохранен: \(relativePath)")
-                        completion(relativePath)
-                    } catch {
-                        print("Ошибка сохранения кадра на диск: \(error)")
-                        completion(nil)
-                    }
-                } else {
-                    completion(nil)
-                }
-            } else {
-                print("Ошибка извлечения кадра из видеопотока: \(error?.localizedDescription ?? "unknown error")")
-                completion(nil)
-            }
-        }
-    }
 }
 
 // Вспомогательное расширение для получения безопасного имени файла
@@ -942,16 +890,6 @@ extension String {
             }
         }
         return clean.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-}
-
-// Расширение для быстрого изменения размера изображений обложек
-extension UIImage {
-    func resized(to size: CGSize) -> UIImage? {
-        UIGraphicsBeginImageContextWithOptions(size, false, 0.0)
-        defer { UIGraphicsEndImageContext() }
-        self.draw(in: CGRect(origin: .zero, size: size))
-        return UIGraphicsGetImageFromCurrentImageContext()
     }
 }
 
