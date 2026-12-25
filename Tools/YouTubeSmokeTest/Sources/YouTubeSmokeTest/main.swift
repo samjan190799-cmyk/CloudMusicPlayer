@@ -54,6 +54,10 @@ func audioURL(for videoId: String) async -> URL? {
 }
 
 let service = YouTubeService.shared
+// Сервис сам начал готовить программу плеера YouTube — ждём её и меряем, сколько занимает первый раз
+let programStarted = Date()
+await YouTubeLinks.shared.warmUp()
+let programSeconds = Date().timeIntervalSince(programStarted)
 
 // MARK: - Помощники для проверки больших файлов
 
@@ -1194,6 +1198,40 @@ do {
                  fastTime, fast == nil ? "нет ссылки" : "есть ссылка",
                  kitTime, (kitStreams?.isEmpty ?? true) ? "нет потоков" : "\(kitStreams?.count ?? 0) потоков"))
     if fast == nil { warn("Быстрый путь не дал ссылку на раннере — в приложении сработает YouTubeKit") }
+}
+
+// Запомненная программа плеера: ссылка должна приходить быстро, а файл — отдаваться целиком
+section("Запомненная программа плеера")
+do {
+    print(String(format: "   подготовка программы (один раз на несколько дней): %.2f с", programSeconds))
+    var times: [Double] = []
+    var link: URL?
+    for _ in 0..<3 {
+        let started = Date()
+        link = await YouTubeLinks.shared.audioURL(for: "dQw4w9WgXcQ", timeout: 20)
+        times.append(Date().timeIntervalSince(started))
+        if link == nil { break }
+    }
+    print("   ссылка, 3 раза подряд: " + times.map { String(format: "%.2f с", $0) }.joined(separator: ", "))
+    let kitStart = Date()
+    let kit = try? await YouTube(videoID: "dQw4w9WgXcQ").streams
+    print(String(format: "   для сравнения YouTubeKit: %.2f с", Date().timeIntervalSince(kitStart)))
+    if let link = link {
+        let deep = await rangeProbe(link, offset: 1_572_864, length: 65_536)
+        check(deep.status == 206 && deep.bytes == 65_536, "Сервер отдаёт файл дальше первого мегабайта", "HTTP \(deep.status)")
+        let partial = FileManager.default.temporaryDirectory.appendingPathComponent("links-full.part")
+        let finished = await RangedDownloader.download(from: link, to: partial)
+        let size = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? Int64) ?? 0
+        check(finished && size > 0 && size == deep.total, "Файл по быстрой ссылке скачан целиком",
+              "скачано \(size) из \(deep.total ?? -1)")
+        try? FileManager.default.removeItem(at: partial)
+        let playable = (try? await AVURLAsset(url: link).load(.isPlayable)) ?? false
+        check(playable, "Плеер открывает быструю ссылку напрямую")
+    } else if kit?.isEmpty == false {
+        check(false, "Быстрая ссылка получена", "YouTubeKit ссылку даёт, а запомненная программа — нет")
+    } else {
+        warn("Ссылку не дал ни новый путь, ни YouTubeKit — YouTube закрыт для раннера, сравнить нельзя")
+    }
 }
 
 // MARK: - 6. Объединение одновременных запросов

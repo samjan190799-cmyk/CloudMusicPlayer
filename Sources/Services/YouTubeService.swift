@@ -169,15 +169,21 @@ class YouTubeService: ObservableObject {
     private init() {
         // Автоматически загружаем Чарты при старте приложения
         fetchTrendingMusic(region: .russia)
+        // Программу плеера YouTube разбираем заранее в фоне — к первому нажатию «играть» она обычно уже готова
+        Task(priority: .utility) { await YouTubeLinks.shared.warmUp() }
     }
 
     // MARK: - Кэширование Аудиопотоков
 
     func invalidateStreamCache(for videoId: String) {
         cacheLock.lock()
-        defer { cacheLock.unlock() }
-        streamCache.removeValue(forKey: videoId)
+        let dropped = streamCache.removeValue(forKey: videoId)
+        cacheLock.unlock()
         print("YouTubeService: 🔄 Кэш аудиопотока сброшен для \(videoId)")
+        // Проверит, правда ли YouTube закрыл ссылку: если так на нескольких песнях — программа плеера устарела
+        if let dropped = dropped {
+            Task { await YouTubeLinks.shared.reportFailure(for: videoId, link: dropped.url) }
+        }
     }
 
     private func getCachedAudioURL(for videoId: String) -> URL? {
@@ -211,9 +217,13 @@ class YouTubeService: ObservableObject {
     /// Песни, которые ждут сейчас: их фоновое извлечение, если ещё не началось, идёт без очереди
     private var urgentIDs: Set<String> = []
 
-    /// Быстрый путь не работает (googlevideo отдаёт по его ссылкам только начало файла) — каждая ссылка
-    /// дорогая (YouTubeKit), и заранее стоит готовить меньше
-    var isExtractionExpensive: Bool { cacheLock.withLock { Date() < fastPathPausedUntil } }
+    /// Запомненная программа плеера (YouTubeLinks) обычно готова — тогда каждая ссылка дешёвая и быстрая,
+    /// и можно готовить заранее побольше. Пока она ещё не готова (первый запуск) или подвела — осторожнее,
+    /// как раньше (YouTubeKit на каждую песню — секунды работы)
+    var isExtractionExpensive: Bool {
+        if YouTubeLinks.isHealthySync { return false }
+        return cacheLock.withLock { Date() < fastPathPausedUntil }
+    }
 
     /// Дождаться своей очереди. Срочное — сразу; фоновое — по одному и когда срочных нет (но не дольше 25 с)
     private func enterExtraction(_ videoId: String) async -> Bool {
@@ -299,7 +309,13 @@ class YouTubeService: ObservableObject {
             let extraction = Task {
                 do {
                     let streams = try await YouTube(videoID: videoId).streams
-                    gate.resume(with: YouTubeService.bestAudioStreamURL(from: streams))
+                    guard let best = YouTubeService.bestAudioStream(from: streams) else {
+                        gate.resume(with: nil)
+                        return
+                    }
+                    // Ссылку до конца рекламы не открыть (YouTube отвечает 403) — раньше это не ждали вовсе
+                    try? await best.waitUntilAvailable()
+                    gate.resume(with: best.url)
                 } catch {
                     print("YouTubeService: Ошибка YouTubeKit streams: \(error)")
                     gate.resume(with: nil)
@@ -525,21 +541,21 @@ class YouTubeService: ObservableObject {
         return nil
     }
 
-    private static func bestAudioStreamURL(from streams: [YouTubeKit.Stream]) -> URL? {
+    private static func bestAudioStream(from streams: [YouTubeKit.Stream]) -> YouTubeKit.Stream? {
         let audioOnly = streams.filterAudioOnly()
         let playableOnly = audioOnly.filter { $0.isNativelyPlayable }
 
         // 1. Нативный M4A с максимальным битрейтом (itag 140 / 128 kbps AAC)
         if let m4a = playableOnly.filter({ $0.fileExtension == .m4a }).highestAudioBitrateStream() {
-            return m4a.url
+            return m4a
         }
         // 2. Любой нативно воспроизводимый аудиопоток
         if let anyPlayable = playableOnly.highestAudioBitrateStream() {
-            return anyPlayable.url
+            return anyPlayable
         }
         // 3. Комбинированный аудио+видео MP4 поток как крайний вариант (AVPlayer играет его звук)
         let combined = streams.filterVideoAndAudio().filter { $0.isNativelyPlayable && $0.fileExtension == .mp4 }
-        return combined.lowestResolutionStream()?.url ?? combined.first?.url
+        return combined.lowestResolutionStream() ?? combined.first
     }
 
     /// Получение прямого видеопотока для захвата обложки или предварительного просмотра
@@ -1243,13 +1259,18 @@ class YouTubeService: ObservableObject {
     /// Сначала YouTubeKit, затем прямой запрос плеера InnerTube.
     /// Порядок важен: ссылки YouTubeKit открываются в AVPlayer, а ссылки резервного клиента
     /// AVFoundation открыть не может (проверено смоук-тестом) — годятся в основном для скачивания.
-    /// Ссылка на звук. Сначала быстрый путь — один запрос /player от клиента IOS (≈0,5–1 с, без расшифровки подписи;
-    /// играет через локальный прокси кусками). YouTubeKit скачивает страницу видео (~1 МБ), делает несколько запросов
-    /// и расшифровывает подпись — 3–5 с на телефоне (на раннере CI — 13 с), поэтому он второй.
-    /// Если быстрый путь трижды подряд не сработал — 30 минут YouTubeKit идёт первым
+    /// Ссылка на звук. Сначала — запомненная программа плеера (YouTubeLinks): один короткий запрос, без повторного
+    /// разбора мериой, почти всегда. Не вышло (первый запуск, страница не открылась) — старый быстрый путь (клиент
+    /// IOS, без расшифровки, но часто обрезанный файл), затем полный разбор YouTubeKit
     private func resolveStreamURL(for videoId: String) async -> URL? {
         let started = Date()
         func elapsed() -> String { String(format: "%.1f", Date().timeIntervalSince(started)) }
+
+        if let url = await YouTubeLinks.shared.audioURL(for: videoId, timeout: 14) {
+            print("YouTubeService: ⚡ ссылка через запомненную программу за \(elapsed()) с: \(videoId)")
+            noteResolve(videoId, started, "запомненная программа")
+            return url
+        }
 
         let fastFirst = cacheLock.withLock { Date() >= fastPathPausedUntil }
         if fastFirst {

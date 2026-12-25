@@ -13,6 +13,7 @@ on:
     branches: [ "main", "claude/**" ]
     paths:
       - "Sources/Services/YouTubeService.swift"
+      - "Sources/Services/YouTubeLinks.swift"
       - "Sources/Services/AudioFileSniffer.swift"
       - "Sources/Services/RangedDownloader.swift"
       - "Sources/Services/StreamProxy.swift"
