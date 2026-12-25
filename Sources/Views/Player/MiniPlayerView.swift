@@ -5,6 +5,7 @@ import SwiftUI
 struct MiniPlayerView: View {
     @ObservedObject private var appleInfo = NowPlayingAppleInfo.shared
     @ObservedObject private var playlists = PlaylistManager.shared
+    @ObservedObject private var dislikes = Dislikes.shared
     @ObservedObject private var live = LiveRadio.shared
     static let height: CGFloat = 66
 
@@ -48,26 +49,23 @@ struct MiniPlayerView: View {
                     .foregroundColor(Palette.textSecondary)
                     .lineLimit(1)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .id(track.id)
             .transition(.opacity)
 
-            Spacer(minLength: 4)
+            // Кнопки стоят вплотную (поля у значков свои), чтобы названию осталось место
+            HStack(spacing: 0) {
+                if Dislikes.canMark(track) {
+                    dislikeButton(for: track)
+                }
 
-            favoriteButton(for: track)
+                favoriteButton(for: track)
 
-            playPauseButton
+                playPauseButton
+                    .padding(.horizontal, 4)
 
-            Button {
-                HapticManager.shared.triggerImpact(style: .light)
-                player.nextTrack()
-            } label: {
-                Image(systemName: "forward.fill")
-                    .font(.system(size: 18))
-                    .foregroundColor(Palette.textPrimary)
-                    .frame(width: 38, height: 44)
+                nextButton
             }
-            .buttonStyle(PressableButtonStyle(scale: 0.85))
-            .accessibilityLabel("Следующий трек")
         }
         .padding(.leading, 10)
         .padding(.trailing, 8)
@@ -96,6 +94,21 @@ struct MiniPlayerView: View {
         .gesture(swipeGesture)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Сейчас играет: \(display.title), \(display.artist)")
+    }
+
+    /// 👎 — песня больше не включится сама, играет следующая. Второе нажатие у отмеченной снимает отметку
+    private func dislikeButton(for track: PlayerTrack) -> some View {
+        let isDisliked = dislikes.contains(track)
+        return Button {
+            dislikes.toggle(track)
+        } label: {
+            Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(isDisliked ? tint : Palette.textSecondary)
+                .frame(width: 36, height: 44)
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.85))
+        .accessibilityLabel(isDisliked ? "Снять отметку «не нравится»" : "Не нравится")
     }
 
     /// ♥ прямо в мини-плеере — отметить понравившуюся песню (например, на радио), не открывая плеер
@@ -173,6 +186,20 @@ struct MiniPlayerView: View {
         }
         .buttonStyle(PressableButtonStyle(scale: 0.88))
         .accessibilityLabel(player.playbackState == .playing ? "Пауза" : "Воспроизвести")
+    }
+
+    private var nextButton: some View {
+        Button {
+            HapticManager.shared.triggerImpact(style: .light)
+            player.nextTrack()
+        } label: {
+            Image(systemName: "forward.fill")
+                .font(.system(size: 18))
+                .foregroundColor(Palette.textPrimary)
+                .frame(width: 38, height: 44)
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.85))
+        .accessibilityLabel("Следующий трек")
     }
 
     private var swipeGesture: some Gesture {

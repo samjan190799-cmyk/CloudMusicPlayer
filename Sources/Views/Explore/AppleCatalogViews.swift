@@ -26,7 +26,8 @@ struct AppleSongRow: View {
                 subtitle: line,
                 isCurrent: youTubeID.map(status.isCurrent) ?? false,
                 isPlaying: youTubeID.map(status.isPlayingTrack) ?? false,
-                number: number
+                number: number,
+                song: song
             ) {
                 HStack(spacing: 0) {
                     if let track = playback.resolved[song.id] {
@@ -106,6 +107,7 @@ struct AppleSongMenu: View {
             } label: {
                 Label("В избранное", systemImage: "heart")
             }
+            RemoveDislikeButton(song: song)
             Button {
                 playback.withPlayerTrack(song) { track in
                     AppRouter.shared.addToPlaylist(track.toPlaylistTrack())
@@ -391,7 +393,7 @@ struct AppleAlbumView: View {
                 if let detail = detail {
                     VStack(spacing: 12) {
                         PlayShuffleButtons {
-                            AppleSongPlayback.shared.play(detail.songs, at: 0)
+                            AppleSongPlayback.shared.playFromStart(detail.songs)
                         } onShuffle: {
                             AppleSongPlayback.shared.shuffle(detail.songs)
                         }
@@ -592,7 +594,7 @@ struct AppleArtistView: View {
                     let songs = allSongs ?? detail.topSongs
                     if !songs.isEmpty {
                         PlayShuffleButtons {
-                            AppleSongPlayback.shared.play(songs, at: 0)
+                            AppleSongPlayback.shared.playFromStart(songs)
                         } onShuffle: {
                             AppleSongPlayback.shared.shuffle(songs)
                         }
@@ -712,7 +714,7 @@ struct ApplePlaylistView: View {
                 if let detail = detail {
                     VStack(spacing: 12) {
                         PlayShuffleButtons {
-                            AppleSongPlayback.shared.play(detail.songs, at: 0)
+                            AppleSongPlayback.shared.playFromStart(detail.songs)
                         } onShuffle: {
                             AppleSongPlayback.shared.shuffle(detail.songs)
                         }

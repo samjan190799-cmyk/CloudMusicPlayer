@@ -313,7 +313,8 @@ struct HomeView: View {
                                 title: display.title,
                                 subtitle: display.artist,
                                 isCurrent: status.isCurrent(track.id),
-                                isPlaying: status.isPlayingTrack(track.id)
+                                isPlaying: status.isPlayingTrack(track.id),
+                                song: track
                             ) {
                                 Menu {
                                     TrackMenuItems(track: queue[index])
@@ -416,7 +417,8 @@ struct HomeView: View {
                                 subtitle: display.artist,
                                 isCurrent: status.isCurrent(track.id),
                                 isPlaying: status.isPlayingTrack(track.id),
-                                number: index + 1
+                                number: index + 1,
+                                song: track
                             ) {
                                 Menu {
                                     TrackMenuItems(track: queue[index])

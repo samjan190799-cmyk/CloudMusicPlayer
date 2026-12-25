@@ -120,7 +120,8 @@ struct DownloadsView: View {
                 title: display.title,
                 subtitle: "\(display.artist) · \(Formatters.bytes(track.size))",
                 isCurrent: status.isCurrent(track.id),
-                isPlaying: status.isPlayingTrack(track.id)
+                isPlaying: status.isPlayingTrack(track.id),
+                song: track
             ) {
                 Menu {
                     TrackMenuItems(track: playerTrack, onDelete: delete)

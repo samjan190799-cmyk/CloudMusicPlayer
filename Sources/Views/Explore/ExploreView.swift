@@ -324,7 +324,8 @@ struct ExploreView: View {
                                 title: track.display.title,
                                 subtitle: track.display.artist,
                                 isCurrent: status.isCurrent(track.id),
-                                isPlaying: status.isPlayingTrack(track.id)
+                                isPlaying: status.isPlayingTrack(track.id),
+                                song: track
                             ) {
                                 Menu {
                                     TrackMenuItems(track: queue[index])
@@ -674,7 +675,8 @@ struct ExploreView: View {
                 subtitle: subtitle,
                 isCurrent: status.isCurrent(track.id),
                 isPlaying: status.isPlayingTrack(track.id),
-                number: number
+                number: number,
+                song: track
             ) {
                 HStack(spacing: 0) {
                     LiveDownloadButton(trackID: track.id) {

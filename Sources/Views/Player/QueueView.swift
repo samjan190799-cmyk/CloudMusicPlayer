@@ -18,7 +18,8 @@ struct QueueView: View {
                             title: current.display.title,
                             subtitle: current.display.artist,
                             isCurrent: true,
-                            isPlaying: player.playbackState == .playing
+                            isPlaying: player.playbackState == .playing,
+                            song: current
                         )
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -44,7 +45,8 @@ struct QueueView: View {
                                 TrackRow(
                                     artwork: track.artworkKey,
                                     title: track.display.title,
-                                    subtitle: track.display.artist
+                                    subtitle: track.display.artist,
+                                    song: track
                                 )
                             }
                             .buttonStyle(.plain)

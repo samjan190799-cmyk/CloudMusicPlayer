@@ -10,6 +10,8 @@ struct GalleryCard: View {
     let isPlaying: Bool
     /// Песня, которой ещё нет на iPhone: у таблички — кнопка загрузки, она же показывает проценты
     var downloadable: PlayerTrack? = nil
+    /// Песня карточки: с 👎 получает значок (`DislikeMark`)
+    var song: SongIdentity? = nil
 
     @Environment(\.accent) private var accent
 
@@ -60,11 +62,14 @@ struct GalleryCard: View {
                     .foregroundColor(isCurrent ? accent : Palette.textPrimary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-                if !artist.isEmpty {
-                    Text(artist)
-                        .font(.system(size: 12, weight: .regular, design: .serif))
-                        .foregroundColor(Palette.textSecondary)
-                        .lineLimit(1)
+                HStack(spacing: 5) {
+                    DislikeMark(song: song)
+                    if !artist.isEmpty {
+                        Text(artist)
+                            .font(.system(size: 12, weight: .regular, design: .serif))
+                            .foregroundColor(Palette.textSecondary)
+                            .lineLimit(1)
+                    }
                 }
             }
             if let track = downloadable {
@@ -113,7 +118,8 @@ struct TrackPlaqueOverlay: View {
             }
             Spacer()
         }
-        .padding(.top, 64)
+        // Сообщение с кнопкой («Вернуть» после 👎) выше обычного — табличка новой песни встаёт под ним
+        .padding(.top, router.toast?.action == nil ? 64 : 92)
         .padding(.horizontal, 24)
         .allowsHitTesting(false)
         .onChange(of: player.currentTrack?.id) { _ in

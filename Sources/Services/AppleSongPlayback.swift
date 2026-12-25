@@ -91,6 +91,12 @@ final class AppleSongPlayback: ObservableObject {
     func playingSong(forTrackID trackID: String) -> AppleSong? {
         playingList.first { resolved[$0.id]?.id == trackID }
     }
+
+    /// id песен Apple Music, которые звучат этим роликом YouTube (сингл и альбом — разные id)
+    func songIDs(playedBy trackID: String) -> [String] {
+        resolved.filter { $0.value.id == trackID }.map { $0.key }
+    }
+
     /// Очередь, которую мы отдали плееру (чтобы дополнять её, пока она не изменилась)
     private var lastQueueIDs: [String] = []
     private var playingTask: Task<Void, Never>? = nil
@@ -148,6 +154,11 @@ final class AppleSongPlayback: ObservableObject {
         }
     }
 
+    /// «Слушать» у альбома, исполнителя, плейлиста: с первой песни без 👎
+    func playFromStart(_ songs: [AppleSong]) {
+        play(songs, at: songs.firstIndex { !Dislikes.shared.contains($0) } ?? 0)
+    }
+
     /// Запустить бесконечный список (радио, волна) с первой песни, для которой нашлась пара:
     /// песня, которой нет на YouTube, не должна обрывать запуск. `completion(true)` — музыка пошла
     func playFirstAvailable(_ songs: [AppleSong], context: String?, completion: @escaping (Bool) -> Void = { _ in }) {
@@ -198,8 +209,9 @@ final class AppleSongPlayback: ObservableObject {
     func shuffle(_ songs: [AppleSong]) {
         guard !songs.isEmpty else { return }
         AudioPlayerManager.shared.isShuffleEnabled = true
-        let resolvedIndices = songs.indices.filter { resolved[songs[$0].id] != nil }
-        play(songs, at: resolvedIndices.randomElement() ?? Int.random(in: songs.indices))
+        let allowed = songs.indices.filter { !Dislikes.shared.contains(songs[$0]) }
+        let ready = allowed.filter { resolved[songs[$0].id] != nil }
+        play(songs, at: ready.randomElement() ?? allowed.randomElement() ?? Int.random(in: songs.indices))
     }
 
     /// Скачать песню (ищем пару на YouTube, если нужно)
@@ -383,13 +395,14 @@ final class AppleSongPlayback: ObservableObject {
         reachable ? "«\(title)» нет на YouTube" : "YouTube не ответил — проверьте интернет и нажмите ещё раз"
     }
 
-    /// Очередь — весь список по порядку (только песни, для которых уже есть пара на YouTube)
     /// Очередь — весь список по порядку: песни с найденной парой — сразу треками YouTube,
-    /// остальные — заглушками («am:…»), пару для них плеер найдёт, когда до них дойдёт (или заранее)
-    private var queue: [PlayerTrack] {
+    /// остальные — заглушками («am:…»), пару для них плеер найдёт, когда до них дойдёт (или заранее).
+    /// Песен с 👎 в ней нет — кроме той, которую включили сами
+    private func queue(playing currentID: String) -> [PlayerTrack] {
         var seen = Set<String>()
         return playingList.compactMap { song in
             let track = queueTrack(for: song)
+            guard track.id == currentID || !Dislikes.shared.contains(song) else { return nil }
             return seen.insert(track.id).inserted ? track : nil
         }
     }
@@ -405,7 +418,7 @@ final class AppleSongPlayback: ObservableObject {
         guard let track = resolved[song.id] else { return }
         let start = playerTrack(for: track)
         HapticManager.shared.triggerImpact(style: .medium)
-        TrackActions.playOrToggle(start, in: queue)
+        TrackActions.playOrToggle(start, in: queue(playing: start.id))
         lastQueueIDs = AudioPlayerManager.shared.activeQueue.map { $0.id }
         resolvePlayingListInBackground(after: song)
     }
@@ -500,7 +513,7 @@ final class AppleSongPlayback: ObservableObject {
             onNearEnd?(context)
             nearEndHandlers.forEach { $0(context) }
         }
-        let candidates = Array(playingList[(index + 1)...].prefix(6))
+        let candidates = Array(playingList[(index + 1)...].filter { !Dislikes.shared.contains($0) }.prefix(6))
         guard !candidates.isEmpty else { return false }
         print("AppleSongPlayback: очередь кончилась — ищем следующую песню списка (\(candidates.count) на выбор)")
         Task { [weak self] in
@@ -543,7 +556,7 @@ final class AppleSongPlayback: ObservableObject {
         guard !lastQueueIDs.isEmpty, !player.isShuffleEnabled,
               let current = player.currentTrack,
               player.activeQueue.map({ $0.id }) == lastQueueIDs else { return }
-        let ordered = queue
+        let ordered = queue(playing: current.id)
         guard ordered.count > lastQueueIDs.count,
               let index = ordered.firstIndex(where: { $0.id == current.id }) else { return }
         player.replaceUpNext(with: Array(ordered[(index + 1)...]))

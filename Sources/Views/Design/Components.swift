@@ -77,6 +77,8 @@ struct TrackRow<Accessory: View>: View {
     var isCurrent: Bool
     var isPlaying: Bool
     var number: Int?
+    /// Песня строки: с 👎 получает значок (`DislikeMark`)
+    var song: SongIdentity?
     let accessory: Accessory
 
     @Environment(\.accent) private var accent
@@ -90,6 +92,7 @@ struct TrackRow<Accessory: View>: View {
         isCurrent: Bool = false,
         isPlaying: Bool = false,
         number: Int? = nil,
+        song: SongIdentity? = nil,
         @ViewBuilder accessory: () -> Accessory
     ) {
         self.artwork = artwork
@@ -98,6 +101,7 @@ struct TrackRow<Accessory: View>: View {
         self.isCurrent = isCurrent
         self.isPlaying = isPlaying
         self.number = number
+        self.song = song
         self.accessory = accessory()
     }
 
@@ -134,10 +138,13 @@ struct TrackRow<Accessory: View>: View {
                     .font(.appRowTitle)
                     .foregroundColor(isCurrent ? (coverPalette?.ink ?? accent) : Palette.textPrimary)
                     .lineLimit(1)
-                Text(subtitle)
-                    .font(.appSubheadline)
-                    .foregroundColor(Palette.textSecondary)
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    DislikeMark(song: song)
+                    Text(subtitle)
+                        .font(.appSubheadline)
+                        .foregroundColor(Palette.textSecondary)
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 6)
@@ -163,7 +170,8 @@ extension TrackRow where Accessory == EmptyView {
         subtitle: String,
         isCurrent: Bool = false,
         isPlaying: Bool = false,
-        number: Int? = nil
+        number: Int? = nil,
+        song: SongIdentity? = nil
     ) {
         self.init(
             artwork: artwork,
@@ -171,9 +179,43 @@ extension TrackRow where Accessory == EmptyView {
             subtitle: subtitle,
             isCurrent: isCurrent,
             isPlaying: isPlaying,
-            number: number
+            number: number,
+            song: song
         ) {
             EmptyView()
+        }
+    }
+}
+
+/// Значок у песни с 👎: видно, почему очередь идёт мимо неё
+struct DislikeMark: View {
+    let song: SongIdentity?
+
+    @ObservedObject private var dislikes = Dislikes.shared
+
+    var body: some View {
+        if let song = song, dislikes.contains(song) {
+            Image(systemName: "hand.thumbsdown.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(Palette.textTertiary)
+                .accessibilityLabel("Не нравится")
+        }
+    }
+}
+
+/// Пункт меню у песни с 👎: снять отметку, не включая песню
+struct RemoveDislikeButton: View {
+    let song: SongIdentity
+
+    @ObservedObject private var dislikes = Dislikes.shared
+
+    var body: some View {
+        if dislikes.contains(song) {
+            Button {
+                dislikes.remove(song)
+            } label: {
+                Label("Снять «не нравится»", systemImage: "hand.thumbsdown")
+            }
         }
     }
 }
@@ -235,6 +277,8 @@ struct TrackMenuItems: View {
         } label: {
             Label(isFavorite ? "Убрать из избранного" : "В избранное", systemImage: isFavorite ? "heart.slash" : "heart")
         }
+
+        RemoveDislikeButton(song: track)
 
         Button {
             AppRouter.shared.addToPlaylist(track.toPlaylistTrack())
@@ -663,10 +707,27 @@ struct ToastView: View {
             Text(toast.message)
                 .font(.system(size: 14, weight: .semibold, design: .rounded))
                 .foregroundColor(Palette.textPrimary)
-                .lineLimit(2)
+                .lineLimit(toast.action == nil ? 2 : 3)
+            if let action = toast.action {
+                Button {
+                    AppRouter.shared.runToastAction(action)
+                } label: {
+                    Text(action.title)
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .foregroundColor(Palette.textPrimary)
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                        .background(Capsule().fill(Palette.surfaceStrong))
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableButtonStyle())
+                .fixedSize()
+            }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.leading, 18)
+        .padding(.trailing, toast.action == nil ? 18 : 8)
+        .padding(.vertical, toast.action == nil ? 12 : 4)
         .glass(cornerRadius: 24, shadow: true)
     }
 }

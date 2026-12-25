@@ -550,7 +550,8 @@ struct MusicTrackList: View {
                 subtitle: subtitle,
                 isCurrent: status.isCurrent(track.id),
                 isPlaying: status.isPlayingTrack(track.id),
-                number: showsNumbers ? index + 1 : nil
+                number: showsNumbers ? index + 1 : nil,
+                song: track
             ) {
                 HStack(spacing: 0) {
                     FavoriteButton(track: playerTrack)

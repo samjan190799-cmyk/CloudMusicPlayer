@@ -55,8 +55,7 @@ enum WaveAI {
             if profile.favorites.count >= 60 { break }
         }
         profile.topArtists = Array(taste.seeds.prefix(15).map { $0.name })
-        let disliked = UserDefaults.standard.dictionary(forKey: "myWaveDislikedArtists") as? [String: Int] ?? [:]
-        profile.dislikedArtists = Array(disliked.filter { $0.value >= 1 }.keys.prefix(30))
+        profile.dislikedArtists = Array(taste.coolArtists.prefix(30))
         return profile
     }
 
@@ -105,7 +104,7 @@ enum WaveAI {
             let key = WaveBuilder.songKey(artist: song.artist, title: song.title)
             let artist = WaveBuilder.artistKey(song.artist)
             guard ContentFilter.allows(song), !TrackQuality.isJunkVersion(song.title),
-                  !profile.known.contains(key), !disliked.contains(artist),
+                  !profile.known.contains(key), !disliked.contains(artist), !Dislikes.shared.contains(song),
                   seen.insert(key).inserted, perArtist[artist, default: 0] < 3 else { return false }
             perArtist[artist, default: 0] += 1
             return true

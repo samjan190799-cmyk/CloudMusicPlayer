@@ -329,7 +329,8 @@ struct LibraryView: View {
                         artist: song.display.artist,
                         isCurrent: status.isCurrent(song.id),
                         isPlaying: status.isPlayingTrack(song.id),
-                        downloadable: song.downloadable
+                        downloadable: song.downloadable,
+                        song: song.player
                     )
                 }
                 .buttonStyle(PressableButtonStyle())
@@ -387,7 +388,8 @@ struct LibraryView: View {
                 title: song.display.title,
                 subtitle: song.display.artist + (size ?? ""),
                 isCurrent: status.isCurrent(song.id),
-                isPlaying: status.isPlayingTrack(song.id)
+                isPlaying: status.isPlayingTrack(song.id),
+                song: playerTrack
             ) {
                 HStack(spacing: 0) {
                     if let onDownload = song.onDownload {
@@ -648,7 +650,8 @@ struct ArtistDetailView: View {
                                 title: track.display.title,
                                 subtitle: MusicLibrary.sourceLabel(for: track),
                                 isCurrent: status.isCurrent(track.id),
-                                isPlaying: status.isPlayingTrack(track.id)
+                                isPlaying: status.isPlayingTrack(track.id),
+                                song: track
                             ) {
                                 Menu {
                                     TrackMenuItems(track: queue[index])

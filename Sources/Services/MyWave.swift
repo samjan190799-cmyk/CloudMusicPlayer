@@ -48,8 +48,10 @@ struct WaveTaste {
     var seeds: [WaveSeed] = []
     /// «исполнитель|название» песен, которые человек уже знает (для «Незнакомого»)
     var knownSongs: Set<String> = []
-    var dislikedSongs: Set<String> = []
+    /// Исполнители, которых волна больше не ставит
     var dislikedArtists: Set<String> = []
+    /// Исполнители, у которых 👎 больше, чем ♥: ИИ их не предлагает
+    var coolArtists: Set<String> = []
     var recent: Set<String> = []
 
     var isEmpty: Bool { seeds.isEmpty }
@@ -79,8 +81,6 @@ final class MyWave: ObservableObject {
     private var playedNames: [String] = []
 
     private static let styleKey = "myWaveStyle"
-    private static let dislikedSongsKey = "myWaveDislikedSongs"
-    private static let dislikedArtistsKey = "myWaveDislikedArtists"
     private static let recentKey = "myWaveRecent"
 
     private init() {
@@ -269,32 +269,41 @@ final class MyWave: ObservableObject {
 
     // MARK: Не нравится
 
-    /// 👎: песня больше не прозвучит, исполнитель после двух отметок пропадает из волны
-    func dislikeCurrent() {
-        let player = AudioPlayerManager.shared
-        guard let track = player.currentTrack else { return }
-        let song = AppleSongPlayback.shared.playingSong(forTrackID: track.id)
-        let artist = song?.artist ?? NowPlayingAppleInfo.shared.display(for: track).artist
-        let key = WaveBuilder.artistKey(artist)
-
-        var songs = UserDefaults.standard.stringArray(forKey: Self.dislikedSongsKey) ?? []
-        songs.append(track.id)
-        if let song = song { songs.append(song.id) }
-        UserDefaults.standard.set(Array(songs.suffix(600)), forKey: Self.dislikedSongsKey)
-
-        var artists = UserDefaults.standard.dictionary(forKey: Self.dislikedArtistsKey) as? [String: Int] ?? [:]
-        let count = (artists[key] ?? 0) + 1
-        if !key.isEmpty { artists[key] = count }
-        UserDefaults.standard.set(artists, forKey: Self.dislikedArtistsKey)
-
-        if count >= 2 {
-            pool.removeAll { WaveBuilder.artistKey($0.artist) == key }
-            AppRouter.shared.showToast("Больше не будем ставить \(WaveBuilder.primaryArtist(artist))", icon: "hand.thumbsdown.fill")
-        } else {
-            AppRouter.shared.showToast("Понятно, такое будет реже", icon: "hand.thumbsdown.fill")
+    /// Песне поставили 👎 (`Dislikes`): из запаса уходит она сама, а если исполнителя больше не ставим — и его песни.
+    /// true — исполнитель ушёл из волны именно с этой отметкой
+    func songDisliked(artistKey: String, removedLikes: Int) -> Bool {
+        let dislikes = Dislikes.shared.artistCounts[artistKey] ?? 0
+        let likes = Self.favoriteTracks().filter { WaveBuilder.artistKey(Self.display($0)?.artist ?? "") == artistKey }.count
+        let isFollowed = Self.followedArtists().contains(artistKey)
+        let isOut = !artistKey.isEmpty && Self.outweighs(dislikes: dislikes, likes: likes, isFollowed: isFollowed, atLeast: 2)
+        pool.removeAll { song in
+            Dislikes.shared.contains(song) || (isOut && WaveBuilder.artistKey(song.artist) == artistKey)
         }
-        HapticManager.shared.triggerImpact(style: .medium)
-        player.nextTrack()
+        let wasOut = Self.outweighs(dislikes: dislikes - 1, likes: likes + removedLikes, isFollowed: isFollowed, atLeast: 2)
+        return isOut && !wasOut
+    }
+
+    /// 👎 ставят в любом плеере, и у любимого исполнителя бывают неудачные песни: он уходит, только если
+    /// отметок больше, чем ♥, и на него не подписаны
+    private static func outweighs(dislikes: Int, likes: Int, isFollowed: Bool, atLeast: Int) -> Bool {
+        dislikes >= atLeast && dislikes > likes && !isFollowed
+    }
+
+    private static func favoriteTracks() -> [PlaylistTrack] {
+        PlaylistManager.shared.playlists.first { $0.id == PlaylistManager.favoritesUUID }?.tracks ?? []
+    }
+
+    private static func followedArtists() -> Set<String> {
+        Set(ArtistFollows.shared.artists.map { WaveBuilder.artistKey($0.name) })
+    }
+
+    /// Подписи для вкуса: из Apple Music, если известны; эфир и аудиокниги вкус не показывают
+    private static func display(_ track: PlaylistTrack) -> TrackText.Display? {
+        guard track.sourceName != "Аудиокниги", !LiveRadio.isLive(track) else { return nil }
+        if let info = NowPlayingAppleInfo.shared.cached(for: track.id) {
+            return TrackText.Display(title: info.title, artist: info.artist)
+        }
+        return track.display
     }
 
     // MARK: Вкус
@@ -314,21 +323,14 @@ final class MyWave: ObservableObject {
             seeds[key] = seed
         }
 
-        func display(_ track: PlaylistTrack) -> TrackText.Display? {
-            guard track.sourceName != "Аудиокниги", !LiveRadio.isLive(track) else { return nil }
-            if let info = NowPlayingAppleInfo.shared.cached(for: track.id) {
-                return TrackText.Display(title: info.title, artist: info.artist)
-            }
-            return track.display
-        }
-
         for artist in ArtistFollows.shared.artists {
             add(artist.name, appleID: artist.id, weight: 6)
         }
-        let favorites = PlaylistManager.shared.playlists.first { $0.id == PlaylistManager.favoritesUUID }?.tracks ?? []
-        for track in favorites {
+        var likes: [String: Int] = [:]
+        for track in favoriteTracks() {
             guard let shown = display(track) else { continue }
             add(shown.artist, weight: 3)
+            likes[WaveBuilder.artistKey(shown.artist), default: 0] += 1
             taste.knownSongs.insert(WaveBuilder.songKey(artist: shown.artist, title: shown.title))
         }
         for (index, entry) in ListeningHistory.shared.entries.prefix(400).enumerated() {
@@ -342,16 +344,24 @@ final class MyWave: ObservableObject {
             add(track.display.artist, weight: 0.3)
         }
 
-        let disliked = UserDefaults.standard.dictionary(forKey: dislikedArtistsKey) as? [String: Int] ?? [:]
-        taste.dislikedArtists = Set(disliked.filter { $0.value >= 2 }.map { $0.key })
-        taste.dislikedSongs = Set(UserDefaults.standard.stringArray(forKey: dislikedSongsKey) ?? [])
+        let dislikes = Dislikes.shared.artistCounts
+        let followed = followedArtists()
+        func artists(withDislikes atLeast: Int) -> Set<String> {
+            Set(dislikes.filter { key, count in
+                outweighs(dislikes: count, likes: likes[key] ?? 0, isFollowed: followed.contains(key), atLeast: atLeast)
+            }.keys)
+        }
+        taste.dislikedArtists = artists(withDislikes: 2)
+        taste.coolArtists = artists(withDislikes: 1)
         taste.recent = Set(UserDefaults.standard.stringArray(forKey: recentKey) ?? [])
         taste.seeds = seeds.values
             .filter { !taste.dislikedArtists.contains($0.key) }
             .map { seed in
-                // Один «не нравится» — исполнитель звучит реже
+                // Исполнитель с 👎 звучит реже — тем реже, чем меньше у него ♥
                 var adjusted = seed
-                if disliked[seed.key] == 1 { adjusted.weight *= 0.4 }
+                if let count = dislikes[seed.key] {
+                    adjusted.weight *= 1 - 0.6 * Double(count) / Double(count + (likes[seed.key] ?? 0))
+                }
                 return adjusted
             }
             .sorted { $0.weight > $1.weight }
@@ -463,7 +473,7 @@ enum WaveBuilder {
         func clean(_ list: [WaveSong], dropKnown: Bool) -> [AppleSong] {
             var seen = Set<String>()
             let base = list.map { $0.song }.filter { song in
-                !taste.dislikedSongs.contains(song.id)
+                !Dislikes.shared.contains(song)
                     && ContentFilter.allows(song)
                     && !taste.dislikedArtists.contains(artistKey(song.artist))
                     && (!dropKnown || !taste.knownSongs.contains(songKey(artist: song.artist, title: song.title)))

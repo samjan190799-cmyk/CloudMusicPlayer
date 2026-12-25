@@ -376,7 +376,7 @@ final class MusicAssistant: ObservableObject {
             AppleSongPlayback.shared.shuffle(songs)
         } else {
             AudioPlayerManager.shared.isShuffleEnabled = false
-            AppleSongPlayback.shared.play(songs, at: 0)
+            AppleSongPlayback.shared.playFromStart(songs)
         }
     }
 

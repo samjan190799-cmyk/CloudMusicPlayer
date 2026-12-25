@@ -37,6 +37,30 @@ private func coverImage(from data: Data?) -> Image {
     return Image(systemName: "music.note")
 }
 
+// MARK: - Кнопка «не нравится»
+
+/// 👎 для песни, которая показана на виджете; у уже отмеченной снимает отметку. Эфир и аудиокниги отмечать нечего
+@available(iOSApplicationExtension 17.0, *)
+struct WidgetDislikeButton: View {
+    let state: SharedPlayerState
+    let size: CGFloat
+
+    var body: some View {
+        if let id = state.dislikeID {
+            let isDisliked = state.isDisliked == true
+            Button(intent: DislikeIntent(trackID: id, removesMark: isDisliked)) {
+                Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                    .font(.system(size: size))
+                    // Касание чуть мимо значка открыло бы приложение
+                    .frame(width: 36, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isDisliked ? "Снять отметку «не нравится»" : "Не нравится")
+        }
+    }
+}
+
 // MARK: - Small Widget (рабочий стол, маленький)
 
 struct PlayerWidgetSmallView: View {
@@ -72,15 +96,20 @@ struct PlayerWidgetSmallView: View {
                     .lineLimit(1)
                     .padding(.horizontal, 6)
 
-                // Кнопка Play/Pause
+                // Play/Pause и 👎
                 if #available(iOSApplicationExtension 17.0, *) {
-                    Button(intent: TogglePlayPauseIntent()) {
-                        Image(systemName: entry.state.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    HStack(spacing: 10) {
+                        Button(intent: TogglePlayPauseIntent()) {
+                            Image(systemName: entry.state.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                .foregroundStyle(.white)
+                                .font(.system(size: 30))
+                                .shadow(color: .cyan.opacity(0.45), radius: 8)
+                        }
+                        .buttonStyle(.plain)
+
+                        WidgetDislikeButton(state: entry.state, size: 17)
                             .foregroundStyle(.white)
-                            .font(.system(size: 30))
-                            .shadow(color: .cyan.opacity(0.45), radius: 8)
                     }
-                    .buttonStyle(.plain)
                 } else {
                     Image(systemName: entry.state.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .foregroundStyle(.white)
@@ -165,13 +194,16 @@ struct PlayerWidgetMediumView: View {
     @ViewBuilder
     private var controlButtons: some View {
         if #available(iOSApplicationExtension 17.0, *) {
-            HStack(spacing: 20) {
+            // Промежутки сами подстраиваются под ширину: с четвёртой кнопкой постоянные не поместились бы
+            HStack(spacing: 0) {
                 Button(intent: SkipPreviousIntent()) {
                     Image(systemName: "backward.fill")
                         .foregroundStyle(.white)
                         .font(.system(size: 17))
                 }
                 .buttonStyle(.plain)
+
+                Spacer(minLength: 0)
 
                 Button(intent: TogglePlayPauseIntent()) {
                     Image(systemName: entry.state.isPlaying ? "pause.circle.fill" : "play.circle.fill")
@@ -181,12 +213,19 @@ struct PlayerWidgetMediumView: View {
                 }
                 .buttonStyle(.plain)
 
+                Spacer(minLength: 0)
+
                 Button(intent: SkipNextIntent()) {
                     Image(systemName: "forward.fill")
                         .foregroundStyle(.white)
                         .font(.system(size: 17))
                 }
                 .buttonStyle(.plain)
+
+                Spacer(minLength: 0)
+
+                WidgetDislikeButton(state: entry.state, size: 18)
+                    .foregroundStyle(.white)
             }
         } else {
             // iOS 16: кнопки не интерактивны, просто отображают состояние
@@ -224,44 +263,63 @@ struct PlayerWidgetLockRectView: View {
     let entry: PlayerEntry
 
     var body: some View {
-        HStack(spacing: 6) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(entry.state.trackTitle)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
-                Text(entry.state.artistName)
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
+        if #available(iOSApplicationExtension 17.0, *) {
+            // Четыре кнопки рядом с названием не помещаются — они под ним, во всю ширину
+            VStack(alignment: .leading, spacing: 3) {
+                trackInfo
 
-            Spacer(minLength: 4)
-
-            if #available(iOSApplicationExtension 17.0, *) {
-                HStack(spacing: 10) {
+                HStack(spacing: 0) {
                     Button(intent: SkipPreviousIntent()) {
-                        Image(systemName: "backward.fill").font(.system(size: 13))
-                    }.buttonStyle(.plain)
-
+                        controlIcon("backward.fill", size: 14)
+                    }
                     Button(intent: TogglePlayPauseIntent()) {
-                        Image(systemName: entry.state.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 15, weight: .bold))
-                    }.buttonStyle(.plain)
-
+                        controlIcon(entry.state.isPlaying ? "pause.fill" : "play.fill", size: 17)
+                    }
                     Button(intent: SkipNextIntent()) {
-                        Image(systemName: "forward.fill").font(.system(size: 13))
-                    }.buttonStyle(.plain)
+                        controlIcon("forward.fill", size: 14)
+                    }
+                    WidgetDislikeButton(state: entry.state, size: 15)
+                        .frame(maxWidth: .infinity)
                 }
-            } else {
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 2)
+        } else {
+            // iOS 16: кнопки не интерактивны, просто отображают состояние
+            HStack(spacing: 6) {
+                trackInfo
+
+                Spacer(minLength: 4)
+
                 HStack(spacing: 10) {
                     Image(systemName: "backward.fill").font(.system(size: 13))
                     Image(systemName: entry.state.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 15))
                     Image(systemName: "forward.fill").font(.system(size: 13))
                 }
             }
+            .padding(.horizontal, 2)
         }
-        .padding(.horizontal, 2)
+    }
+
+    /// Кнопка занимает всю свою четверть ширины: по одному значку на экране блокировки трудно попасть
+    private func controlIcon(_ name: String, size: CGFloat) -> some View {
+        Image(systemName: name)
+            .font(.system(size: size, weight: .bold))
+            .frame(maxWidth: .infinity, minHeight: 28)
+            .contentShape(Rectangle())
+    }
+
+    private var trackInfo: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(entry.state.trackTitle)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(.primary)
+                .lineLimit(1)
+            Text(entry.state.artistName)
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+        }
     }
 }
 

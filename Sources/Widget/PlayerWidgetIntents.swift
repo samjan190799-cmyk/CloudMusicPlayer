@@ -44,6 +44,35 @@ struct SkipPreviousIntent: AppIntent {
     }
 }
 
+// MARK: - Dislike
+
+/// 👎: песня больше не включится сама, играет следующая
+struct DislikeIntent: AppIntent {
+    static var title: LocalizedStringResource = "Не нравится"
+    static var description = IntentDescription("Больше не включать эту песню")
+    static var openAppWhenRun: Bool = false
+    /// Кнопке нужен id песни с виджета — в «Командах» такое действие бесполезно
+    static var isDiscoverable: Bool = false
+
+    @Parameter(title: "Песня")
+    var trackID: String
+
+    @Parameter(title: "Снять отметку")
+    var removesMark: Bool
+
+    init() {}
+
+    init(trackID: String, removesMark: Bool) {
+        self.trackID = trackID
+        self.removesMark = removesMark
+    }
+
+    func perform() async throws -> some IntentResult {
+        sendWidgetCommand((removesMark ? WidgetDislikeCommand.remove : WidgetDislikeCommand.mark) + trackID)
+        return .result()
+    }
+}
+
 // MARK: - Helpers
 
 /// Записывает команду в shared UserDefaults и отправляет Darwin-уведомление основному приложению.

@@ -223,7 +223,8 @@ struct PlaylistDetailView: View {
                 title: display.title,
                 subtitle: display.artist,
                 isCurrent: status.isCurrent(track.id),
-                isPlaying: status.isPlayingTrack(track.id)
+                isPlaying: status.isPlayingTrack(track.id),
+                song: track
             ) {
                 Menu {
                     TrackMenuItems(

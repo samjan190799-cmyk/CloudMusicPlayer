@@ -214,13 +214,13 @@ final class RadioPlayer: ObservableObject {
         pushFromPool(context: context)
     }
 
-    /// Отсев: ускоренные/замедленные и т. п. версии, фильтр содержания, слишком короткие (< 75 с) и длинные (> 10 мин),
+    /// Отсев: ускоренные/замедленные и т. п. версии, фильтр содержания, песни с 👎, слишком короткие (< 75 с) и длинные (> 10 мин),
     /// повторы одной песни (разные альбомы), не больше 4 песен одного исполнителя на станцию
     static func curate(_ songs: [AppleSong]) -> [AppleSong] {
         var seen = Set<String>()
         var perArtist: [String: Int] = [:]
         return songs.filter { song in
-            guard !TrackQuality.isJunkVersion(song.title), ContentFilter.allows(song) else { return false }
+            guard !TrackQuality.isJunkVersion(song.title), ContentFilter.allows(song), !Dislikes.shared.contains(song) else { return false }
             if song.durationSeconds > 0 && (song.durationSeconds < 75 || song.durationSeconds > 600) { return false }
             guard seen.insert(WaveBuilder.songKey(artist: song.artist, title: song.title)).inserted else { return false }
             let artist = WaveBuilder.artistKey(song.artist)
@@ -314,7 +314,8 @@ final class RadioPlayer: ObservableObject {
                                           artworkTemplate: apple.artworkTemplate ?? song.artworkTemplate,
                                           isExplicit: apple.isExplicit)
                     }
-                    guard ContentFilter.allows(ready) else { return (index, nil) }
+                    // С подписями Apple Music песня с 👎 узнаётся и под другим роликом
+                    guard ContentFilter.allows(ready), !Dislikes.shared.contains(ready) else { return (index, nil) }
                     let track = YouTubeTrack(
                         id: video.id,
                         title: ready.title,

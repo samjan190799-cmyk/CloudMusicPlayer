@@ -30,6 +30,11 @@ enum TrackText {
 
     static let unknownArtist = "Неизвестный исполнитель"
 
+    /// Вместо исполнителя — название сервиса или «Неизвестный исполнитель»
+    static func isPlaceholder(artist: String) -> Bool {
+        placeholderArtists.contains(artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
     static func display(title: String, artist: String?) -> Display {
         let cacheKey = title + "\u{1}" + (artist ?? "")
         if let cached = cacheLock.withLock({ cache[cacheKey] }) {

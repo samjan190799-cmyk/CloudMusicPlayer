@@ -54,12 +54,15 @@ struct ContentView: View {
             if let toast = router.toast {
                 VStack {
                     ToastView(toast: toast)
+                        // Сообщение с кнопкой закрывает собой верх экрана — касание мимо кнопки его убирает
+                        .onTapGesture { router.hideToast() }
                         .padding(.top, 8)
+                        .padding(.horizontal, 12)
                     Spacer()
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(3)
-                .allowsHitTesting(false)
+                .allowsHitTesting(toast.action != nil)
             }
 
             // Тайный сюрприз — поверх всего (см. SurpriseCenter)

@@ -90,7 +90,7 @@ final class SongOfDay: ObservableObject {
 
     private static func isEligible(_ track: PlaylistTrack) -> Bool {
         if LiveRadio.isLive(track) || AppleSongPlayback.isPlaceholder(track.id) { return false }
-        if track.sourceName == "Аудиокниги" { return false }
+        if track.sourceName == "Аудиокниги" || Dislikes.shared.contains(track) { return false }
         if let duration = track.duration, duration >= 20 * 60 { return false }
         return !AudioPlayerManager.isRemovedCloudTrack(track.toPlayerTrack())
     }

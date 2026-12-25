@@ -39,6 +39,15 @@ final class AppRouter: ObservableObject {
         let id = UUID()
         let message: String
         let icon: String
+        var action: ToastAction? = nil
+
+        static func == (lhs: Toast, rhs: Toast) -> Bool { lhs.id == rhs.id }
+    }
+
+    /// Кнопка в сообщении, например «Вернуть»
+    struct ToastAction {
+        let title: String
+        let perform: () -> Void
     }
 
     @Published var selectedTab: AppTab = .home
@@ -91,15 +100,15 @@ final class AppRouter: ObservableObject {
         similarSeed = seed
     }
 
-    func showToast(_ message: String, icon: String = "checkmark.circle.fill") {
+    func showToast(_ message: String, icon: String = "checkmark.circle.fill", action: ToastAction? = nil) {
         // Сообщения приходят и из фоновых задач — интерфейс меняем только на главном потоке
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { self.showToast(message, icon: icon) }
+            DispatchQueue.main.async { self.showToast(message, icon: icon, action: action) }
             return
         }
         toastWorkItem?.cancel()
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-            toast = Toast(message: message, icon: icon)
+            toast = Toast(message: message, icon: icon, action: action)
         }
         let workItem = DispatchWorkItem { [weak self] in
             withAnimation(.easeOut(duration: 0.25)) {
@@ -107,8 +116,21 @@ final class AppRouter: ObservableObject {
             }
         }
         toastWorkItem = workItem
-        // Длинное сообщение должно успеть прочитаться
-        let seconds = min(max(1.8, Double(message.count) * 0.055), 5)
+        // Длинное сообщение должно успеть прочитаться, а до кнопки надо ещё дотянуться
+        let seconds = action == nil ? min(max(1.8, Double(message.count) * 0.055), 5) : 6
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: workItem)
+    }
+
+    func hideToast() {
+        toastWorkItem?.cancel()
+        withAnimation(.easeOut(duration: 0.25)) {
+            toast = nil
+        }
+    }
+
+    /// Нажата кнопка в сообщении
+    func runToastAction(_ action: ToastAction) {
+        hideToast()
+        action.perform()
     }
 }

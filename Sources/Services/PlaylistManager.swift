@@ -165,6 +165,9 @@ class PlaylistManager: ObservableObject {
             playlists[index].tracks.append(added)
             savePlaylists()
         }
+        if playlistId == PlaylistManager.favoritesUUID {
+            Dislikes.shared.favoriteAdded(track)
+        }
     }
     
     /// Свой порядок песен (перетаскивание в плейлисте)
@@ -221,6 +224,32 @@ class PlaylistManager: ObservableObject {
                 startFavoriteDownload(track)
             }
         }
+    }
+
+    /// Песня, с которой сняли ♥, и её место в избранном
+    struct FavoritePlace: Codable {
+        let track: PlaylistTrack
+        let index: Int
+    }
+
+    /// Снять ♥ так, чтобы его можно было вернуть как было (`restoreFavorites`)
+    func takeFavorites(where matches: (PlaylistTrack) -> Bool) -> [FavoritePlace] {
+        guard let list = playlists.firstIndex(where: { $0.id == PlaylistManager.favoritesUUID }) else { return [] }
+        let taken = playlists[list].tracks.enumerated()
+            .filter { matches($0.element) }
+            .map { FavoritePlace(track: $0.element, index: $0.offset) }
+        guard !taken.isEmpty else { return [] }
+        playlists[list].tracks.removeAll { track in taken.contains { $0.track == track } }
+        savePlaylists()
+        return taken
+    }
+
+    func restoreFavorites(_ places: [FavoritePlace]) {
+        guard !places.isEmpty, let list = playlists.firstIndex(where: { $0.id == PlaylistManager.favoritesUUID }) else { return }
+        for place in places where !playlists[list].tracks.contains(place.track) {
+            playlists[list].tracks.insert(place.track, at: min(place.index, playlists[list].tracks.count))
+        }
+        savePlaylists()
     }
 
     static var autoDownloadFavorites: Bool {

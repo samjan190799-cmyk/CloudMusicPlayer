@@ -10,6 +10,7 @@ struct NowPlayingView: View {
     @ObservedObject private var artwork = NowPlayingArtwork.shared
     @ObservedObject private var extender = CoverExtender.shared
     @ObservedObject private var playlists = PlaylistManager.shared
+    @ObservedObject private var dislikes = Dislikes.shared
     @AppStorage("dynamicPlayerColor") private var dynamicColor = true
     @AppStorage(MotionArtwork.settingKey) private var motionEnabled = true
     /// Обложка во весь экран (от края до края сверху) вместо квадрата посередине
@@ -609,12 +610,13 @@ struct NowPlayingView: View {
                     live.toggleFavorite(track: track)
                 }
                 .accessibilityLabel(isFavoriteStation ? "Убрать из любимых станций" : "В любимые станции")
-            } else if wave.isActive {
-                // Волна: «не нравится» — следующая песня, и такое будет реже
-                roundButton(systemName: "hand.thumbsdown", isActive: false) {
-                    wave.dislikeCurrent()
+            } else if Dislikes.canMark(track) {
+                // Песня больше не включится сама, играет следующая; второе нажатие у отмеченной снимает отметку
+                let isDisliked = dislikes.contains(track)
+                roundButton(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown", isActive: isDisliked) {
+                    dislikes.toggle(track)
                 }
-                .accessibilityLabel("Не нравится")
+                .accessibilityLabel(isDisliked ? "Снять отметку «не нравится»" : "Не нравится")
             } else {
                 roundButton(systemName: "text.book.closed", isActive: false) {
                     AppRouter.shared.showStory(track)

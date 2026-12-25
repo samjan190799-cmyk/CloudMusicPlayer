@@ -135,6 +135,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
     private var loadStartedAt: (trackID: String, date: Date)?
     /// Поток оборвался посреди песни — после переподключения продолжаем с того же места, а не сначала
     private var retryResumePosition: (trackID: String, seconds: Double)?
+    /// Номер запущенной очереди: растёт, когда включают другой список (для «Вернуть» после 👎)
+    private var queueNumber = 0
     /// Трек, восстановленный после перезапуска приложения: в историю второй раз не пишется
     private(set) var restoredTrackID: String?
     private var sessionCancellables = Set<AnyCancellable>()
@@ -306,10 +308,11 @@ class AudioPlayerManager: NSObject, ObservableObject {
     
     // MARK: - Управление воспроизведением
     
-    /// Воспроизведение конкретного трека
+    /// Воспроизведение конкретного трека. Песни с 👎 в очередь не попадают — кроме той, которую включили сами
     func play(track: PlayerTrack, in queue: [PlayerTrack]) {
         loadStartedAt = (track.id, Date())
-        self.playlist = queue
+        queueNumber += 1
+        self.playlist = queue.filter { $0.id == track.id || !Dislikes.shared.contains($0) }
         if isShuffleEnabled {
             generateShuffledPlaylist(keeping: track)
         }
@@ -538,16 +541,16 @@ class AudioPlayerManager: NSObject, ObservableObject {
         return Array(queue[start...])
     }
 
-    /// Воспроизвести набор треков по порядку, начиная с указанного
-    func playInOrder(_ tracks: [PlayerTrack], startingAt index: Int = 0) {
-        guard tracks.indices.contains(index) else { return }
+    /// Воспроизвести набор треков по порядку — с первого без 👎
+    func playInOrder(_ tracks: [PlayerTrack]) {
+        guard let first = tracks.first(where: { !Dislikes.shared.contains($0) }) ?? tracks.first else { return }
         isShuffleEnabled = false
-        play(track: tracks[index], in: tracks)
+        play(track: first, in: tracks)
     }
 
     /// Перемешать и воспроизвести набор треков
     func playShuffled(_ tracks: [PlayerTrack]) {
-        guard let first = tracks.randomElement() else { return }
+        guard let first = tracks.filter({ !Dislikes.shared.contains($0) }).randomElement() ?? tracks.randomElement() else { return }
         isShuffleEnabled = true
         play(track: first, in: tracks)
     }
@@ -625,10 +628,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
         scheduleWarmUp(after: 0.5)
     }
 
-    /// Дописать треки в конец очереди (радио и волна дополняют свой список), без повторов
+    /// Дописать треки в конец очереди (радио и волна дополняют свой список), без повторов и песен с 👎
     func appendTracks(_ tracks: [PlayerTrack]) {
         let known = Set(playlist.map { $0.id })
-        let fresh = tracks.filter { !known.contains($0.id) }
+        let fresh = tracks.filter { !known.contains($0.id) && !Dislikes.shared.contains($0) }
         guard !fresh.isEmpty else { return }
         playlist.append(contentsOf: fresh)
         if isShuffleEnabled {
@@ -648,8 +651,12 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
 
     private func removeFromQueues(trackId: String) {
-        playlist.removeAll { $0.id == trackId }
-        shuffledPlaylist.removeAll { $0.id == trackId }
+        removeFromQueues { $0.id == trackId }
+    }
+
+    private func removeFromQueues(where matches: (PlayerTrack) -> Bool) {
+        playlist.removeAll(where: matches)
+        shuffledPlaylist.removeAll(where: matches)
     }
 
     private func syncCurrentIndex() {
@@ -658,6 +665,82 @@ class AudioPlayerManager: NSObject, ObservableObject {
             return
         }
         currentTrackIndex = getPlaylist().firstIndex(where: { $0.id == current.id }) ?? -1
+    }
+
+    // MARK: - Песня с 👎
+
+    /// Откуда ушла песня с 👎: «Вернуть» продолжит её с того же места
+    struct DislikedPlace {
+        fileprivate let queueNumber: Int
+        fileprivate let index: Int?
+        fileprivate let shuffledIndex: Int?
+        fileprivate let wasCurrent: Bool
+        fileprivate let wasPlaying: Bool
+        fileprivate let seconds: Double
+        /// Следующей песни нет — эта осталась в плеере на паузе
+        fileprivate var stayed = false
+    }
+
+    /// Убрать из очереди песню с 👎 и всё, что подходит под `same` (та же песня другим роликом).
+    /// Если она сейчас играет — включается следующая, а без следующей — пауза
+    func leaveDisliked(_ track: PlayerTrack, same: (PlayerTrack) -> Bool) -> DislikedPlace {
+        var place = DislikedPlace(
+            queueNumber: queueNumber,
+            index: playlist.firstIndex(of: track),
+            shuffledIndex: shuffledPlaylist.firstIndex(of: track),
+            wasCurrent: currentTrack == track,
+            wasPlaying: playbackState == .playing,
+            seconds: currentTime
+        )
+        // Идёт плавный переход: следующая песня уже звучит, на неё и переходим
+        if place.wasCurrent, crossfade != nil { finishCrossfade() }
+
+        func isLeaving(_ other: PlayerTrack) -> Bool { other == track || same(other) }
+        let current = currentTrack
+        removeFromQueues { $0 != current && isLeaving($0) }
+        syncCurrentIndex()
+        guard place.wasCurrent, let current = current, isLeaving(current) else {
+            queueChanged()
+            updateSharedPlayerState()
+            return place
+        }
+
+        if let next = upcomingTrack(), next != current {
+            nextTrack()
+            removeFromQueues(trackId: current.id)
+            syncCurrentIndex()
+        } else {
+            place.stayed = current == track
+            // У радио и волны дальше могут быть песни, для которых пара ещё ищется
+            AppleSongPlayback.shared.continueAfterQueueEnd(currentTrackID: current.id)
+            if playbackState == .playing {
+                togglePlayPause()
+            } else {
+                updateSharedPlayerState()
+            }
+        }
+        return place
+    }
+
+    /// «Вернуть» после 👎: песня снова на своём месте в очереди и звучит с секунды, на которой её прервали
+    func bringBack(_ track: PlayerTrack, to place: DislikedPlace) {
+        // За эти секунды включили другой список — его не перебиваем
+        guard place.queueNumber == queueNumber else { return }
+        if place.stayed {
+            if place.wasPlaying, currentTrack == track, playbackState == .paused { togglePlayPause() }
+            return
+        }
+        if let index = place.index { playlist.insert(track, at: min(index, playlist.count)) }
+        if let index = place.shuffledIndex { shuffledPlaylist.insert(track, at: min(index, shuffledPlaylist.count)) }
+        guard place.wasCurrent else {
+            syncCurrentIndex()
+            queueChanged()
+            return
+        }
+        currentTrack = track
+        syncCurrentIndex()
+        if place.seconds > 3 { retryResumePosition = (track.id, place.seconds) }
+        loadAndPlay(track: track)
     }
 
     // MARK: - Вспомогательные методы
@@ -2176,11 +2259,24 @@ class AudioPlayerManager: NSObject, ObservableObject {
             case "skipPrevious":
                 self?.previousTrack()
             default:
-                break
+                self?.handleDislikeCommand(command)
             }
         }
     }
     
+    /// 👎 в виджете приходит с id песни: виджет мог ещё не обновиться, а отметить надо ту, что на нём показана
+    private func handleDislikeCommand(_ command: String) {
+        for prefix in [WidgetDislikeCommand.mark, WidgetDislikeCommand.remove] where command.hasPrefix(prefix) {
+            let id = command.dropFirst(prefix.count)
+            guard let track = ([currentTrack].compactMap { $0 } + playlist).first(where: { $0.id == id }) else { return }
+            if prefix == WidgetDislikeCommand.mark {
+                Dislikes.shared.mark(track)
+            } else {
+                Dislikes.shared.remove(track)
+            }
+        }
+    }
+
     /// Записывает текущее состояние плеера в shared UserDefaults и перезагружает таймлайны виджета.
     func updateSharedPlayerState() {
         let track = currentTrack
@@ -2202,7 +2298,9 @@ class AudioPlayerManager: NSObject, ObservableObject {
             trackTitle: track?.title ?? "CloudMusicPlayer",
             artistName: track?.artist ?? "Нет трека",
             isPlaying: isPlaying,
-            coverData: coverData
+            coverData: coverData,
+            dislikeID: track.flatMap { Dislikes.canMark($0) ? $0.id : nil },
+            isDisliked: track.map { Dislikes.shared.contains($0) }
         )
         state.save()
         

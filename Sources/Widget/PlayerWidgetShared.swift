@@ -4,6 +4,12 @@ import Foundation
 let kAppGroupID = "group.com.samvel.cloudmusicplayer"
 let kDarwinCommandName = "com.samvel.cloudmusicplayer.widgetCommand"
 
+/// Команды кнопки 👎: за началом идёт id песни
+enum WidgetDislikeCommand {
+    static let mark = "dislike:"
+    static let remove = "removeDislike:"
+}
+
 // MARK: - Shared state model (используется и в приложении, и в виджете)
 struct SharedPlayerState: Codable {
     var trackTitle: String
@@ -11,6 +17,9 @@ struct SharedPlayerState: Codable {
     var isPlaying: Bool
     /// PNG обложки, max 200×200, nil если нет
     var coverData: Data?
+    /// id песни для кнопки 👎; nil — отмечать нечего (эфир, аудиокнига, ничего не играет)
+    var dislikeID: String? = nil
+    var isDisliked: Bool? = nil
 
     static let empty = SharedPlayerState(
         trackTitle: "CloudMusicPlayer",
