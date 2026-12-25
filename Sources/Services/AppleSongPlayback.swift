@@ -86,7 +86,7 @@ final class AppleSongPlayback: ObservableObject {
     @Published private(set) var failures: [String: String] = [:]
     /// Песни, которым поставили ♥, пока ищется их пара: сердечко уже горит, в избранное попадут, когда она найдётся
     @Published private(set) var awaitingFavorite: Set<String> = []
-    /// Очередь «Скачать всё»: пару на YouTube для этих песен ещё не нашли (первую ищем сейчас)
+    /// Очередь «Скачать всё»: пару на YouTube для этих песен ещё не нашли (ищем по `parallelPairs` сразу)
     @Published private(set) var waitingDownloads: [AppleSong] = [] {
         didSet { saveUnfinishedDownloads() }
     }
