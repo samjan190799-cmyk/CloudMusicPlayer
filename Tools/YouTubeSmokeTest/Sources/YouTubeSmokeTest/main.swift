@@ -628,6 +628,8 @@ if case .playlist(let id)? = PastedLink.find(in: "https://youtube.com/playlist?l
 } else {
     check(false, "Плейлист по ссылке")
 }
+let noPlaylist = await YouTubeChannelAPI.playlist(id: "VLPLq0fUa1kZ3xWc7Tn5Rb9Yd2Hs8Mv4Ge6J")
+check(noPlaylist.page == nil && noPlaylist.isClosed, "Плейлист, которого нет: YouTube так и отвечает")
 
 // MARK: - 4. Чарты (грузятся при создании сервиса)
 

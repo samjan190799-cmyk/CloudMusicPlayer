@@ -240,9 +240,17 @@ enum YouTubeChannelAPI {
 
     /// Плейлист обычного YouTube в виде страницы — запасной вариант, если YouTube Music его не открыл
     static func playlistPage(id: String) async -> MusicPage? {
-        guard let root = await post(path: "browse", payload: ["browseId": id]) else { return nil }
+        await playlist(id: id).page
+    }
+
+    /// `isClosed` — YouTube ответил, что показать нечего: плейлист удалён или открыт только владельцу
+    static func playlist(id: String) async -> (page: MusicPage?, isClosed: Bool) {
+        guard let root = await post(path: "browse", payload: ["browseId": id]) else { return (nil, false) }
         let collected = collect(root: root, fallbackUploader: "")
-        guard !collected.videos.isEmpty else { return nil }
+        guard !collected.videos.isEmpty else {
+            let alerts = root["alerts"] as? [[String: Any]] ?? []
+            return (nil, alerts.contains { ($0["alertRenderer"] as? [String: Any])?["type"] as? String == "ERROR" })
+        }
 
         var title = ""
         if let meta = (root["metadata"] as? [String: Any])?["playlistMetadataRenderer"] as? [String: Any] {
@@ -258,7 +266,7 @@ enum YouTubeChannelAPI {
             return false
         }
         let first = collected.videos[0]
-        return MusicPage(
+        let page = MusicPage(
             browseId: id,
             kind: .playlist,
             title: title.isEmpty ? "Плейлист" : title,
@@ -271,6 +279,7 @@ enum YouTubeChannelAPI {
             tracks: collected.videos,
             sections: []
         )
+        return (page, false)
     }
 
     // MARK: Сеть

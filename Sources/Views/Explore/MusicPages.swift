@@ -122,6 +122,8 @@ final class MusicPageModel: ObservableObject {
     @Published private(set) var page: MusicPage?
     @Published private(set) var isLoading = false
     @Published private(set) var failed = false
+    /// Не открылось не из-за связи: плейлист удалён или виден только владельцу
+    @Published private(set) var isClosed = false
 
     init(browseId: String) {
         self.browseId = browseId
@@ -148,12 +150,15 @@ final class MusicPageModel: ObservableObject {
         isLoading = true
         failed = false
         var result = await YouTubeMusicAPI.browse(id: browseId)
+        var closed = false
         // Обычные плейлисты YouTube (например, с канала) каталог Music открывает не всегда
-        if (result?.tracks.isEmpty ?? true), browseId.hasPrefix("VL"),
-           let web = await YouTubeChannelAPI.playlistPage(id: browseId) {
-            result = web
+        if (result?.tracks.isEmpty ?? true), browseId.hasPrefix("VL") {
+            let web = await YouTubeChannelAPI.playlist(id: browseId)
+            result = web.page ?? result
+            closed = web.isClosed
         }
         isLoading = false
+        isClosed = closed
         if let result = result, !(result.tracks.isEmpty && result.sections.isEmpty && result.title.isEmpty) {
             page = result
             Self.recent.keep(result, for: browseId)
@@ -1056,9 +1061,11 @@ struct MusicCollectionView: View {
                 }
             } else {
                 EmptyStateView(
-                    icon: "wifi.exclamationmark",
-                    title: "Не получилось загрузить",
-                    message: "Проверьте интернет и попробуйте ещё раз.",
+                    icon: model.isClosed ? "lock" : "wifi.exclamationmark",
+                    title: model.isClosed ? "Плейлист закрыт или удалён" : "Не получилось загрузить",
+                    message: model.isClosed
+                        ? "Если он ваш, включите для него в YouTube «Доступ по ссылке» и нажмите «Повторить»."
+                        : "Проверьте интернет и попробуйте ещё раз.",
                     actionTitle: "Повторить"
                 ) {
                     Task { await model.load(force: true) }
