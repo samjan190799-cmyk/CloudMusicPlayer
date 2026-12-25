@@ -166,7 +166,9 @@ final class AppleSongPlayback: ObservableObject {
     /// Песни списка, которые ещё впереди, — без поставленных в очередь вручную
     var upcomingSongs: [AppleSong] {
         let player = AudioPlayerManager.shared
-        let songs = Dictionary(playingList.map { (queueTrack(for: $0).id, $0) }, uniquingKeysWith: { first, _ in first })
+        // Заглушка стоит в очереди и после того, как её пара нашлась: плеер подменит её, когда дойдёт до песни
+        let ids = playingList.map { (queueTrack(for: $0).id, $0) } + playingList.map { (Self.placeholderPrefix + $0.id, $0) }
+        let songs = Dictionary(ids, uniquingKeysWith: { first, _ in first })
         return player.upNext.filter { !player.isHandPicked($0.id) }.compactMap { songs[$0.id] }
     }
 

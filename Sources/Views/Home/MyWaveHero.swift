@@ -60,6 +60,11 @@ struct MyWaveHero: View {
             }
         }
         .padding(.horizontal, Metrics.screenPadding)
+        .task(id: "\(wave.style.rawValue) \(access.isAuthorized)") {
+            // Главная сначала спокойно откроется
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if !Task.isCancelled { await wave.prepare() }
+        }
     }
 
     private func tap() {

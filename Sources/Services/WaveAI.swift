@@ -169,16 +169,3 @@ enum WaveAI {
         }
     }
 }
-
-/// Ответ ИИ, который можно проверить, не дожидаясь его (волна не ждёт ИИ дольше ~7 с)
-actor PendingSongs {
-    private var songs: [AppleSong]? = nil
-
-    func set(_ value: [AppleSong]) {
-        songs = value
-    }
-
-    func get() -> [AppleSong]? {
-        songs
-    }
-}

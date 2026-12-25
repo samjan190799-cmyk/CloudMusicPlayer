@@ -81,6 +81,15 @@ final class MyWave: ObservableObject, EndlessSource {
     /// Что уже предлагал ИИ и что звучало в волне («исполнитель — название») — чтобы не повторялся
     private var playedNames: [String] = []
 
+    /// Начало волны, подобранное заранее
+    private struct Opening {
+        let style: WaveStyle
+        let seeds: [WaveSeed]
+        let songs: [AppleSong]
+        let date = Date()
+    }
+    private var opening: Opening? = nil
+
     private static let styleKey = "myWaveStyle"
     private static let recentKey = "myWaveRecent"
 
@@ -118,6 +127,31 @@ final class MyWave: ObservableObject, EndlessSource {
         }
     }
 
+    /// Открыта главная — первые песни подбираем заранее: нажали «Мою волну» — музыка идёт сразу
+    @MainActor func prepare() async {
+        guard AppleCatalog.isAvailable, !isLoading, !isActive, freshOpening == nil else { return }
+        let chosen = style
+        let taste = Self.currentTaste()
+        let seeds = Self.pickSeeds(from: taste.seeds)
+        let songs = await Self.openingSongs(style: taste.isEmpty ? .popular : chosen, seeds: seeds, taste: taste)
+        // Пока подбирали, волну уже включили или главную закрыли
+        guard !songs.isEmpty, !Task.isCancelled, !isLoading, !isActive else { return }
+        opening = Opening(style: chosen, seeds: seeds, songs: songs)
+        AppleSongPlayback.shared.prefetch(songs, limit: 3)
+    }
+
+    /// Подобранное заранее ещё годится: характер волны тот же, прошло меньше часа
+    private var freshOpening: Opening? {
+        opening.flatMap { $0.style == style && Date().timeIntervalSince($0.date) < 3600 ? $0 : nil }
+    }
+
+    /// Песни для начала: немного исполнителей — чтобы музыка началась быстро, остальных догрузим
+    private static func openingSongs(style: WaveStyle, seeds: [WaveSeed], taste: WaveTaste) async -> [AppleSong] {
+        await withDeadline(30) {
+            await WaveBuilder.batch(style: style, seeds: Array(seeds.prefix(5)), taste: taste, size: 24)
+        } ?? []
+    }
+
     func start() {
         guard !isLoading else { return }
         isLoading = true
@@ -127,46 +161,22 @@ final class MyWave: ObservableObject, EndlessSource {
         HapticManager.shared.triggerImpact(style: .medium)
         let taste = Self.currentTaste()
         let style = taste.isEmpty ? .popular : self.style
-        let seeds = Self.pickSeeds(from: taste.seeds)
+        // Подбирали, когда о вкусе ещё ничего не знали, а теперь знаем, — подбираем заново
+        let ready = freshOpening.flatMap { $0.seeds.isEmpty == taste.isEmpty ? $0 : nil }
+        opening = nil
+        let seeds = ready?.seeds ?? Self.pickSeeds(from: taste.seeds)
         // ИИ (ключ из Настроек → ИИ) подбирает песни по избранному — параллельно с подбором по каталогу
         let useAI = WaveAI.isAvailable && !taste.isEmpty
         let profile = useAI ? WaveAI.profile(taste: taste) : WaveAI.Profile()
         playedNames = []
-        let startedAt = Date()
-        let pending = PendingSongs()
-        let aiTask = Task { () -> [AppleSong] in
-            let songs = await Self.aiSuggestions(enabled: useAI, style: style, profile: profile, exclude: [], count: 25)
-            await pending.set(songs)
-            return songs
-        }
+        let aiTask = Task { await Self.aiSuggestions(enabled: useAI, style: style, profile: profile, exclude: [], count: 25) }
 
         Task { [weak self] in
-            // Сначала немного исполнителей — чтобы музыка началась быстро, остальное догрузим
-            let catalogQuick = await withDeadline(30) {
-                await WaveBuilder.batch(style: style, seeds: Array(seeds.prefix(5)), taste: taste, size: 24)
-            } ?? []
-            // Ответа ИИ ждём не дольше ~7 с от начала: дольше — музыка начнётся по каталогу, а песни ИИ встанут следом
-            var aiFirst: [AppleSong]? = nil
-            if useAI {
-                while Date().timeIntervalSince(startedAt) < 7 {
-                    if let ready = await pending.get() {
-                        aiFirst = ready
-                        break
-                    }
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                }
-            }
-            let quick = Self.blend(ai: aiFirst ?? [], catalog: catalogQuick)
-            if useAI && aiFirst == nil {
-                Task { [weak self] in
-                    let late = await aiTask.value
-                    await MainActor.run {
-                        guard let self = self, self.generation == current else { return }
-                        let fresh = late.filter { !self.queuedIDs.contains($0.id) }
-                        self.pool.insert(contentsOf: fresh, at: 0)
-                    }
-                }
-            }
+            var catalog = ready?.songs.filter { $0.isWelcome } ?? []
+            if catalog.isEmpty { catalog = await Self.openingSongs(style: style, seeds: seeds, taste: taste) }
+            // Музыка ИИ не ждёт: он думает 5–10 с, и его песни встанут следующими. Ждём, только если каталог ничего не дал
+            let suggested = await withDeadline(catalog.isEmpty ? 20 : 0.05) { await aiTask.value }
+            let quick = Self.blend(ai: suggested ?? [], catalog: catalog)
             await MainActor.run {
                 guard let self = self, self.generation == current else { return }
                 guard !quick.isEmpty else {
@@ -185,7 +195,13 @@ final class MyWave: ObservableObject, EndlessSource {
                 AudioPlayerManager.shared.isShuffleEnabled = false
                 // Крутилка — пока не найдётся звук первой песни
                 AppleSongPlayback.shared.playFirstAvailable(first, context: Self.context) { _ in
-                    if self.generation == current { self.isLoading = false }
+                    guard self.generation == current else { return }
+                    self.isLoading = false
+                    guard suggested == nil else { return }
+                    Task { @MainActor in
+                        let late = await aiTask.value
+                        if self.generation == current { self.putNext(late) }
+                    }
                 }
             }
             guard seeds.count > 5 else { return }
@@ -198,6 +214,27 @@ final class MyWave: ObservableObject, EndlessSource {
                 self.pool = WaveBuilder.arrange(self.pool)
             }
         }
+    }
+
+    /// ИИ ответил, когда музыка уже играет: его песни встают сразу за следующей — её звук уже готов
+    private func putNext(_ suggested: [AppleSong]) {
+        guard isActive else { return }
+        let playback = AppleSongPlayback.shared
+        let waiting = playback.upcomingSongs
+        let playing = AudioPlayerManager.shared.currentTrack.flatMap { playback.playingSong(forTrackID: $0.id) }
+        let staying = Set(([playing, waiting.first].compactMap { $0 }).map { WaveBuilder.songKey(artist: $0.artist, title: $0.title) })
+        let new = suggested.filter { song in
+            !queuedIDs.contains(song.id) && !staying.contains(WaveBuilder.songKey(artist: song.artist, title: song.title))
+        }
+        guard !new.isEmpty else { return }
+        let rest = Self.blend(ai: new, catalog: Array(waiting.dropFirst()) + pool)
+        let songs = WaveBuilder.arrangeKeepingOrder(Array(waiting.prefix(1)) + rest)
+        let next = Array(songs.prefix(max(waiting.count, 10)))
+        pool = Array(songs.dropFirst(next.count))
+        queuedIDs.append(contentsOf: new.map { $0.id })
+        playedNames.append(contentsOf: new.map { "\($0.artist) — \($0.title)" })
+        Self.remember(next)
+        playback.replaceUpcoming(with: next, context: Self.context)
     }
 
     /// Подложить песен в конец, когда очередь подходит к концу
@@ -305,6 +342,7 @@ final class MyWave: ObservableObject, EndlessSource {
     }
 
     func tasteChanged() {
+        opening = nil
         pool.removeAll { !$0.isWelcome }
     }
 
@@ -343,6 +381,7 @@ final class MyWave: ObservableObject, EndlessSource {
     func songDisliked(artistKey: String, removedLikes: Int) -> Bool {
         var opinions = Self.artistOpinions()
         let isOut = !artistKey.isEmpty && opinions.isOut(artistKey)
+        opening = nil
         pool.removeAll { song in
             Dislikes.shared.contains(song) || (isOut && WaveBuilder.artistKey(song.artist) == artistKey)
         }
@@ -493,23 +532,17 @@ enum WaveBuilder {
     /// Собрать порцию песен под характер волны
     static func batch(style: WaveStyle, seeds: [WaveSeed], taste: WaveTaste, size: Int) async -> [AppleSong] {
         let catalog = WaveCatalog.shared
+        // Чарт страны для «Популярного» — вместе с исполнителями, а не после них
+        async let hits = style.mix.chart > 0 ? catalog.chartSongs() : []
+
         // 1. Свои исполнители: их популярные песни и похожие исполнители
-        var seedSongs: [WaveSong] = []
-        var similar: [(id: String, name: String)] = []
-        let seedKeys = Set(taste.seeds.map { $0.key })
-        await withTaskGroup(of: WaveCatalog.ArtistView?.self) { group in
-            for seed in seeds.prefix(10) {
-                group.addTask {
-                    guard let id = await catalog.artistID(for: seed) else { return nil }
-                    return await catalog.view(artistID: id)
-                }
-            }
-            for await view in group {
-                guard let view = view else { continue }
-                seedSongs.append(contentsOf: view.topSongs)
-                similar.append(contentsOf: view.similar)
-            }
+        let own = await firstAnswers(to: Array(seeds.prefix(10))) { seed -> WaveCatalog.ArtistView? in
+            guard let id = await catalog.artistID(for: seed) else { return nil }
+            return await catalog.view(artistID: id)
         }
+        let seedSongs = own.flatMap { $0.topSongs }
+        let similar = own.flatMap { $0.similar }
+        let seedKeys = Set(taste.seeds.map { $0.key })
 
         // 2. Похожие исполнители, которых нет среди своих (для «Незнакомого» — особенно)
         var similarSongs: [WaveSong] = []
@@ -520,20 +553,13 @@ enum WaveBuilder {
                 .filter { seen.insert($0.id).inserted }
                 .shuffled()
                 .prefix(style == .discover ? 10 : 6)
-            await withTaskGroup(of: WaveCatalog.ArtistView?.self) { group in
-                for artist in fresh {
-                    group.addTask { await catalog.view(artistID: artist.id) }
-                }
-                for await view in group {
-                    if let view = view { similarSongs.append(contentsOf: view.topSongs) }
-                }
-            }
+            similarSongs = await firstAnswers(to: Array(fresh)) { await catalog.view(artistID: $0.id) }.flatMap { $0.topSongs }
         }
 
-        // 3. Чарт страны (для «Популярного» и если вкус ещё не известен)
-        var chartSongs: [WaveSong] = []
-        if style.mix.chart > 0 || (seedSongs.isEmpty && similarSongs.isEmpty) {
-            chartSongs = await catalog.chartSongs()
+        // 3. Чарт страны (для «Популярного» и если больше ничего не нашлось)
+        var chartSongs = await hits
+        if chartSongs.isEmpty, seedSongs.isEmpty, similarSongs.isEmpty { chartSongs = await catalog.chartSongs() }
+        if !chartSongs.isEmpty {
             let tasteGenres = Dictionary(grouping: (seedSongs + similarSongs).flatMap { $0.genres }, by: { $0 })
                 .mapValues { $0.count }
             if !tasteGenres.isEmpty {
@@ -630,7 +656,6 @@ actor WaveCatalog {
         let similar: [(id: String, name: String)]
     }
 
-    private var storefront: String? = nil
     private var views: [String: (date: Date, view: ArtistView)] = [:]
     private var chart: (date: Date, songs: [WaveSong])? = nil
     /// Имя → id исполнителя в Apple Music («» — не нашли, больше не ищем)
@@ -717,10 +742,7 @@ actor WaveCatalog {
 
     private func storefrontCode() async -> String {
         if let chosen = AppleMusicChartsModel.regionOverride { return chosen }
-        if let storefront = storefront { return storefront }
-        let code = (try? await MusicDataRequest.currentCountryCode) ?? UserDefaults.standard.string(forKey: "appleStorefrontCode") ?? "us"
-        storefront = code
-        return code
+        return await AppleStorefront.code() ?? "us"
     }
 
     private static func get(_ path: String) async -> [String: Any]? {
