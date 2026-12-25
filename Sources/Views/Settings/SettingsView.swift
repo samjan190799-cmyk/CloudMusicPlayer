@@ -502,9 +502,11 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         VStack(spacing: 6) {
-            Image(systemName: "waveform")
-                .font(.system(size: 26, weight: .semibold))
-                .foregroundColor(accent)
+            Image("Logo")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 48, height: 48)
+                .accessibilityHidden(true)
             Text("CloudPlayer \(appVersion)")
                 .font(.appHeadline)
                 .foregroundColor(Palette.textPrimary)
