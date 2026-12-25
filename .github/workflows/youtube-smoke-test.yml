@@ -19,6 +19,7 @@ on:
       - "Sources/Services/StreamProxy.swift"
       - "Sources/Services/YouTubeMusic.swift"
       - "Sources/Services/YouTubeChannels.swift"
+      - "Sources/Services/PastedLink.swift"
       - "Sources/Services/LiveRadio.swift"
       - "Sources/Services/AudioLevelMeter.swift"
       - "Sources/Services/Equalizer.swift"

@@ -216,52 +216,30 @@ private struct ShazamActions: View {
 
     var body: some View {
         let youTubeID = playback.youTubeID(for: song)
-        let isPlaying = youTubeID.map(status.isPlayingTrack) ?? false
-        let isFavorite = playback.isFavorite(song)
-        let download = youTubeID.map { downloads.getDownloadStatus(for: $0) } ?? .notDownloaded
 
         VStack(spacing: 12) {
-            HStack(spacing: 10) {
-                Button {
+            SongButtons(
+                isPlaying: youTubeID.map(status.isPlayingTrack) ?? false,
+                isFavorite: playback.isFavorite(song),
+                download: youTubeID.map { downloads.getDownloadStatus(for: $0) } ?? .notDownloaded,
+                onPlay: {
                     HapticManager.shared.triggerImpact(style: .medium)
                     playback.play([song], at: 0)
-                } label: {
-                    Label(isPlaying ? "Пауза" : "Слушать", systemImage: isPlaying ? "pause.fill" : "play.fill")
-                }
-                .buttonStyle(PrimaryCapsuleButtonStyle())
-
-                Button {
+                },
+                onFavorite: {
                     HapticManager.shared.triggerImpact(style: .light)
                     playback.toggleFavorite(song)
-                } label: {
-                    Label(isFavorite ? "В избранном" : "В избранное", systemImage: isFavorite ? "heart.fill" : "heart")
-                }
-                .buttonStyle(SecondaryCapsuleButtonStyle())
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-
-            HStack(spacing: 10) {
-                Button {
+                },
+                onDownload: {
                     HapticManager.shared.triggerImpact(style: .light)
                     playback.download(song)
-                } label: {
-                    libraryLabel(download)
-                }
-                .buttonStyle(SecondaryCapsuleButtonStyle())
-                .disabled(!canDownload(download))
-
-                Button {
+                },
+                onAddToPlaylist: {
                     playback.withPlayerTrack(song) { track in
                         AppRouter.shared.addToPlaylist(track.toPlaylistTrack())
                     }
-                } label: {
-                    Label("В плейлист", systemImage: "text.badge.plus")
                 }
-                .buttonStyle(SecondaryCapsuleButtonStyle())
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
+            )
 
             if playback.resolving.contains(song.id) {
                 HStack(spacing: 10) {
@@ -287,27 +265,6 @@ private struct ShazamActions: View {
             .font(.appSubheadline)
             .foregroundColor(Palette.textSecondary)
             .multilineTextAlignment(.center)
-    }
-
-    /// Скачанную и ту, что уже качается, второй раз не скачать
-    private func canDownload(_ status: DownloadStatus) -> Bool {
-        switch status {
-        case .notDownloaded, .failed: return true
-        case .downloading, .downloaded: return false
-        }
-    }
-
-    /// «В медиатеку» — скачать: скачанное сразу появляется в медиатеке и играет без интернета
-    @ViewBuilder
-    private func libraryLabel(_ status: DownloadStatus) -> some View {
-        switch status {
-        case .downloaded:
-            Label("В медиатеке", systemImage: "checkmark")
-        case .downloading(let progress):
-            Label("\(Int(progress * 100))%", systemImage: "arrow.down.circle")
-        case .notDownloaded, .failed:
-            Label("В медиатеку", systemImage: "plus")
-        }
     }
 }
 

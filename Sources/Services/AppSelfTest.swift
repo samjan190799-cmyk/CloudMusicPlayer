@@ -142,6 +142,8 @@ final class AppSelfTest: ObservableObject {
             }
         }
 
+        stage = "Ссылка из YouTube"
+        await linkCheck(marathonFound.first?.id ?? "dQw4w9WgXcQ")
         stage = "Тексты песен"
         await lyricsCheck()
         stage = "Эфирное радио"
@@ -728,6 +730,24 @@ final class AppSelfTest: ObservableObject {
         if !missing.isEmpty { detail += "; не нашлось: " + missing.joined(separator: ", ") }
         if YouTubeService.shared.isMusicSearchUnavailable { detail += " (через обычный YouTube)" }
         check(missing.isEmpty && slowest < 10, "Песни Apple Music: подбор звука", detail)
+    }
+
+    /// Поле «Вставьте ссылку из YouTube»: песня открывается по ссылке, какой делится приложение YouTube
+    private func linkCheck(_ id: String) async {
+        let name = "Ссылка из YouTube"
+        guard PastedLink.find(in: "https://youtu.be/\(id)?si=selftest") == .video(id: id, playlist: nil) else {
+            check(false, name, "ссылка не разобрана")
+            return
+        }
+        let start = Date()
+        switch await YouTubeChannelAPI.video(id: id) {
+        case .song(let track)?:
+            check(!track.title.isEmpty, name, "«\(track.title.prefix(40))» за \(Self.f(Date().timeIntervalSince(start))) с")
+        case .live?, .missing?:
+            check(false, name, "песня из поиска по ссылке не открылась")
+        case nil:
+            record(name, .warning, "YouTube не ответил")
+        }
     }
 
     /// «Радио по жанру» (песни Apple Music, звук с YouTube): 8 песен подряд — как его обычно слушают.

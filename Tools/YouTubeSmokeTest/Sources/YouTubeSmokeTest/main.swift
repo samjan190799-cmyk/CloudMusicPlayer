@@ -598,6 +598,37 @@ if let channel = labelChannel {
     check(false, "Нет канала для проверки страницы")
 }
 
+// MARK: - 3d. Поле «Вставьте ссылку из YouTube»: то, чем делятся приложения YouTube и YouTube Music
+
+section("Ссылка из приложения YouTube")
+if case .video(let id, nil)? = PastedLink.find(in: "https://youtu.be/dQw4w9WgXcQ?si=smoke"),
+   case .song(let track)? = await YouTubeChannelAPI.video(id: id) {
+    check(track.title.contains("Never Gonna Give You Up") && track.uploader.contains("Rick Astley"),
+          "Видео по ссылке: название и автор", "\(track.title) — \(track.uploader)")
+    print("   длительность: \(track.duration > 0 ? "\(track.duration) с" : "неизвестна (придёт со ссылкой на звук)")")
+} else {
+    check(false, "Видео по ссылке открывается")
+}
+if case .missing? = await YouTubeChannelAPI.video(id: "aaaaaaaaaaa") {
+    check(true, "Удалённое видео: понятно, что его нет")
+} else {
+    check(false, "Удалённое видео: понятно, что его нет")
+}
+if case .page(let address)? = PastedLink.find(in: "https://youtube.com/@Queen?si=smoke") {
+    let (link, _) = await YouTubeChannelAPI.resolve(address)
+    check(link == .channel("UCiMhD4jzUqG-IgPzUmmytRQ"), "Канал по имени «@Queen»", "\(String(describing: link))")
+} else {
+    check(false, "Канал по имени «@Queen»", "ссылка не разобрана")
+}
+let nobody = await YouTubeChannelAPI.resolve(URL(string: "https://www.youtube.com/@net-takogo-kanala-1234567")!)
+check(nobody.link == nil && nobody.answered, "Имя, которого нет: YouTube так и отвечает")
+if case .playlist(let id)? = PastedLink.find(in: "https://youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i&si=smoke"),
+   let page = await YouTubeChannelAPI.playlistPage(id: id) {
+    check(!page.tracks.isEmpty && !page.title.isEmpty, "Плейлист по ссылке", "\(page.title): \(page.tracks.count) треков")
+} else {
+    check(false, "Плейлист по ссылке")
+}
+
 // MARK: - 4. Чарты (грузятся при создании сервиса)
 
 section("Канал исполнителя («тема»): альбомы и синглы")

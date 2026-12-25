@@ -397,6 +397,71 @@ struct LiveDownloadButton: View {
     }
 }
 
+// MARK: - Кнопки под найденной песней
+
+/// «Слушать», «В избранное», «В медиатеку», «В плейлист» — под песней, которую узнал Shazam или открыли по ссылке
+struct SongButtons: View {
+    let isPlaying: Bool
+    let isFavorite: Bool
+    let download: DownloadStatus
+    let onPlay: () -> Void
+    let onFavorite: () -> Void
+    let onDownload: () -> Void
+    let onAddToPlaylist: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Button(action: onPlay) {
+                    Label(isPlaying ? "Пауза" : "Слушать", systemImage: isPlaying ? "pause.fill" : "play.fill")
+                }
+                .buttonStyle(PrimaryCapsuleButtonStyle())
+
+                Button(action: onFavorite) {
+                    Label(isFavorite ? "В избранном" : "В избранное", systemImage: isFavorite ? "heart.fill" : "heart")
+                }
+                .buttonStyle(SecondaryCapsuleButtonStyle())
+            }
+
+            HStack(spacing: 10) {
+                Button(action: onDownload) {
+                    libraryLabel
+                }
+                .buttonStyle(SecondaryCapsuleButtonStyle())
+                .disabled(!canDownload)
+
+                Button(action: onAddToPlaylist) {
+                    Label("В плейлист", systemImage: "text.badge.plus")
+                }
+                .buttonStyle(SecondaryCapsuleButtonStyle())
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+    }
+
+    /// Скачанную и ту, что уже качается, второй раз не скачать
+    private var canDownload: Bool {
+        switch download {
+        case .notDownloaded, .failed: return true
+        case .downloading, .downloaded: return false
+        }
+    }
+
+    /// «В медиатеку» — скачать: скачанное сразу появляется в медиатеке и играет без интернета
+    @ViewBuilder
+    private var libraryLabel: some View {
+        switch download {
+        case .downloaded:
+            Label("В медиатеке", systemImage: "checkmark")
+        case .downloading(let progress):
+            Label("\(Int(progress * 100))%", systemImage: "arrow.down.circle")
+        case .notDownloaded, .failed:
+            Label("В медиатеку", systemImage: "plus")
+        }
+    }
+}
+
 // MARK: - Пустое состояние
 
 struct EmptyStateView: View {

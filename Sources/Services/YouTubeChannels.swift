@@ -116,6 +116,54 @@ enum YouTubeChannelAPI {
         return videos
     }
 
+    // MARK: По вставленной ссылке
+
+    enum LinkedVideo {
+        case song(YouTubeTrack)
+        /// Эфир идёт, ещё не начался или только что закончился — записи, которую можно включить, нет
+        case live
+        /// Удалено, закрыто автором, или такого видео нет
+        case missing
+    }
+
+    /// Название, автор и длительность видео по номеру; nil — YouTube не ответил.
+    /// Короткий ответ `player` бывает пустым («подтвердите, что вы не бот»). Обходить это не нужно: название и автора
+    /// видит на странице видео любой посетитель, нет там только длительности (она придёт вместе со ссылкой на звук)
+    static func video(id: String) async -> LinkedVideo? {
+        if let details = await post(path: "player", payload: ["videoId": id])?["videoDetails"] as? [String: Any],
+           let title = details["title"] as? String, !title.isEmpty {
+            if ["isLive", "isUpcoming", "isPostLiveDvr"].contains(where: { details[$0] as? Bool == true }) { return .live }
+            let seconds = Int(details["lengthSeconds"] as? String ?? "") ?? 0
+            return .song(makeTrack(id: id, title: title, uploader: details["author"] as? String ?? "", duration: seconds))
+        }
+
+        guard let page = await post(path: "next", payload: ["videoId": id]) else { return nil }
+        var title = "", author = "", isLive = false
+        walk(page) { dict in
+            if title.isEmpty, let main = dict["videoPrimaryInfoRenderer"] as? [String: Any] {
+                title = text(main["title"])
+                let views = (main["viewCount"] as? [String: Any])?["videoViewCountRenderer"] as? [String: Any]
+                isLive = views?["isLive"] as? Bool == true
+                return true
+            }
+            if author.isEmpty, let owner = dict["videoOwnerRenderer"] as? [String: Any] {
+                author = text(owner["title"])
+                return true
+            }
+            return false
+        }
+        if title.isEmpty { return .missing }
+        return isLive ? .live : .song(makeTrack(id: id, title: title, uploader: author.isEmpty ? "YouTube" : author, duration: 0))
+    }
+
+    /// Куда ведёт адрес с именем: «@имя», «/c/…», клип. `answered: false` — YouTube не ответил
+    static func resolve(_ address: URL) async -> (link: PastedLink?, answered: Bool) {
+        let (status, root) = await answer(path: "navigation/resolve_url", payload: ["url": address.absoluteString])
+        let link = (root?["endpoint"] as? [String: Any]).flatMap { PastedLink.destination(of: $0) }
+        // Такого имени нет — YouTube отвечает 404, это тоже ответ
+        return (link, status == 200 || status == 404)
+    }
+
     // MARK: Страница канала
 
     /// Вкладка «Видео»: первая страница вместе со сведениями о канале либо следующая по токену
@@ -227,8 +275,13 @@ enum YouTubeChannelAPI {
 
     // MARK: Сеть
 
-    static func post(path: String, payload extra: [String: Any]) async -> [String: Any]? {
-        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/\(path)?prettyPrint=false") else { return nil }
+    static func post(path: String, payload: [String: Any]) async -> [String: Any]? {
+        await answer(path: path, payload: payload).root
+    }
+
+    /// Ответ вместе с кодом HTTP; 0 — ответа не было
+    private static func answer(path: String, payload extra: [String: Any]) async -> (status: Int, root: [String: Any]?) {
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/\(path)?prettyPrint=false") else { return (0, nil) }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -249,21 +302,21 @@ enum YouTubeChannelAPI {
                 "gl": "RU"
             ]
         ]
-        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return (0, nil) }
         request.httpBody = body
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 print("YouTubeChannelAPI: \(path) HTTP \(status)")
-                return nil
+                return (status, nil)
             }
-            return root
+            return (status, root)
         } catch {
             print("YouTubeChannelAPI: \(path) ошибка: \(error.localizedDescription)")
-            return nil
+            return (0, nil)
         }
     }
 

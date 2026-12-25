@@ -128,6 +128,20 @@ final class MusicPageModel: ObservableObject {
         page = Self.recent.page(browseId)
     }
 
+    /// Название и обложка страницы, которую уже открывали: по вставленной ссылке известен только её номер
+    static func known(_ item: MusicItem) -> MusicItem {
+        guard let page = recent.page(item.id), !page.title.isEmpty else { return item }
+        return MusicItem(
+            kind: item.kind,
+            id: item.id,
+            title: page.title,
+            subtitle: page.artist.isEmpty ? item.subtitle : page.artist,
+            artist: page.artist,
+            thumbnailURL: page.coverURL,
+            duration: 0
+        )
+    }
+
     func load(force: Bool = false) async {
         if isLoading { return }
         if page != nil, !force, Self.recent.isFresh(browseId) { return }

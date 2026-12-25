@@ -63,14 +63,17 @@ struct ExploreView: View {
                     }
                     .padding(.horizontal, Metrics.screenPadding)
 
-                    SearchField(text: $query, placeholder: "Треки, альбомы, исполнители, каналы") {
-                        if trimmedQuery.count >= 2 {
-                            service.search(query: trimmedQuery)
-                            musicSearch.search(query: trimmedQuery, force: true)
-                            if appleAccess.isAuthorized {
-                                appleSearch.search(trimmedQuery, force: true)
+                    VStack(spacing: 10) {
+                        SearchField(text: $query, placeholder: "Треки, альбомы, исполнители, каналы") {
+                            if trimmedQuery.count >= 2, !openLink(in: trimmedQuery) {
+                                service.search(query: trimmedQuery)
+                                musicSearch.search(query: trimmedQuery, force: true)
+                                if appleAccess.isAuthorized {
+                                    appleSearch.search(trimmedQuery, force: true)
+                                }
                             }
                         }
+                        PastedLinkSection()
                     }
                     .padding(.horizontal, Metrics.screenPadding)
 
@@ -91,11 +94,15 @@ struct ExploreView: View {
             .scrollDismissesKeyboard(.immediately)
             .background(AppBackground())
             .hiddenNavigationBar()
+            .onChange(of: query) { [query] text in
+                // Ссылку вставили целиком, а не набрали по букве
+                if text.count - query.count > 3 { openLink(in: text) }
+            }
             .task(id: trimmedQuery) {
                 let current = trimmedQuery
                 guard current.count >= 2 else { return }
                 try? await Task.sleep(nanoseconds: 650_000_000)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !openLink(in: current) else { return }
                 service.search(query: current)
                 musicSearch.search(query: current)
                 if appleAccess.isAuthorized {
@@ -103,6 +110,15 @@ struct ExploreView: View {
                 }
             }
         }
+    }
+
+    /// В строке поиска ссылка на YouTube: искать её как название незачем — открываем
+    @discardableResult
+    private func openLink(in text: String) -> Bool {
+        guard PastedLink.find(in: text) != nil else { return false }
+        query = ""
+        PastedLinkModel.shared.open(text)
+        return true
     }
 
     // MARK: - Обзор

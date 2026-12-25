@@ -19,6 +19,9 @@ enum ScreenshotTour {
         ("Оркестр тишины", "Сны наяву"), ("Blue Harbor", "Late Train"), ("Тихие окна", "Дорога домой")
     ]
 
+    /// Ссылка из приложения YouTube: ролик Blender Foundation со свободной лицензией
+    private static let videoLink = "https://youtu.be/aqz-KE-bpKQ?si=tour"
+
     static func run() async {
         setvbuf(stdout, nil, _IOLBF, 0)
         try? FileManager.default.removeItem(at: folder)
@@ -69,6 +72,8 @@ enum ScreenshotTour {
             if player.playbackState == .playing { player.togglePlayPause() }
         }
         SongOfDay.shared.refresh()
+        // Ссылка в буфере обмена: кнопка вставки на экране поиска включается, только когда есть что вставить
+        UIPasteboard.general.string = videoLink
         emit("TOUR SEEDED tracks=\(tracks.count)")
     }
 
@@ -84,6 +89,17 @@ enum ScreenshotTour {
             router.select(tab)
             await shot("\(name)-\(suffix)")
         }
+
+        router.select(.search)
+        let link = PastedLinkModel.shared
+        link.open(videoLink)
+        let opened = await waitFor(20) {
+            if case .song = link.state { return true }
+            return false
+        }
+        emit("TOUR LINK opened=\(opened)")
+        await shot("link-\(suffix)")
+        link.clear()
 
         UserDefaults.standard.set(false, forKey: "libraryGallery")
         router.select(.library)
