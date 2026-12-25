@@ -222,7 +222,7 @@ final class RadioPlayer: ObservableObject, EndlessSource {
             session?.songUnliked(song, videoID: trackID)
             return
         }
-        session?.songLiked(song, videoID: trackID)
+        guard session?.songLiked(song, videoID: trackID) == true else { return }
         // Кнопка ♥ показывает своё сообщение — это следом, вместо него
         DispatchQueue.main.async {
             AppRouter.shared.showToast("В избранном — дальше будет больше похожего", icon: "heart.fill")
@@ -243,9 +243,9 @@ final class RadioPlayer: ObservableObject, EndlessSource {
     func restore(context: String, upcoming: [AppleSong]) {
         guard let station = (RadioStation.genres + RadioStation.moods).first(where: { $0.context == context }) else { return }
         let session = RadioSession(station: station)
-        session.resume(upcoming: upcoming)
         self.session = session
         activeStation = station
+        session.resume(upcoming: upcoming)
     }
 
     /// Забыть, что звучало и нравилось на станции. Если она играет — продолжит с чистого листа
@@ -420,7 +420,8 @@ final class RadioPlayer: ObservableObject, EndlessSource {
                 album: attributes["albumName"] as? String,
                 durationSeconds: (attributes["durationInMillis"] as? Int ?? 0) / 1000,
                 artworkTemplate: artwork?["url"] as? String,
-                isExplicit: (attributes["contentRating"] as? String) == "explicit"
+                isExplicit: (attributes["contentRating"] as? String) == "explicit",
+                genres: attributes["genreNames"] as? [String]
             )
         }
     }

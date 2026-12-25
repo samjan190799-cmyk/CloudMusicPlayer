@@ -23,7 +23,7 @@ enum RadioSongs {
     private static let otherVideos = try? NSRegularExpression(
         pattern: "\\b(интервью|interview|подкаст|podcast|трейлер|trailer|тизер|teaser|влог|vlog|выпуск|серия|новости|"
             + "behind the scenes|making of|dance practice|full album|полный альбом|megamix|мегамикс|сборник|подборка|"
-            + "non ?-?stop|нон ?-?стоп|compilation|playlist|плейлист)\\b",
+            + "non ?-?stop|нон ?-?стоп|compilation|playlist|плейлист|beatport|(?:episode|эпизод) ?#?\\d+)\\b",
         options: [.caseInsensitive]
     )
 
@@ -68,7 +68,7 @@ enum RadioSongs {
             let shown = TrackText.display(title: title, artist: "YouTube")
             let channel = WaveBuilder.artistKey(video.uploader)
             let isReversed = WaveBuilder.artistKey(shown.title) == channel && WaveBuilder.artistKey(shown.artist) != channel
-            return isReversed ? TrackText.Display(title: shown.artist, artist: shown.title) : shown
+            return isReversed ? TrackText.display(title: shown.artist, artist: shown.title) : shown
         }
         for regex in [quoted, looseDash] {
             guard let match = regex?.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),

@@ -44,6 +44,11 @@ enum NameMatching {
         return result
     }
 
+    /// Только буквы и цифры, строчные: «MC Hammer!» → «mchammer»
+    static func normalized(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.lowercased().unicodeScalars.filter(CharacterSet.alphanumerics.contains)))
+    }
+
     /// Имя латиницей для поискового запроса («Арам Асатрян» → «Aram Asatryan»); nil — переводить нечего
     static func latinName(_ text: String) -> String? {
         let latin = latinized(text)
@@ -148,15 +153,21 @@ enum NameMatching {
     static func nameKey(_ name: String) -> String {
         let bones = skeleton(name).replacingOccurrences(of: "c", with: "k")
         guard bones.count < 4 else { return "#" + bones }
+        let key = spelling(name)
+        var stem = Substring(key)
+        while let last = stem.last, "aeiou".contains(last) { stem.removeLast() }
+        return stem.count >= 3 ? String(stem) : key
+    }
+
+    /// Имя целиком, но одинаково для кириллицы и латиницы: «Макс Корж» и «Max Korzh», «Нюша» и «NYUSHA»
+    static func spelling(_ name: String) -> String {
         var text = latinized(name).folding(options: .diacriticInsensitive, locale: nil)
         for (from, to) in [("dzh", "j"), ("ck", "k"), ("c", "k"), ("q", "k"), ("x", "ks"), ("w", "v"), ("ph", "f"), ("y", "i")] {
             text = text.replacingOccurrences(of: from, with: to)
         }
-        var key = ""
-        for character in AppleMusicCatalog.normalized(text) where character != key.last { key.append(character) }
-        var stem = Substring(key)
-        while let last = stem.last, "aeiou".contains(last) { stem.removeLast() }
-        return stem.count >= 3 ? String(stem) : key
+        var result = ""
+        for character in normalized(text) where character != result.last { result.append(character) }
+        return result
     }
 
     /// В тексте (подпись ролика, канал) встречается имя `wanted` — с точностью до транслита

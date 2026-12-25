@@ -13,14 +13,28 @@ final class RadioSession {
     /// Песни с подписями Apple Music: второй раз не ищем
     private var captioned: [String: AppleSong] = [:]
 
-    /// Запросы и плейлисты, до которых ещё не дошли
+    /// Источники, до которых ещё не дошли: сначала проверенные (`RadioPlaylists`), потом плейлисты из поиска
+    private var playlists: [String]
     private var queries: [String]
-    private var playlists: [String] = []
+    /// Редакторские плейлисты станции и песни из них
+    private let curated: Set<String>
+    private var curatedSongs: Set<String> = []
+    /// Все проверенные источники и те из них, что отложены: YouTube их не открыл
+    private let trusted: Set<String>
+    private var postponed: [String] = []
+    /// YouTube открывает поиск, но не редакторские плейлисты: так может быть в некоторых странах
+    private static var isCuratedClosed = false
     /// Плейлисты, которые однажды не ответили: пробуем ещё раз, но не бесконечно
     private var retried: Set<String> = []
     /// Для чего уже просили «похожее» (id роликов)
     private var expanded: Set<String> = []
     private var hasAppleSongs = false
+    /// Сколько песен подряд оказалось из другого жанра
+    private var strangersInRow = 0
+    /// Чужие оказались все песни по всем запросам — жанрам Apple Music больше не верим: молчащая станция хуже
+    private var ignoresGenres = false
+    /// Впереди песни, подобранные по старым правилам (`RadioGuard.version`)
+    private var hasOldPlan = false
 
     private var isWorking = false
     /// Песни, которым только что поставили ♥: загрузить похожее (id роликов)
@@ -37,6 +51,13 @@ final class RadioSession {
         self.station = station
         mix = RadioMix(memory: RadioMemoryStore.shared.stations[station.id] ?? RadioMemory(), hidesExplicit: ContentFilter.hidesExplicit)
         queries = station.youTubeQueries
+        let editorial = Self.popularFirst(RadioPlaylists.curated(for: station.id))
+        let seeds = RadioPlaylists.seeds(for: station.id).shuffled()
+        curated = Set(editorial)
+        trusted = Set(editorial + seeds)
+        playlists = (Self.isCuratedClosed ? [] : editorial) + seeds
+        postponed = Self.isCuratedClosed ? editorial : []
+        mix.forgetLikes { !RadioGuard.fits($0.song, on: station) }
     }
 
     private var isPlaying: Bool {
@@ -57,16 +78,30 @@ final class RadioSession {
         repeat {
             var hasMore = true
             if mix.freshCount < 8 { hasMore = await loadMore() }
-            let next = await nextSongs(8, after: ready.map { WaveBuilder.artistKey($0.artist) })
+            let next = await nextSongs(8, after: ready.map { RadioMix.artistKey($0.artist) })
             if next.isEmpty && !hasMore { break }
             ready += next
-        } while ready.count < 4 && Date().timeIntervalSince(started) < 20
+        } while ready.count < 4 && Date().timeIntervalSince(started) < (ready.isEmpty ? 40 : 20)
         return ready
     }
 
-    /// Очередь станции вернулась после перезапуска приложения
+    /// Очередь станции вернулась после перезапуска приложения. Чужие песни уходят сразу, подобранные по старым
+    /// правилам — как только найдутся новые
     func resume(upcoming: [AppleSong]) {
-        mix.reserve(upcoming)
+        let fitting = upcoming.filter { RadioGuard.fits($0, on: station, isChecked: true) }
+        if fitting.count < upcoming.count { AppleSongPlayback.shared.replaceUpcoming(with: fitting, context: station.context) }
+        mix.reserve(fitting)
+        leaveStranger()
+        hasOldPlan = mix.isOutdated
+        if hasOldPlan { replan() }
+    }
+
+    /// Чужой бывает и сама песня, на которой остановились
+    private func leaveStranger() {
+        let player = AudioPlayerManager.shared
+        guard let id = player.currentTrack?.id, let song = AppleSongPlayback.shared.playingSong(forTrackID: id),
+              !RadioGuard.fits(song, on: station, isChecked: true) else { return }
+        player.skipRestoredTrack()
     }
 
     /// Память станции стёрли
@@ -79,13 +114,18 @@ final class RadioSession {
     func songStarted(_ song: AppleSong) {
         mix.hear(song)
         remember()
+        // При запуске не было сети — заменяем старые песни сейчас
+        if hasOldPlan { replan() }
     }
 
-    func songLiked(_ song: AppleSong, videoID: String) {
+    /// false — песня не из жанра станции: ♥ на ней станцию не поворачивает
+    func songLiked(_ song: AppleSong, videoID: String) -> Bool {
+        guard captioned[song.id] != nil || RadioGuard.fits(song, on: station, isChecked: true) else { return false }
         mix.like(song, videoID: videoID)
         remember()
         newLikes.append(videoID)
         work()
+        return true
     }
 
     func songUnliked(_ song: AppleSong, videoID: String) {
@@ -173,13 +213,15 @@ final class RadioSession {
         } else {
             playback.replaceUpcoming(with: songs, context: station.context)
             mix.reserve(playback.upcomingSongs)
+            hasOldPlan = false
+            leaveStranger()
         }
     }
 
     /// Исполнители, которые прозвучат перед новыми песнями: один и тот же не должен идти подряд
     private func queueArtists(_ upcoming: [AppleSong]) -> [String] {
         let current = AudioPlayerManager.shared.currentTrack.flatMap { AppleSongPlayback.shared.playingSong(forTrackID: $0.id) }
-        return ([current].compactMap { $0 } + upcoming).map { WaveBuilder.artistKey($0.artist) }
+        return ([current].compactMap { $0 } + upcoming).map { RadioMix.artistKey($0.artist) }
     }
 
     /// Следующие песни плана с подписями Apple Music. Фильтр содержания может отсеять часть, а то и все
@@ -198,6 +240,15 @@ final class RadioSession {
                 mix.drop(shown)
                 continue
             }
+            if isNew, !ignoresGenres {
+                guard RadioGuard.fits(shown, on: station, original: song, isChecked: curatedSongs.contains(song.id)) else {
+                    mix.refuse(shown)
+                    strangersInRow += 1
+                    continue
+                }
+                strangersInRow = 0
+                mix.approve(song)
+            }
             if isNew, mix.isTwin(shown) {
                 mix.drop(song, onlyVideo: true)
                 continue
@@ -208,6 +259,12 @@ final class RadioSession {
             captioned[song.id] = shown
             mix.reserve([shown])
             ready.append(shown)
+        }
+        if strangersInRow >= 12 {
+            // Этот запрос приносит чужое — перейдём к следующему
+            strangersInRow = 0
+            ignoresGenres = queries.isEmpty
+            playlists.removeAll { !trusted.contains($0) }
         }
         return ready
     }
@@ -222,7 +279,7 @@ final class RadioSession {
                     return AppleSong(id: song.id, title: apple.title, artist: apple.artist, album: apple.album,
                                      durationSeconds: song.durationSeconds,
                                      artworkTemplate: apple.artworkTemplate ?? song.artworkTemplate,
-                                     isExplicit: apple.isExplicit)
+                                     isExplicit: apple.isExplicit, genres: apple.genres)
                 }
             }
             var found: [String: AppleSong] = [:]
@@ -235,20 +292,26 @@ final class RadioSession {
 
     // MARK: Откуда песни
 
-    /// Ещё песен в запас: следующие плейлисты станции, потом похожее на её песни, в крайнем случае — чарты Apple Music.
-    /// true — нашлось то, что ещё не звучало
+    /// Ещё песен в запас: проверенные источники станции, потом плейлисты из поиска, потом похожее на её песни,
+    /// в крайнем случае — чарты Apple Music. true — нашлось то, что ещё не звучало
     @MainActor private func loadMore() async -> Bool {
         // Плейлисты, где всё уже звучало, листаем не до конца: похожее найдётся быстрее
-        for _ in 0..<4 where !playlists.isEmpty || !queries.isEmpty {
+        for _ in 0..<4 where !playlists.isEmpty || !queries.isEmpty || !postponed.isEmpty {
             if playlists.isEmpty {
-                // Ни на один запрос не ответили — вернёмся к ним в следующий раз
-                guard let found = await findPlaylists() else { break }
-                queries.removeAll { $0 == found.query }
-                playlists = Self.popularFirst(found.ids)
+                let found = queries.isEmpty ? nil : await findPlaylists()
+                if let found = found {
+                    queries.removeAll { $0 == found.query }
+                    playlists = Self.popularFirst(found.ids)
+                } else {
+                    // Ни на один запрос не ответили — вернёмся к ним в следующий раз, а пока — к отложенным
+                    playlists = postponed
+                    postponed = []
+                }
+                if playlists.isEmpty { break }
             }
             let ids = Array(playlists.prefix(3))
             playlists.removeFirst(ids.count)
-            let pages = await Self.load(ids) { await YouTubeChannelAPI.playlistPage(id: $0)?.tracks }
+            let pages = await loadSources(ids)
             if pages.isEmpty {
                 // Нет связи — эти же плейлисты в следующий раз
                 let isReachable = await NetworkCheck.isYouTubeReachable()
@@ -256,10 +319,17 @@ final class RadioSession {
                     playlists.insert(contentsOf: ids, at: 0)
                     return false
                 }
+                // Проверенные источники здесь не открываются — отложим их, а музыку найдём поиском
+                if !trusted.isDisjoint(with: ids), !queries.isEmpty {
+                    postponed = (ids + playlists).filter(trusted.contains)
+                    playlists.removeAll(where: trusted.contains)
+                    continue
+                }
             }
             let answered = Set(pages.map { $0.id })
             playlists += ids.filter { !answered.contains($0) && retried.insert($0).inserted }
-            if pages.reduce(0, { $0 + add($1, as: $1.id, kind: .station) }) > 0 { return true }
+            if !curated.isEmpty, !answered.isEmpty { Self.isCuratedClosed = !postponed.isEmpty && answered.isDisjoint(with: curated) }
+            if pages.reduce(0, { $0 + addStation($1) }) > 0 { return true }
         }
         // Плейлисты кончились (или YouTube не отвечает на поиск) — музыка вокруг песен, которые в них были
         let seeds = mix.stationSongs.compactMap { videos[$0.id]?.id }.filter { !expanded.contains($0) }.shuffled().prefix(3)
@@ -269,20 +339,41 @@ final class RadioSession {
         let songs = await withDeadline(20) { await self.station.appleSongs() } ?? []
         hasAppleSongs = !songs.isEmpty
         hadSongs = hadSongs || hasAppleSongs
-        return mix.add(RadioMix.Source(id: "apple", kind: .station, items: RadioSongs.curate(songs).map(RadioMix.Item.init))) > 0
+        let fitting = RadioSongs.curate(songs).filter { RadioGuard.fits($0, on: station, isChecked: true) }
+        curatedSongs.formUnion(fitting.map { $0.id })
+        return mix.add(RadioMix.Source(id: "apple", kind: .station, items: fitting.map(RadioMix.Item.init))) > 0
+    }
+
+    /// Плейлисты и «похожее» на опорные песни станции
+    private func loadSources(_ ids: [String]) async -> [Page] {
+        let curated = self.curated
+        return await Self.load(ids, for: station, isChecked: curated.contains) { id in
+            id.hasPrefix("VL") ? await YouTubeChannelAPI.playlistPage(id: id)?.tracks : await YouTubeChannelAPI.mix(videoID: id)
+        }
+    }
+
+    private func addStation(_ page: Page) -> Int {
+        let isSearch = page.id.hasPrefix("VL") && !curated.contains(page.id)
+        // «Miles Davis: Jazz Classics» — один исполнитель, а не жанр
+        if isSearch, station.scene == nil, RadioGuard.isOneArtist(page.items.map { $0.artist }) { return 0 }
+        if curated.contains(page.id) { curatedSongs.formUnion(page.items.map { $0.song.id }) }
+        if !page.id.hasPrefix("VL") { expanded.insert(page.id) }
+        return add(page, as: page.id.hasPrefix("VL") ? page.id : Self.similarID(page.id), kind: .station)
     }
 
     /// Плейлисты по одному из запросов станции. Обычно YouTube отвечает за секунду; молчит три — спрашиваем ещё и другими
     /// словами: отказ (бывает, когда с одного адреса идёт много запросов) может тянуться до 10 с
     @MainActor private func findPlaylists() async -> (query: String, ids: [String])? {
         let queries = self.queries
+        let station = self.station
         return await withTaskGroup(of: (query: String, ids: [String])?.self) { group in
             for (index, query) in queries.enumerated() {
                 group.addTask {
                     try? await Task.sleep(nanoseconds: UInt64(index) * 3_000_000_000)
                     guard !Task.isCancelled,
                           let found = await withDeadline(Self.patience, { await YouTubeChannelAPI.searchPlaylists(query: query) }) else { return nil }
-                    return (query, found.map { $0.id })
+                    let suited = found.filter { RadioGuard.suits(playlist: $0.title, station) }
+                    return (query, (suited.isEmpty ? found : suited).map { $0.id })
                 }
             }
             defer { group.cancelAll() }
@@ -300,7 +391,7 @@ final class RadioSession {
     @discardableResult
     @MainActor private func expand(_ videoIDs: [String], isLiked: Bool) async -> Int {
         let ids = videoIDs.filter { isLiked || !expanded.contains($0) }
-        let mixes = await Self.load(ids) { await YouTubeChannelAPI.mix(videoID: $0) }
+        let mixes = await Self.load(ids, for: station) { await YouTubeChannelAPI.mix(videoID: $0) }
         expanded.formUnion(mixes.map { $0.id })
         return mixes.reduce(0) { fresh, similar in
             let source = Self.similarID(similar.id)
@@ -327,12 +418,17 @@ final class RadioSession {
         let items: [RadioMix.Item]
     }
 
-    /// Сразу несколько ответов YouTube, и тут же — разбор названий, чтобы не занимать им главный поток
-    private static func load(_ ids: [String], _ request: @escaping (String) async -> [YouTubeTrack]?) async -> [Page] {
+    /// Сразу несколько ответов YouTube, и тут же — разбор названий и проверка жанра, чтобы не занимать ими главный поток
+    private static func load(
+        _ ids: [String], for station: RadioStation, isChecked: @escaping (String) -> Bool = { _ in false },
+        _ request: @escaping (String) async -> [YouTubeTrack]?
+    ) async -> [Page] {
         await firstAnswers(to: ids) { id in
             guard let found = await withDeadline(patience, { await request(id) }) else { return nil }
-            let videos = found.filter(RadioSongs.isSong)
-            return Page(id: id, videos: videos, items: RadioSongs.curate(videos.map(RadioSongs.song)).map(RadioMix.Item.init))
+            let isEditorial = isChecked(id)
+            let videos = found.filter { RadioSongs.isSong($0) && RadioGuard.fits(video: $0, on: station, isChecked: isEditorial) }
+            let songs = RadioSongs.curate(videos.map(RadioSongs.song)).filter { RadioGuard.fits($0, on: station, isChecked: isEditorial) }
+            return Page(id: id, videos: videos, items: songs.map(RadioMix.Item.init))
         }
     }
 

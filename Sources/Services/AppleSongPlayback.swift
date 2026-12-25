@@ -15,6 +15,8 @@ struct AppleSong: Identifiable, Codable, Hashable {
     var trackNumber: Int? = nil
     /// Пометка Explicit (ненормативная лексика) в Apple Music; nil — неизвестно
     var isExplicit: Bool? = nil
+    /// Жанры в Apple Music, главный — первым; nil — неизвестны
+    var genres: [String]? = nil
 
     func artworkURL(size: Int) -> URL? {
         guard let template = artworkTemplate else { return nil }
@@ -43,7 +45,8 @@ extension AppleSong {
             durationSeconds: Int(song.duration ?? 0),
             artworkTemplate: AppleSong.template(song.artwork),
             trackNumber: song.trackNumber,
-            isExplicit: song.contentRating == .explicit
+            isExplicit: song.contentRating == .explicit,
+            genres: song.genreNames
         )
     }
 

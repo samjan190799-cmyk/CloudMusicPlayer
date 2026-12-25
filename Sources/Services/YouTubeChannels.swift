@@ -505,11 +505,15 @@ enum YouTubeChannelAPI {
         guard duration > 0 else { return nil }
 
         var uploader = fallbackUploader
-        // Нет исполнителя в названии («Исполнитель - Песня») — его подскажет канал
-        if uploader.isEmpty, ![" - ", " – ", " — ", " -- "].contains(where: title.contains) {
+        if uploader.isEmpty {
             let details = (metadata?["metadata"] as? [String: Any])?["contentMetadataViewModel"] as? [String: Any]
             let row = (details?["metadataRows"] as? [[String: Any]])?.first
-            uploader = text((row?["metadataParts"] as? [[String: Any]])?.first?["text"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let channel = text((row?["metadataParts"] as? [[String: Any]])?.first?["text"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            // Исполнителя подскажет канал, когда его нет в названии («Исполнитель - Песня») или когда он там стоит
+            // вторым: «Numb – Linkin Park». Иначе канал не нужен: им бывает лейбл или подборка
+            let dash = [" - ", " – ", " — ", " -- "].compactMap { title.range(of: $0) }.min { $0.lowerBound < $1.lowerBound }
+            let isArtistLast = dash.map { NameMatching.normalized(String(title[$0.upperBound...])) == NameMatching.normalized(channel) }
+            if isArtistLast ?? true { uploader = channel }
         }
         return makeTrack(id: id, title: title, uploader: uploader.isEmpty ? "YouTube" : uploader, duration: duration)
     }

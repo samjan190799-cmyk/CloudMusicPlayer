@@ -361,11 +361,7 @@ actor AppleMusicCatalog {
     }
 
     static func normalized(_ text: String) -> String {
-        var scalars = String.UnicodeScalarView()
-        for scalar in text.lowercased().unicodeScalars where CharacterSet.alphanumerics.contains(scalar) {
-            scalars.append(scalar)
-        }
-        return String(scalars)
+        NameMatching.normalized(text)
     }
 
     /// Названия совпадают или одно начинается с другого («Fall» и «Fall (Remastered)»)

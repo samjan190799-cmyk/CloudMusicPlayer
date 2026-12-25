@@ -6,6 +6,10 @@ struct RadioMemory: Codable {
         let videoID: String
         let title: String
         let artist: String
+
+        var song: AppleSong {
+            AppleSong(id: RadioSongs.prefix + videoID, title: title, artist: artist, album: nil, durationSeconds: 0, artworkTemplate: nil)
+        }
     }
 
     /// Звучавшее (id песен и «исполнитель|название»), свежее в конце: не повторяется, пока есть новое
@@ -17,6 +21,8 @@ struct RadioMemory: Codable {
     var dislikes = 0
     /// ♥ минус 👎 по плейлистам, из которых взяты песни
     var scores: [String: Int] = [:]
+    /// По каким правилам подбирали песни (`RadioGuard.version`)
+    var rules: Int? = nil
 }
 
 /// План радио: какая песня следующая. Только расчёт — без сети, файлов и плеера, поэтому проверяется отдельно.
@@ -27,13 +33,16 @@ struct RadioMemory: Codable {
 struct RadioMix {
     struct Item {
         let song: AppleSong
+        /// По чему узнаём исполнителя, чтобы он не звучал слишком часто, и по чему ищем мнение о нём
         let artist: String
+        let opinionKey: String
         /// По чему узнаём песню: её id и «исполнитель|название» — ту же песню выкладывают разными роликами
         let marks: [String]
 
         init(_ song: AppleSong) {
             self.song = song
-            artist = WaveBuilder.artistKey(song.artist)
+            opinionKey = WaveBuilder.artistKey(song.artist)
+            artist = RadioMix.artistKey(song.artist)
             marks = RadioMix.marks(of: song)
         }
     }
@@ -54,6 +63,8 @@ struct RadioMix {
     }
 
     private(set) var memory: RadioMemory
+    /// Прошлые песни подобраны по старым правилам: среди них могут быть чужие
+    let isOutdated: Bool
     private var sources: [Source] = []
     /// Стоят в очереди: по чему узнаём песню → её id
     private var planned: [String: String] = [:]
@@ -61,21 +72,32 @@ struct RadioMix {
     private var dropped: Set<String> = []
     /// Звучавшее → порядковый номер (больше — позже)
     private var heardAt: [String: Int]
+    /// Исполнители последних звучавших песен
+    private var lastArtists: [String]
     /// Из какого источника взяли песню: ему и достанутся ♥ или 👎
     private var origins: [String: String] = [:]
+    /// Сколько песен источника подошло станции по жанру и сколько оказалось чужими
+    private var fitting: [String: Int] = [:]
+    private var strangers: [String: Int] = [:]
 
     private static let heardLimit = 600
+    /// На сколько песен вперёд помним, кто звучал
+    private static let artistWindow = 24
 
     init(memory: RadioMemory, hidesExplicit: Bool) {
         self.memory = memory
+        self.memory.rules = RadioGuard.version
+        isOutdated = memory.rules != RadioGuard.version
         heardAt = Dictionary(memory.heard.enumerated().map { ($1, $0) }, uniquingKeysWith: { _, last in last })
+        lastArtists = memory.heard.filter { $0.contains("|") }.suffix(Self.artistWindow).map { Self.artistKey(String($0.prefix { $0 != "|" })) }
         if hidesExplicit { dropped = Set(memory.explicit) }
     }
 
     /// Память стёрли, а станция играет дальше — как в первый раз
     mutating func forget() {
-        memory = RadioMemory()
+        memory = RadioMemory(rules: RadioGuard.version)
         heardAt = [:]
+        lastArtists = []
     }
 
     // MARK: Источники
@@ -91,9 +113,14 @@ struct RadioMix {
         sources.removeAll { $0.id == id }
     }
 
-    /// Сколько песен ещё не звучало и не стоит в очереди
+    /// Сколько песен ещё не звучало и не стоит в очереди. У одного исполнителя считаем до трёх: полсотни песен
+    /// Хаски в запасе — ещё не «Русский рэп»
     var freshCount: Int {
-        Set(sources.filter { weight(of: $0) > 0 }.flatMap { $0.items }.filter(isFresh).map { $0.marks[0] }).count
+        var songs: [String: Set<String>] = [:]
+        for item in sources.filter({ weight(of: $0) > 0 }).flatMap({ $0.items }) where isFresh(item) {
+            songs[item.artist, default: []].insert(item.marks[0])
+        }
+        return songs.values.reduce(0) { $0 + min($1.count, 3) }
     }
 
     /// Песни из плейлистов станции — вокруг них ищется ещё музыка, когда плейлисты кончились.
@@ -127,6 +154,7 @@ struct RadioMix {
         }
         let next = (heardAt.values.max() ?? 0) + 1
         marks.forEach { heardAt[$0] = next }
+        lastArtists = (lastArtists + [Self.artistKey(song.artist)]).suffix(Self.artistWindow)
     }
 
     /// Больше не предлагать эту песню; `onlyVideo` — только этот ролик, а сама песня уже есть под другим
@@ -147,6 +175,35 @@ struct RadioMix {
         let key = Self.marks(of: song)[1]
         if let owner = planned[key] { return owner != song.id }
         return key != keyBeforeCaptions[song.id] && heardAt[key] != nil && heardAt[song.id] == nil
+    }
+
+    // MARK: Жанр
+
+    /// Песня из жанра станции
+    mutating func approve(_ song: AppleSong) {
+        guard let source = origins[song.id] else { return }
+        fitting[source, default: 0] += 1
+    }
+
+    /// Песня из другого жанра. Когда таких в источнике большинство, уходит и он сам. Если это «похожее» на песню с ♥ —
+    /// станция забывает и ♥: вокруг него другая музыка
+    mutating func refuse(_ song: AppleSong) {
+        drop(song)
+        guard let id = origins[song.id], let source = sources.first(where: { $0.id == id }) else { return }
+        let count = strangers[id, default: 0] + 1
+        strangers[id] = count
+        guard count >= 4, count > fitting[id, default: 0] else { return }
+        if source.kind == .liked {
+            removeSource(id)
+            memory.liked.removeAll { id.hasSuffix($0.videoID) }
+        } else {
+            memory.scores[id] = -3
+        }
+    }
+
+    /// Забыть ♥ на песнях, которым на станции не место
+    mutating func forgetLikes(where isStranger: (RadioMemory.Liked) -> Bool) {
+        memory.liked.removeAll(where: isStranger)
     }
 
     // MARK: ♥ и 👎
@@ -185,14 +242,17 @@ struct RadioMix {
 
     // MARK: Следующие песни
 
-    /// Выбрать `count` песен. `recent` — исполнители, которые звучат перед ними (один и тот же не идёт подряд),
+    /// Выбрать `count` песен. `recent` — исполнители, которые звучат перед ними (один и тот же не идёт часто),
     /// `first` — источник первой песни (сразу после ♥ — похожее на неё), `weight` — отношение к исполнителю:
     /// 1 — обычный, больше — любимый, 0 — не ставить
     mutating func take<Random: RandomNumberGenerator>(
         _ count: Int, after recent: [String], startingWith first: String? = nil,
         weight: (String) -> Double, using random: inout Random
     ) -> [AppleSong] {
-        var artists = recent
+        // Исполнитель текущей песни есть в обоих списках
+        var artists = lastArtists
+        if let current = recent.first, artists.last == current { artists.removeLast() }
+        artists += recent
         var result: [AppleSong] = []
         while result.count < count {
             guard let (item, source) = next(after: artists, from: result.isEmpty ? first : nil, weight: weight, using: &random)
@@ -211,12 +271,15 @@ struct RadioMix {
         after artists: [String], from only: String?, weight: (String) -> Double, using random: inout Random
     ) -> (Item, String)? {
         let last = Array(artists.suffix(3))
-        let window = Array(artists.suffix(12))
-        // Сначала — чтобы исполнитель не повторялся часто, потом — хотя бы не подряд, потом — любой
-        let rules: [(String) -> Bool] = [
-            { artist in !last.contains(artist) && window.filter { $0 == artist }.count < 2 },
-            { artist in artists.last != artist },
-            { _ in true }
+        func isRare(_ artist: String, among count: Int) -> Bool {
+            !last.contains(artist) && artists.suffix(count).filter { $0 == artist }.count < 2
+        }
+        // Сначала — чтобы исполнитель не повторялся часто (любимый может чаще), потом — хотя бы не подряд, потом — любой
+        let rules: [(_ artist: String, _ liking: Double) -> Bool] = [
+            { isRare($0, among: $1 > 1 ? 12 : Self.artistWindow) },
+            { artist, _ in isRare(artist, among: 12) },
+            { artist, _ in artists.last != artist },
+            { _, _ in true }
         ]
         for rule in rules {
             var options: [(value: (id: String, items: [(value: Item, weight: Double)]), weight: Double, isLiked: Bool)] = []
@@ -226,11 +289,11 @@ struct RadioMix {
                 var items: [(value: Item, weight: Double)] = []
                 var fromDepth = Set<String>()
                 for item in source.items {
-                    let liking = weight(item.artist)
+                    let liking = weight(item.opinionKey)
                     // Выбираем из начала плейлиста — там самое популярное; у любимых исполнителей — и по песне из глубины
                     let isAhead = items.count < 12
                     guard isAhead ? liking > 0 : liking > 1 && !fromDepth.contains(item.artist) else { continue }
-                    guard rule(item.artist), isFresh(item) else { continue }
+                    guard rule(item.artist, liking), isFresh(item) else { continue }
                     if !isAhead { fromDepth.insert(item.artist) }
                     items.append((item, liking / (1 + Double(min(items.count, 11)) / 6)))
                 }
@@ -253,7 +316,7 @@ struct RadioMix {
         var best: (item: Item, source: String, order: Int)? = nil
         for source in sources {
             let last = self.weight(of: source) > 0 ? 0 : 2_000_000
-            for item in source.items where isAllowed(item) && weight(item.artist) > 0 {
+            for item in source.items where isAllowed(item) && weight(item.opinionKey) > 0 {
                 let order = last + (item.marks.compactMap { heardAt[$0] }.max() ?? 0) + (artists.last == item.artist ? 1_000_000 : 0)
                 if order < best?.order ?? .max { best = (item, source.id, order) }
             }
@@ -287,7 +350,20 @@ struct RadioMix {
         isAllowed(item) && !item.marks.contains { heardAt[$0] != nil }
     }
 
-    // MARK: Как узнаём песню
+    // MARK: Как узнаём песню и исполнителя
+
+    /// Подписью часто служит канал: «EminemMusic», «oxxxymironofficial» — это те же Eminem и Oxxxymiron.
+    /// «Баста / Гуф» и «Basta» — Баста, «группа Бутырка» — просто «Бутырка»
+    static func artistKey(_ artist: String) -> String {
+        var name = WaveBuilder.primaryArtist(artist.components(separatedBy: " / ")[0])
+        if let ending = name.range(of: channelEnding, options: [.regularExpression, .caseInsensitive]),
+           name[..<ending.lowerBound].count >= 3 {
+            name = String(name[..<ending.lowerBound])
+        }
+        return RussianArtists.key(name)
+    }
+
+    private static let channelEnding = "(\\s*(official|music|vevo|tv))+$"
 
     /// Ключ песни до подписей Apple Music: был «hybelabels|illititsme», стал «illit|itsme»
     private var keyBeforeCaptions: [String: String] = [:]

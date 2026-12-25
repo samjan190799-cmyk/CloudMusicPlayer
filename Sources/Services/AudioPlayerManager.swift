@@ -2590,6 +2590,18 @@ extension AudioPlayerManager {
         }
     }
 
+    /// Песня, на которой остановились, радио больше не подходит: вместо неё — следующая, тоже на паузе
+    func skipRestoredTrack() {
+        guard let current = currentTrack, restoredTrackID == current.id, playbackState == .paused, let next = upNext.first else { return }
+        removeFromQueues(trackId: current.id)
+        restoredTrackID = next.id
+        currentTrack = next
+        currentTime = 0
+        duration = next.duration ?? 0
+        syncCurrentIndex()
+        updateSharedPlayerState()
+    }
+
     /// ▶︎ на восстановленном треке: открываем его и продолжаем с сохранённого места
     fileprivate func resumeRestoredSession(_ track: PlayerTrack) {
         let position = currentTime
