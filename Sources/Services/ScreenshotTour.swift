@@ -99,6 +99,14 @@ enum ScreenshotTour {
         }
         emit("TOUR LINK opened=\(opened)")
         await shot("link-\(suffix)")
+        // Канал по имени: ссылка сама открывает страницу
+        link.open("https://youtube.com/@BlenderOfficial?si=tour")
+        let pageOpened = await waitFor(20) { link.isPageOpen }
+        emit("TOUR LINK page=\(pageOpened)")
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        await shot("link-page-\(suffix)")
+        link.isPageOpen = false
+        try? await Task.sleep(nanoseconds: 900_000_000)
         link.clear()
 
         UserDefaults.standard.set(false, forKey: "libraryGallery")

@@ -96,7 +96,9 @@ struct ExploreView: View {
             .hiddenNavigationBar()
             .onChange(of: query) { [query] text in
                 // Ссылку вставили целиком, а не набрали по букве
-                if text.count - query.count > 3 { openLink(in: text) }
+                if text.count - query.count > 3, openLink(in: text) { return }
+                // Ищут уже другое: карточка по прошлой ссылке только сдвинула бы найденное вниз
+                if query.isEmpty, !text.isEmpty { PastedLinkModel.shared.clear() }
             }
             .task(id: trimmedQuery) {
                 let current = trimmedQuery
