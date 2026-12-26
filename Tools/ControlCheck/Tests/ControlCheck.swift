@@ -27,8 +27,17 @@ final class ControlCheck: XCTestCase {
         shot("control-played")
         list("played")
         report("после «Играть / Пауза» приложение на экране: \(app.state == .runningForeground)")
+        // Плеер стоял на паузе: если музыка пошла, в приложении теперь кнопка «Пауза»
+        XCUIDevice.shared.press(.home)
+        sleep(1)
+        app.activate()
+        let plays = app.buttons["Пауза"].waitForExistence(timeout: 10)
+        shot("control-playing")
+        report("музыка пошла, пока приложение было закрыто: \(plays)")
+        XCTAssertTrue(plays, "нажатие в Пункте управления музыку не включило")
 
         // Кнопка, которая открывает приложение
+        openControlCenter()
         press("Узнать песню")
         let opened = app.wait(for: .runningForeground, timeout: 20)
         sleep(4)
