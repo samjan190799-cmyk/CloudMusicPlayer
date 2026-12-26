@@ -22,6 +22,7 @@ final class ControlCheck: XCTestCase {
         wave()
         overSheet()
         styles()
+        lockWidget()
     }
 
     // MARK: Виджет
@@ -68,6 +69,33 @@ final class ControlCheck: XCTestCase {
             shot("style-" + style.lowercased())
         }
         home()
+    }
+
+    /// Плеер под часами на экране блокировки. Нужен только снимок, поэтому неудача проверку не срывает
+    private func lockWidget() {
+        lock()
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.5)
+        pause(3)
+        shot("lockwidget-gallery")
+        for step in ["Customize", "Lock Screen", "Add Widget", "CloudPlayer", "Плеер"] {
+            // В списке программ до CloudPlayer бывает нужно долистать
+            for _ in 0..<4 where step == "CloudPlayer" && !element(step).isHittable {
+                let start = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.88))
+                start.press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.66)))
+                pause(1.5)
+            }
+            let next = element(step)
+            guard next.waitForExistence(timeout: 5) else {
+                report("экран блокировки: нет «\(step)»")
+                shot("lockwidget-stuck")
+                list("lockwidget")
+                return
+            }
+            next.tap()
+            pause(2.5)
+            shot("lockwidget-" + (step == "Плеер" ? "added" : step == "CloudPlayer" ? "choice" : step.lowercased().replacingOccurrences(of: " ", with: "-")))
+        }
+        list("lockwidget")
     }
 
     /// Долгое касание пустого места экрана «Домой» включает правку, а «Edit» открывает меню
