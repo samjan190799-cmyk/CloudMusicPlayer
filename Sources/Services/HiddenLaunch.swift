@@ -59,7 +59,10 @@ enum HiddenLaunch {
         closing?.cancel()
         closing = Task {
             let app = UIApplication.shared
-            let work = app.beginBackgroundTask { closing?.cancel() }
+            let work = app.beginBackgroundTask {
+                closing?.cancel()
+                closing = nil
+            }
             defer { app.endBackgroundTask(work) }
             var idleSince: Date? = nil
             var checked = Date()
