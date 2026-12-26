@@ -1,7 +1,7 @@
 import XCTest
 
 /// Ставит кнопки CloudPlayer в Пункт управления симулятора и нажимает их так же, как человек.
-/// Снимки складывает в папку из `SHOTS`, что видит на экране — в журнал строками `CONTROL …`
+/// Снимки складывает в папку из `SHOTS`, что видит на экране — туда же, в `controls.txt`
 final class ControlCheck: XCTestCase {
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
     private let app = XCUIApplication(bundleIdentifier: "com.samvel.cloudmusicplayer.V7J345DY58")
@@ -106,6 +106,7 @@ final class ControlCheck: XCTestCase {
         }
         gallery.tap()
         sleep(3)
+        shot("control-gallery-open")
         let search = springboard.searchFields.firstMatch
         if search.waitForExistence(timeout: 6) {
             search.tap()
@@ -144,9 +145,11 @@ final class ControlCheck: XCTestCase {
 
     // MARK: Отчёт
 
+    private let folder = ProcessInfo.processInfo.environment["SHOTS"].map { URL(fileURLWithPath: $0) }
+    private var lines: [String] = []
+
     private func shot(_ name: String) {
-        guard let folder = ProcessInfo.processInfo.environment["SHOTS"] else { return }
-        let url = URL(fileURLWithPath: folder).appendingPathComponent(name + ".png")
+        guard let url = folder?.appendingPathComponent(name + ".png") else { return }
         try? XCUIScreen.main.screenshot().pngRepresentation.write(to: url)
     }
 
@@ -157,6 +160,8 @@ final class ControlCheck: XCTestCase {
     }
 
     private func report(_ text: String) {
-        print("CONTROL \(text)")
+        lines.append("CONTROL \(text)")
+        guard let url = folder?.appendingPathComponent("controls.txt") else { return }
+        try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 }

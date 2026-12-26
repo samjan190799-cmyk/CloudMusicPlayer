@@ -571,6 +571,7 @@ struct SettingsGroup<Content: View>: View {
             VStack(alignment: .leading, spacing: 12) {
                 content
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
             .cardBackground()
 

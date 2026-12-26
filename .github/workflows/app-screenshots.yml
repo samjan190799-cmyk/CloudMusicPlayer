@@ -93,8 +93,17 @@ jobs:
           xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100 || true
 
+      # Код приложения не менялся — берём готовую сборку: так проверку можно быстро повторить
+      - name: Restore the built app
+        id: app
+        uses: actions/cache/restore@v4
+        with:
+          path: build/Build/Products/${{ env.BUILD_KIND }}-iphonesimulator/CloudMusicPlayer.app
+          key: app-${{ inputs.what }}-${{ env.BUILD_KIND }}-${{ hashFiles('Sources/**', 'project.yml') }}
+
       - name: Build for Simulator
         id: build
+        if: steps.app.outputs.cache-hit != 'true'
         run: |
           set +e
           # Для Пункта управления подписываем как Xcode при запуске в симуляторе («для этого компьютера», без аккаунта)
@@ -115,6 +124,13 @@ jobs:
           STATUS=$?
           grep -E "error:|BUILD (SUCCEEDED|FAILED)" build_log.txt | head -60
           exit $STATUS
+
+      - name: Keep the built app
+        if: steps.build.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: build/Build/Products/${{ env.BUILD_KIND }}-iphonesimulator/CloudMusicPlayer.app
+          key: ${{ steps.app.outputs.cache-primary-key }}
 
       - name: Install the app
         run: |
@@ -138,7 +154,8 @@ jobs:
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath build-controls > controls_full.log 2>&1
           STATUS=$?
-          grep -aE "^CONTROL |error:|Test Case|TEST (SUCCEEDED|FAILED)" controls_full.log
+          grep -aE "error:|Test Case|TEST (SUCCEEDED|FAILED)" controls_full.log
+          cat shots/controls.txt || true
           exit $STATUS
 
       - name: Run screenshot tour
@@ -186,7 +203,7 @@ jobs:
         with:
           name: screenshots
           path: |
-            shots/*.png
+            shots/*
             tour.log
             controls_full.log
             build_log.txt

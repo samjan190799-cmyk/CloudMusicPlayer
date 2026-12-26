@@ -161,7 +161,15 @@ struct QuickButtonsView: View {
 
     private func action(_ title: String, _ subtitle: String, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
-            SettingsNavigationRow(title: title, subtitle: subtitle, icon: "bell.badge")
+            HStack(spacing: 14) {
+                icon("bell.badge")
+                SettingsLabel(title: title, subtitle: subtitle)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Palette.textTertiary)
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
