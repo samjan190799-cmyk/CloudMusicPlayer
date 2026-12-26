@@ -261,20 +261,22 @@ private struct PlayerPanel: View {
     private var buttons: some View {
         HStack(spacing: 0) {
             DislikeToggle(state: state, look: look, place: IconPlace(alignment: .leading))
-            Button(intent: SkipPreviousIntent()) { arrow("backward.fill") }
+            Button(intent: SkipPreviousIntent()) { arrow("backward.fill", shift: -5) }
                 .accessibilityLabel("Предыдущая песня")
             PlayToggle(state: state, look: look, side: 42)
-            Button(intent: SkipNextIntent()) { arrow("forward.fill") }
+            Button(intent: SkipNextIntent()) { arrow("forward.fill", shift: 5) }
                 .accessibilityLabel("Следующая песня")
             FavoriteToggle(state: state, look: look, place: IconPlace(alignment: .trailing))
         }
         .buttonStyle(.plain)
     }
 
-    private func arrow(_ icon: String) -> some View {
+    /// 👎 и ♥ стоят у самого края своих мест, поэтому стрелки сдвинуты к ним: иначе они жмутся к «Играть»
+    private func arrow(_ icon: String, shift: CGFloat) -> some View {
         Image(systemName: icon)
             .font(.system(size: 17, weight: .bold))
             .foregroundColor(look.text)
+            .offset(x: shift)
             .modifier(IconPlace())
     }
 }

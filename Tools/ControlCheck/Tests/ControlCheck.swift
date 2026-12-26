@@ -21,6 +21,7 @@ final class ControlCheck: XCTestCase {
         controlCenter()
         wave()
         overSheet()
+        styles()
     }
 
     // MARK: Виджет
@@ -47,17 +48,43 @@ final class ControlCheck: XCTestCase {
         list("widget-next")
     }
 
-    private func addWidget() {
+    /// Экран «Домой» бывает тёмным, прозрачным и окрашенным: от цветов виджета тогда мало что остаётся
+    private func styles() {
+        showWidget()
+        editHome()
+        let customize = springboard.buttons["Customize"].firstMatch
+        guard customize.waitForExistence(timeout: 4) else {
+            shot("style-no-menu")
+            list("style")
+            return
+        }
+        customize.tap()
+        pause(3)
+        shot("style-sheet")
+        list("style")
+        for style in ["Dark", "Clear", "Tinted", "Default"] {
+            tap(style)
+            pause(2.5)
+            shot("style-" + style.lowercased())
+        }
         home()
-        // Долгое касание пустого места экрана «Домой» включает правку
+    }
+
+    /// Долгое касание пустого места экрана «Домой» включает правку, а «Edit» открывает меню
+    private func editHome() {
         springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.74)).press(forDuration: 2)
         pause(2)
-        shot("widget-edit")
         let edit = springboard.buttons["Edit"].firstMatch
         if edit.waitForExistence(timeout: 4) {
             edit.tap()
             pause(1.5)
         }
+    }
+
+    private func addWidget() {
+        home()
+        editHome()
+        shot("widget-edit")
         let add = springboard.buttons["Add Widget"].firstMatch
         guard add.waitForExistence(timeout: 4) else {
             shot("widget-no-menu")
