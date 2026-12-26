@@ -143,21 +143,25 @@ enum ScreenshotTour {
     @available(iOS 17.0, *)
     private static func pressQuickButtons(suffix: String) async {
         let router = AppRouter.shared
-        // Страница настроек с подсказкой — заодно посторонний лист, который кнопка должна закрыть
-        let root = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
-        let page = UIHostingController(rootView: NavigationStack { QuickButtonsView() }.themed())
-        root?.present(page, animated: false)
+        guard let root = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow?.rootViewController }).first else { return }
+        let help = HelpSheet.Flag()
+        let host = UIHostingController(rootView: HelpSheet(flag: help))
+        root.addChild(host)
+        root.view.addSubview(host.view)
+        help.isShown = true
+        _ = await waitFor(5) { root.presentedViewController != nil }
+        let sheet = root.presentedViewController
         await shot("quick-page-\(suffix)")
-        if let list = scrollView(in: page.view) {
+        if let list = sheet.flatMap({ scrollView(in: $0.view) }) {
             let bottom = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
             list.setContentOffset(CGPoint(x: 0, y: max(bottom, 0)), animated: false)
             await shot("quick-page-end-\(suffix)")
         }
 
         _ = try? await RecognizeSongIntent().perform()
-        let listens = await waitFor(6) { router.isShazamPresented }
+        let listens = await waitFor(6) { router.isShazamPresented && root.presentedViewController != nil && root.presentedViewController !== sheet }
         await shot("quick-shazam-\(suffix)")
-        emit("TOUR QUICK shazam=\(listens) state=\(ShazamService.shared.state) foreignSheetClosed=\(root?.presentedViewController !== page)")
+        emit("TOUR QUICK shazam=\(listens) state=\(ShazamService.shared.state) otherSheetOpen=\(help.isShown)")
 
         router.expandPlayer()
         _ = try? await SearchMusicIntent().perform()
@@ -179,6 +183,30 @@ enum ScreenshotTour {
         await shot("quick-link-\(suffix)")
         emit("TOUR QUICK link=\(opened) tab=\(router.selectedTab)")
         link.clear()
+
+        // Лист, который закрыла быстрая кнопка, должен открываться и дальше
+        help.isShown = true
+        let reopened = await waitFor(5) { root.presentedViewController != nil }
+        emit("TOUR QUICK otherSheetReopens=\(reopened)")
+        help.isShown = false
+        _ = await waitFor(5) { root.presentedViewController == nil }
+        host.view.removeFromSuperview()
+        host.removeFromParent()
+    }
+
+    /// Подсказка в листе со своим состоянием — как «Текст песни» или «Порядок разделов»: быстрая кнопка его закрывает
+    private struct HelpSheet: View {
+        final class Flag: ObservableObject {
+            @Published var isShown = false
+        }
+
+        @ObservedObject var flag: Flag
+
+        var body: some View {
+            Color.clear.sheet(isPresented: $flag.isShown) {
+                NavigationStack { QuickButtonsView() }.themed()
+            }
+        }
     }
 
     /// Курсор стоит в поле ввода
