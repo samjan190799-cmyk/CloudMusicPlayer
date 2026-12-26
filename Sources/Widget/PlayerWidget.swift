@@ -35,17 +35,16 @@ struct PlayerProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<PlayerEntry>) -> Void) {
         let now = entry()
+        // Что изменится само собой, даже если приложение к тому времени закроется: Shazam перестанет слушать, песня кончится
+        var changes: [(date: Date, change: (SharedPlayerState) -> SharedPlayerState)] = []
+        if let end = now.state.listensUntil { changes.append((end + 1, silent)) }
+        if now.state.isPlaying { changes.append((now.state.endsAt.map { $0 + silence } ?? now.date + 3 * 3600, stopped)) }
+
         var entries = [now]
-        if let end = now.state.listensUntil {
-            var heard = now.state
-            heard.listensUntil = nil
-            entries.append(PlayerEntry(date: end + 1, state: heard, cover: now.cover))
+        for next in changes.sorted(by: { $0.date < $1.date }) {
+            entries.append(PlayerEntry(date: next.date, state: next.change(entries[entries.count - 1].state), cover: now.cover))
         }
-        // Пока Shazam слушает, наша музыка молчит, так что по времени эти записи не путаются
-        if now.state.isPlaying {
-            entries.append(PlayerEntry(date: now.state.endsAt.map { $0 + silence } ?? now.date + 3 * 3600, state: stopped(now.state), cover: now.cover))
-        }
-        completion(Timeline(entries: entries.sorted { $0.date < $1.date }, policy: .never))
+        completion(Timeline(entries: entries, policy: .never))
     }
 
     /// Следующую песню приложение сообщает само. Эта кончилась, а оно всё молчит — значит, iOS его закрыла, и музыка не играет
@@ -56,6 +55,12 @@ struct PlayerProvider: TimelineProvider {
         state.isPlaying = false
         state.startedAt = nil
         state.endsAt = nil
+        return state
+    }
+
+    private func silent(_ state: SharedPlayerState) -> SharedPlayerState {
+        var state = state
+        state.listensUntil = nil
         return state
     }
 
@@ -70,7 +75,7 @@ struct PlayerProvider: TimelineProvider {
     private func entry() -> PlayerEntry {
         var state = SharedPlayerState.load()
         if let end = state.endsAt, end + silence < Date() { state = stopped(state) }
-        if let end = state.listensUntil, end < Date() { state.listensUntil = nil }
+        if let end = state.listensUntil, end < Date() { state = silent(state) }
         let cover = SharedStore.load(SharedCover.self, from: .playerCover)
         return PlayerEntry(date: Date(), state: state, cover: cover.flatMap { $0.id == state.trackID ? UIImage(data: $0.image) : nil })
     }
