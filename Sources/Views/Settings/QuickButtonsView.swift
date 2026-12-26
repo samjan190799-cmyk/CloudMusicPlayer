@@ -146,7 +146,7 @@ struct QuickButtonsView: View {
         if let showsCard = showsCard {
             SettingsGroup(
                 title: "Shazam поверх других программ",
-                footer: showsCard ? "Если iPhone спросит, разрешать ли CloudPlayer «Эфир активности», согласитесь: без карточки он не даёт слушать в фоне." : nil
+                footer: showsCard ? "Если iPhone спросит, разрешать ли CloudPlayer «Эфир активности», согласитесь: без карточки он не даёт слушать в фоне. Если на этом же iPhone играет видео, карточка может попросить нажать ещё раз." : nil
             ) {
                 if showsCard {
                     HStack(spacing: 14) {

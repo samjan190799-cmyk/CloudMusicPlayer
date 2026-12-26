@@ -5,6 +5,7 @@ frames.py <симулятор> <папка снимков> — проверка 
 Пока он там, снимаем экран раз за разом, а потом складываем кадры в один снимок `film-<название>.png`.
 Останавливает файл done.txt. Нужен Pillow.
 """
+import os
 import pathlib
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import time
 from PIL import Image, ImageDraw
 
 # Съёмка по началу названия: какая доля экрана нужна (сверху), сколько кадров в ряд и сколько всего
-LOOKS = {"island": (0.3, 3, 15), "control": (0.3, 3, 15), "widget": (0.6, 4, 12), "lock": (1, 5, 10)}
+LOOKS = {"island": (0.3, 3, 15), "widget": (0.6, 4, 12), "cold": (0.6, 4, 12), "again": (0.6, 4, 12), "lock": (1, 5, 10)}
 WIDTH = 1400
 
 
@@ -50,14 +51,15 @@ def main() -> None:
         except FileNotFoundError:
             time.sleep(0.05)
             continue
-        film = films.setdefault(name, {"since": time.time(), "frames": []})
+        film = films.setdefault(name, {"since": time.time(), "frames": [], "load": os.getloadavg()[0]})
         moment = time.time() - film["since"]
         path = store / f"{name}-{len(film['frames']):03}.jpg"
         subprocess.run(["xcrun", "simctl", "io", device, "screenshot", "--type=jpeg", str(path)], capture_output=True)
         if path.exists():
             film["frames"].append((moment, path))
     for name, film in films.items():
-        print(f"{name}: кадров {len(film['frames'])}")
+        # Очередь к процессору больше числа ядер — симулятор не успевает рисовать, и пустой снимок ещё не ошибка
+        print(f"{name}: кадров {len(film['frames'])}, очередь к процессору {film['load']:.0f} на {os.cpu_count()} ядра")
         if film["frames"]:
             sheet(film["frames"], name, folder)
 

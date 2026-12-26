@@ -321,8 +321,8 @@ final class ArtistFollows: ObservableObject {
     }
 }
 
-/// Фоновая задача завершается ровно один раз
-private final class CompletionFlag: @unchecked Sendable {
+/// Закончить что-то ровно один раз: первый `mark()` возвращает true
+final class CompletionFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var done = false
 

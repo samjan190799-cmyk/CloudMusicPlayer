@@ -9,5 +9,5 @@ enum QuickActions {
     static func recognizeSong() async -> Bool { true }
     static func cancelShazam() async {}
     static func likeFound(_ recordID: String) async {}
-    static func playFound(_ recordID: String) async {}
+    static func playFound(_ recordID: String) async -> Bool { true }
 }

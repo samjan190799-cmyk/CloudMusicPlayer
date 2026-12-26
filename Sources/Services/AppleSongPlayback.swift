@@ -1154,20 +1154,23 @@ final class AppleSongPlayback: ObservableObject {
     private func scheduleSave() {
         guard !saveScheduled else { return }
         saveScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self = self else { return }
-            self.saveScheduled = false
-            // Записи пользователя в файл не пишем: их каждый раз берём из медиатеки
-            var links = self.resolved.filter { !Self.isOwn($0.key) }
-            if links.count > 3000 {
-                // Оставляем пары для текущего списка
-                let keep = Set(self.playingList.map { $0.id })
-                links = links.filter { keep.contains($0.key) }
-                self.resolved = self.resolved.filter { Self.isOwn($0.key) || keep.contains($0.key) }
-            }
-            if let data = try? JSONEncoder().encode(links) {
-                try? data.write(to: Self.linksURL, options: .atomic)
-            }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.saveNow() }
+    }
+
+    /// Записать найденные пары, если они ещё ждут записи
+    func saveNow() {
+        guard saveScheduled else { return }
+        saveScheduled = false
+        // Записи пользователя в файл не пишем: их каждый раз берём из медиатеки
+        var links = resolved.filter { !Self.isOwn($0.key) }
+        if links.count > 3000 {
+            // Оставляем пары для текущего списка
+            let keep = Set(playingList.map { $0.id })
+            links = links.filter { keep.contains($0.key) }
+            resolved = resolved.filter { Self.isOwn($0.key) || keep.contains($0.key) }
+        }
+        if let data = try? JSONEncoder().encode(links) {
+            try? data.write(to: Self.linksURL, options: .atomic)
         }
     }
 }

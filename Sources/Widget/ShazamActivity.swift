@@ -13,6 +13,8 @@ struct ShazamActivityAttributes: ActivityAttributes {
             case listening
             case found
             case notFound
+            /// Микрофона iOS не дала, но следующему нажатию, скорее всего, даст
+            case again
             /// В фоне слушать не вышло: дальше — в приложении
             case trouble
         }

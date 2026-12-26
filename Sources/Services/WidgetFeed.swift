@@ -12,8 +12,10 @@ final class WidgetFeed {
     private var player: AudioPlayerManager { .shared }
     private var changes: AnyCancellable?
     private let asked = PassthroughSubject<Void, Never>()
-    /// Связка ключей и сжатие обложки небыстрые — им свой поток
+    /// Связка ключей и сжатие обложки небыстрые — им свой поток. Просьбам перерисовать виджет — отдельный: занятая iOS
+    /// может отвечать на них полминуты, а записи и нажатию ждать этого незачем
     private let queue = DispatchQueue(label: "com.samvel.cloudmusicplayer.widget", qos: .utility)
+    private let requests = DispatchQueue(label: "com.samvel.cloudmusicplayer.widget.requests", qos: .utility)
 
     /// Что лежит в общей памяти
     private var sent = SharedPlayerState.load()
@@ -48,11 +50,14 @@ final class WidgetFeed {
         asked.send()
     }
 
-    /// Записать всё сейчас же: нажатие кнопки заканчивается, и iOS вот-вот перерисует виджет
+    /// Записать всё сейчас же: нажатие кнопки заканчивается, и iOS вот-вот перерисует виджет. Дольше трёх секунд нажатие
+    /// этого не ждёт: запись догонит, и виджет обновится следом
     func flush() async {
         publish()
+        let isDone = CompletionFlag()
         await withCheckedContinuation { continuation in
-            queue.async { continuation.resume() }
+            queue.async { if isDone.mark() { continuation.resume() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if isDone.mark() { continuation.resume() } }
         }
     }
 
@@ -62,12 +67,12 @@ final class WidgetFeed {
         guard cover != nil || !state.looksLike(sent) else { return }
         sent = state
         if let cover = cover { sentCover = (cover.id, cover.pixels) }
-        queue.async {
+        queue.async { [requests] in
             if let cover = cover, let image = cover.image.coverData(side: min(cover.pixels, Self.coverSide)) {
                 SharedStore.save(SharedCover(id: cover.id, image: image), to: .playerCover)
             }
             SharedStore.save(state, to: .player)
-            WidgetCenter.shared.reloadTimelines(ofKind: SharedPlayerState.widgetKind)
+            requests.async { WidgetCenter.shared.reloadTimelines(ofKind: SharedPlayerState.widgetKind) }
         }
     }
 

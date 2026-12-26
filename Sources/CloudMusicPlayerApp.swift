@@ -6,6 +6,7 @@ struct CloudMusicPlayerApp: App {
     @Environment(\.scenePhase) private var scenePhase
     
     init() {
+        HiddenLaunch.watch()
         // Отчёты iOS о сбоях и выгрузках приложения — в «Журнал воспроизведения»
         AppDiagnostics.shared.start()
         // Подписки на исполнителей: фоновая проверка релизов и нажатия на уведомления

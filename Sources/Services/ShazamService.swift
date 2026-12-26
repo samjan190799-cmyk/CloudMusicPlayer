@@ -85,8 +85,15 @@ final class ShazamService: NSObject, ObservableObject {
     @Published private(set) var listensUntil = Date.distantPast
     /// Наша музыка играла: после Shazam вернуть её
     private var resumesMusic = false
+    /// Звук включён под микрофон и ещё никому не отдан: плеер, забирая его, меняет категорию
+    private var holdsSound: Bool {
+        get { isSoundOn && AVAudioSession.sharedInstance().category == .playAndRecord }
+        set { isSoundOn = newValue }
+    }
+    private var isSoundOn = false
     private var timeoutWork: DispatchWorkItem?
     private var pairs: AnyCancellable?
+    private var interruptions: AnyCancellable?
     /// id песен истории, звук для которых ещё не нашли
     private var withoutPair: [String] = []
     private let historyKey = "shazamHistory"
@@ -96,6 +103,11 @@ final class ShazamService: NSObject, ObservableObject {
         super.init()
         loadHistory()
         pairs = AppleSongPlayback.shared.$resolved.sink { [weak self] in self?.keepPairs($0) }
+        // Звонок или будильник забирает звук сам
+        interruptions = NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .filter { $0.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.isSoundOn = false }
     }
 
     var isListening: Bool {
@@ -169,18 +181,22 @@ final class ShazamService: NSObject, ObservableObject {
             AppDiagnostics.shared.remember("Shazam: в фоне слушать нельзя, доступ к микрофону не разрешён")
             return false
         }
+        // Пока закрывается Пункт управления или другая программа отпускает микрофон, iOS отказывает — пробуем ещё.
+        // Но звука, которого этому процессу больше не дадут, ждать нечего (`HiddenLaunch`)
+        let isBeside = AVAudioSession.sharedInstance().isOtherAudioPlaying
+        let isHopeless = HiddenLaunch.isSpent || HiddenLaunch.wasOnScreen && isBeside
+        let story = HiddenLaunch.story + (isBeside ? ", рядом звучит другая программа" : "")
+        let deadline = Date().addingTimeInterval(isHopeless ? 0.7 : 2.5)
         state = .listening
         resumesMusic = pauseMusic()
-        // Пока закрывается Пункт управления или другая программа отпускает микрофон, iOS отказывает — пробуем ещё
-        let deadline = Date().addingTimeInterval(2.5)
         while true {
             do {
-                try openMicrophone()
+                try openMicrophoneInBackground()
                 startCountdown()
                 return true
             } catch {
                 guard Date() < deadline else {
-                    AppDiagnostics.shared.remember("Shazam: iOS не дала слушать в фоне (\(Self.codes(error)))")
+                    AppDiagnostics.shared.remember("Shazam: iOS не дала слушать в фоне: \(holdsSound ? "микрофон" : "звук") — \(Self.reason(error)); \(story)")
                     stopListening()
                     state = .idle
                     return false
@@ -201,23 +217,56 @@ final class ShazamService: NSObject, ObservableObject {
         return true
     }
 
+    /// Приложение на экране
     private func openMicrophone() throws {
         guard rehearsal == nil else { return }
         do {
-            // Другие программы этого же iPhone не замолкают, и песню из ролика в них тоже слышно
-            try listen(.playAndRecord, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay])
+            try turnOnSound(.playAndRecord, options: Self.besideOthers)
+            try startEngine()
         } catch {
-            print("Shazam: вместе с другими программами не слушается (\(Self.codes(error))), пробуем без них")
-            closeMicrophone()
-            try listen(.record, options: [])
+            print("Shazam: вместе с другими программами не слушается (\(Self.reason(error))), пробуем без них")
+            try turnOnSound(.record, options: [])
+            try startEngine()
         }
     }
 
-    private func listen(_ category: AVAudioSession.Category, options: AVAudioSession.CategoryOptions) throws {
+    /// Приложения на экране нет. Включённый звук между попытками не выключаем: второй раз iOS его может и не включить
+    private func openMicrophoneInBackground() throws {
+        HiddenLaunch.usedSound = true
+        guard rehearsal == nil else { return try refuseForRehearsal() }
+        if !holdsSound {
+            try turnOnSoundInBackground()
+            holdsSound = true
+        }
+        try startEngine()
+    }
+
+    /// Первая же попытка — вместе с другими программами: замолчать их из фона iOS не позволит, а после такого отказа
+    /// не даёт этому процессу уже ничего. Но если звук и так у нашего плеера, меняем лишь его вид
+    private func turnOnSoundInBackground() throws {
+        if AudioPlayerManager.hasSound {
+            if (try? turnOnSound(.playAndRecord, options: Self.loud)) != nil { return }
+            // На ходу не дала. Кто побывал на экране, тот может включить его и заново
+            if HiddenLaunch.wasOnScreen {
+                AudioPlayerManager.hasSound = false
+                try? AVAudioSession.sharedInstance().setActive(false)
+            }
+        }
+        try turnOnSound(.playAndRecord, options: Self.besideOthers)
+    }
+
+    private static let loud: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay]
+    /// Другие программы этого же iPhone не замолкают, и песню из ролика в них тоже слышно
+    private static let besideOthers = loud.union(.mixWithOthers)
+
+    private func turnOnSound(_ category: AVAudioSession.Category, options: AVAudioSession.CategoryOptions) throws {
         let audioSession = AVAudioSession.sharedInstance()
         try audioSession.setCategory(category, mode: .default, options: options)
         try audioSession.setActive(true)
+    }
 
+    private func startEngine() throws {
+        closeMicrophone()
         let engine = AVAudioEngine()
         self.engine = engine
         let input = engine.inputNode
@@ -248,7 +297,7 @@ final class ShazamService: NSObject, ObservableObject {
         timeoutWork = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.listenSeconds, execute: timeout)
         if let song = rehearsal {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 9) { [weak self] in self?.handleMatch(song) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in self?.handleMatch(song) }
         }
     }
 
@@ -267,21 +316,38 @@ final class ShazamService: NSObject, ObservableObject {
         giveSoundBack()
     }
 
-    /// Звук — снова плееру, а если наша музыка не играла — другим программам
+    /// Звук — снова плееру, а если он был не у него — другим программам
     private func giveSoundBack() {
-        if !resumesMusic {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
-        AudioPlayerManager.usePlaybackCategory()
+        if AudioPlayerManager.hasSound {
+            isSoundOn = false
+            AudioPlayerManager.usePlaybackCategory()
+        } else if !holdsSound || !HiddenLaunch.isSpent {
+            turnOffSound()
+        } // Иначе держим, пока видна карточка: на ней есть «Ещё раз», а второй раз iOS звук этому процессу не включит
         guard resumesMusic else { return }
         resumesMusic = false
-        if AudioPlayerManager.shared.playbackState == .paused { AudioPlayerManager.shared.togglePlayPause() }
+        // Не дала звук — пауза честнее, чем песня, которая «играет» в тишине
+        if AudioPlayerManager.shared.playbackState == .paused, AudioPlayerManager.takeSound() { AudioPlayerManager.shared.togglePlayPause() }
     }
 
-    /// Ошибка звуковой системы: по номеру Apple описывает причину
-    private static func codes(_ error: Error) -> String {
+    /// Карточка ушла или приложение открыли — слушать ещё раз отсюда уже не попросят
+    func releaseSound() {
+        guard holdsSound, state != .listening else { return }
+        turnOffSound()
+    }
+
+    private func turnOffSound() {
+        isSoundOn = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        AudioPlayerManager.usePlaybackCategory()
+    }
+
+    /// Ошибки звуковой системы Apple описывает по номеру или по четырём буквам, которые в нём записаны
+    private static func reason(_ error: Error) -> String {
         let error = error as NSError
-        return "\(error.domain) \(error.code)"
+        let bytes = (0..<4).map { UInt8(truncatingIfNeeded: error.code >> (24 - 8 * $0)) }
+        let letters = bytes.allSatisfy { (32..<127).contains($0) } ? "«\(String(decoding: bytes, as: UTF8.self))» " : ""
+        return "\(letters)\(error.domain) \(error.code)"
     }
 
     // MARK: Проверка в симуляторе
@@ -290,8 +356,16 @@ final class ShazamService: NSObject, ObservableObject {
     /// Всё остальное — как на iPhone
     static let rehearsalKey = "shazamRehearsal"
 
-    private var permission: AVAudioSession.RecordPermission {
+    var permission: AVAudioSession.RecordPermission {
         rehearsal == nil ? AVAudioSession.sharedInstance().recordPermission : .granted
+    }
+
+    /// С аргументом `-shazamRefuses YES` микрофона в фоне нет: так iPhone отвечает приложению, которое уже открывали,
+    /// если рядом звучит другая программа. Процессу, который iOS запустит сама, аргумент не достанется
+    private func refuseForRehearsal() throws {
+        #if targetEnvironment(simulator)
+        if UserDefaults.standard.bool(forKey: "shazamRefuses") { throw NSError(domain: "Проверка", code: 1) }
+        #endif
     }
 
     private var rehearsal: ShazamRecord? {

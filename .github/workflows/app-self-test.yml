@@ -22,6 +22,7 @@ on:
       - "Sources/Services/CloudPlayerShortcuts.swift"
       - "Sources/Services/ShazamService.swift"
       - "Sources/Services/ShazamCard.swift"
+      - "Sources/Services/HiddenLaunch.swift"
       - "Sources/Services/WidgetFeed.swift"
       - "Sources/Widget/**"
       - "project.yml"

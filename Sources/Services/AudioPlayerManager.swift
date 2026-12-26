@@ -207,6 +207,35 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
     }
 
+    /// Звук сейчас у плеера: его включили, с тех пор не отдавали, и iOS его не забирала — для звонка или другой программы
+    static var hasSound = false
+
+    /// Включить звук плеера: музыка других программ замолкает. false — iOS не дала. В фоне она отказывает приложению,
+    /// которое запустила кнопка, если звук там уже включали (`HiddenLaunch`)
+    @discardableResult
+    static func takeSound() -> Bool {
+        HiddenLaunch.usedSound = true
+        let audioSession = AVAudioSession.sharedInstance()
+        do {
+            // После Shazam звук ещё настроен под микрофон. Сменить это на ходу iOS из фона может и не дать — тогда заново
+            if audioSession.category != .playback, !ShazamService.shared.isListening {
+                usePlaybackCategory()
+                if audioSession.category != .playback || (try? audioSession.setActive(true)) == nil {
+                    try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+                    usePlaybackCategory()
+                }
+            }
+            try audioSession.setActive(true)
+            hasSound = true
+            HiddenLaunch.playedMusic = true
+        } catch {
+            hasSound = false
+            let reason = "Плеер: iOS не дала включить звук (\((error as NSError).code))"
+            if HiddenLaunch.wasOnScreen { print(reason) } else { AppDiagnostics.shared.remember(reason + ", приложение запустила кнопка") }
+        }
+        return hasSound
+    }
+
     /// Настройка фонового аудио-сеанса
     private func setupAudioSession() {
         Self.usePlaybackCategory()
@@ -239,6 +268,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             print("AudioPlayerManager: аудиосистема перезапущена — восстанавливаем сессию")
+            Self.hasSound = false
             Self.usePlaybackCategory()
             // Старый плеер после сброса не работает: создаём заново и продолжаем трек
             self.cancelCrossfade()
@@ -260,6 +290,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         if type == .began {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
+                Self.hasSound = false
                 // Звонок посреди плавного перехода: переходим к новому треку, чтобы на паузу встали оба
                 if self.crossfade != nil { self.finishCrossfade() }
                 // Музыку, поставленную на паузу до звонка, после звонка не включаем
@@ -279,7 +310,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 let shouldResume = options.contains(.shouldResume) && self.resumeAfterInterruption
                 self.resumeAfterInterruption = false
                 guard shouldResume, self.playbackState == .paused, let track = self.currentTrack else { return }
-                try? AVAudioSession.sharedInstance().setActive(true)
+                Self.takeSound()
                 StreamProxy.shared.wake()
                 if LiveRadio.isLive(track) {
                     // Эфир за время звонка ушёл вперёд — подключаемся заново
@@ -386,7 +417,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
             // После долгой паузы с выключенным экраном iOS могла закрыть сокет локального прокси —
             // поднимаем его на том же порту (плеер пока играет из буфера)
             StreamProxy.shared.wake()
-            try? AVAudioSession.sharedInstance().setActive(true)
+            Self.takeSound()
             player?.playImmediately(atRate: playbackRate)
             playbackState = .playing
             updateNowPlayingPlaybackState()
@@ -494,16 +525,23 @@ class AudioPlayerManager: NSObject, ObservableObject {
         currentTime = time
         timeOffset = 0
         endHandled = false
+        seekNumber += 1
+        let number = seekNumber
         player.seek(to: cmTime) { [weak self] finished in
             if finished {
                 DispatchQueue.main.async {
-                    self?.playbackState = self?.player?.rate == 0 ? .paused : .playing
-                    self?.currentTime = time
-                    self?.updateNowPlayingTime()
+                    // Ответ запоздал: место уже сменили ещё раз, или загружается другая песня
+                    guard let self = self, self.seekNumber == number else { return }
+                    self.playbackState = self.player?.rate == 0 ? .paused : .playing
+                    self.currentTime = time
+                    self.updateNowPlayingTime()
                 }
             }
         }
     }
+
+    /// Последняя перемотка; новая песня делает её устаревшей
+    private var seekNumber = 0
     
     // MARK: - Функционал для Аудиокниг и Подкастов
     
@@ -877,6 +915,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
     }
     
     private func loadAndPlay(track: PlayerTrack) {
+        seekNumber += 1
         restoredTrackID = nil
         stopWaiting()
         reloadOnResume = false
@@ -912,7 +951,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         NotificationCenter.default.removeObserver(self, name: .AVPlayerItemPlaybackStalled, object: nil)
         
         // Активация аудиосессии перед началом воспроизведения
-        try? AVAudioSession.sharedInstance().setActive(true)
+        Self.takeSound()
         
         var playerItem: AVPlayerItem? = nil
         
@@ -1001,6 +1040,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
             loadAndPlay(track: resolved)
             return
         }
+        seekNumber += 1
         cancelCrossfade()
         dropWarm()
         player?.pause()
@@ -1363,6 +1403,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         crossfadeTimer?.invalidate()
         crossfadeTimer = nil
         crossfade = nil
+        seekNumber += 1
 
         let outgoing = player
         removeTimeObserver()
@@ -1760,7 +1801,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
 
         DispatchQueue.main.async {
             guard self.currentTrack?.id == track.id else { return }
-            try? AVAudioSession.sharedInstance().setActive(true)
+            Self.takeSound()
             self.setupPlayer(with: item, track: track)
             self.triggerCaching(for: track)
         }
@@ -1786,7 +1827,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 let item = AVPlayerItem(asset: AVURLAsset(url: localURL))
                 item.preferredForwardBufferDuration = 30.0
                 item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
-                try? AVAudioSession.sharedInstance().setActive(true)
+                Self.takeSound()
                 self.setupPlayer(with: item, track: track)
                 self.triggerCaching(for: track)
             }
@@ -1807,7 +1848,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                     }
                     return
                 }
-                try? AVAudioSession.sharedInstance().setActive(true)
+                Self.takeSound()
                 self.setupPlayer(with: AVPlayerItem(url: fileURL), track: track)
             }
         }
@@ -2577,7 +2618,7 @@ extension AudioPlayerManager {
         PlaybackSessionStore.savePosition(trackID: track.id, seconds: seconds)
     }
 
-    fileprivate func saveSessionNow() {
+    func saveSessionNow() {
         if let track = currentTrack { savePosition(currentTime, for: track) }
         saveSession()
     }

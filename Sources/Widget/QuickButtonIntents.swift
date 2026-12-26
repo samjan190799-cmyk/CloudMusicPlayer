@@ -77,6 +77,8 @@ struct PlayFoundSongIntent: AudioPlaybackIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Слушать: песня из Shazam"
     static let description = IntentDescription("Включает найденную песню")
     static let isDiscoverable: Bool = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
 
     @Parameter(title: "Песня")
     var recordID: String
@@ -89,7 +91,10 @@ struct PlayFoundSongIntent: AudioPlaybackIntent, LiveActivityIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await QuickActions.playFound(recordID)
+        let isHandled = await QuickActions.playFound(recordID)
+        if !isHandled, #available(iOS 26.0, *), systemContext.currentMode.canContinueInForeground {
+            try? await continueInForeground(alwaysConfirm: false)
+        }
         return .result()
     }
 }

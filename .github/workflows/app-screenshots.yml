@@ -21,9 +21,15 @@ permissions:
 
 jobs:
   screenshots:
-    name: Screenshot tour in iOS Simulator
+    name: ${{ matrix.run.part || 'tour' }}, ${{ matrix.run.ios && format('iOS {0}', matrix.run.ios) || 'newest iOS' }}
     runs-on: macos-15
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Кнопки проверяем двумя половинами сразу, на новой iOS и на iOS 18: там система рисует проще,
+        # и медленный Mac успевает показать карточку Shazam вовремя
+        run: ${{ fromJSON(inputs.what == 'controls' && '[{"part":"testCard"},{"part":"testLaunch"},{"part":"testCard","ios":"18"},{"part":"testLaunch","ios":"18"}]' || '[{"part":""}]') }}
     env:
       # Пункт управления проверяем на такой же сборке, как в TestFlight: у других приложений список кнопок
       # падал только с ней (https://developer.apple.com/forums/thread/763924)
@@ -64,12 +70,15 @@ jobs:
           UDID=$(xcrun simctl list devices available -j | python3 -c '
           import json, re, sys
           devices = json.load(sys.stdin)["devices"]
+          wanted = "${{ matrix.run.ios }}"
           best = None
           for runtime, items in devices.items():
               match = re.search(r"iOS-(\d+)-(\d+)", runtime)
               if not match:
                   continue
               version = (int(match.group(1)), int(match.group(2)))
+              if wanted and version[0] != int(wanted):
+                  continue
               for item in items:
                   name = item["name"]
                   if not name.startswith("iPhone"):
@@ -152,6 +161,7 @@ jobs:
           TEST_RUNNER_SHOTS="$PWD/shots" xcodebuild test \
             -project Tools/ControlCheck/ControlCheck.xcodeproj \
             -scheme ControlCheck \
+            -only-testing:"ControlCheck/ControlCheck/${{ matrix.run.part }}" \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath build-controls > controls_full.log 2>&1
           STATUS=$?
@@ -205,7 +215,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: screenshots
+          name: screenshots${{ matrix.run.part && format('-{0}-{1}', matrix.run.part, matrix.run.ios || 'new') }}
           path: |
             shots/*
             tour.log

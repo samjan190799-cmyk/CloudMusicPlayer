@@ -143,7 +143,7 @@ private struct SmallPlayer: View {
                         .accessibilityLabel("Следующая песня")
                         Spacer(minLength: 0)
                     }
-                    ShazamButton(state: entry.state, look: look, side: 38)
+                    ShazamButton(entry: entry, look: look, side: 38)
                 }
             }
         }
@@ -160,7 +160,7 @@ private struct MediumPlayer: View {
         GeometryReader { place in
             HStack(spacing: 12) {
                 PlayerCover(entry: entry, look: look, side: place.size.height)
-                PlayerPanel(state: entry.state, look: look, hasShazam: true)
+                PlayerPanel(entry: entry, look: look, hasShazam: true)
             }
         }
     }
@@ -176,16 +176,14 @@ private struct LargePlayer: View {
         VStack(spacing: 14) {
             HStack(spacing: 12) {
                 PlayerCover(entry: entry, look: look, side: 126)
-                PlayerPanel(state: entry.state, look: look, hasShazam: false)
+                PlayerPanel(entry: entry, look: look, hasShazam: false)
             }
             .frame(height: 126)
 
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
-                    if let until = entry.state.listensUntil {
-                        Button(intent: CancelShazamIntent()) { listeningTile(until) }
-                    } else {
-                        Button(intent: RecognizeSongIntent()) { tile("Узнать песню", icon: "shazam.logo.fill") }
+                    ShazamToggle(entry: entry) { isOn, since, until in
+                        if isOn { listeningTile(since, until) } else { tile("Узнать песню", icon: "shazam.logo.fill") }
                     }
                     Button(intent: PlayMyWaveIntent()) { tile("Моя волна", icon: "water.waves") }
                 }
@@ -215,9 +213,9 @@ private struct LargePlayer: View {
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(look.fill))
     }
 
-    private func listeningTile(_ until: Date) -> some View {
+    private func listeningTile(_ since: Date, _ until: Date) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            SoundBars(count: 9, height: 24, since: until - 20, until: until)
+            SoundBars(count: 9, height: 24, since: since, until: until)
             Spacer(minLength: 0)
             Text("Слушаю…")
                 .font(.system(size: 15, weight: .bold, design: .rounded))
@@ -232,16 +230,17 @@ private struct LargePlayer: View {
 /// Название, полоска и кнопки — справа от обложки
 @available(iOS 17.0, *)
 private struct PlayerPanel: View {
-    let state: SharedPlayerState
+    let entry: PlayerEntry
     let look: WidgetLook
     let hasShazam: Bool
+    private var state: SharedPlayerState { entry.state }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 8) {
                 SongText(state: state, look: look, titleSize: 17, titleLines: 2)
                 Spacer(minLength: 0)
-                if hasShazam { ShazamButton(state: state, look: look, side: 36) }
+                if hasShazam { ShazamButton(entry: entry, look: look, side: 36) }
             }
             Spacer(minLength: 0)
             if state.trackID == nil {
@@ -309,7 +308,6 @@ private struct PlayerCover: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: side * 0.17, style: .continuous))
-            .invalidatableContent()
     }
 }
 
@@ -337,7 +335,6 @@ private struct SongText: View {
         }
         .id(state.trackID ?? "")
         .transition(.push(from: .trailing).combined(with: .opacity))
-        .invalidatableContent()
     }
 }
 
@@ -380,33 +377,58 @@ private struct PlayToggle: View {
     }
 }
 
+/// Shazam: пока слушает — волна на акценте, а нажатие отменяет
 @available(iOS 17.0, *)
 private struct ShazamButton: View {
-    let state: SharedPlayerState
+    let entry: PlayerEntry
     let look: WidgetLook
     let side: CGFloat
 
     var body: some View {
-        Group {
-            if let until = state.listensUntil {
-                // Слушает: волна на акценте, а нажатие — отмена
-                Button(intent: CancelShazamIntent()) {
-                    SoundBars(count: 4, height: side * 0.42, since: until - 20, until: until)
-                        .foregroundColor(look.onAccent)
-                        .frame(width: side, height: side)
-                        .background(Circle().fill(look.accent))
-                        .contentShape(Circle())
-                }
-                .accessibilityLabel("Не слушать")
+        ShazamToggle(entry: entry) { isOn, since, until in
+            if isOn {
+                SoundBars(count: 4, height: side * 0.42, since: since, until: until)
+                    .foregroundColor(look.onAccent)
+                    .frame(width: side, height: side)
+                    .background(Circle().fill(look.accent))
+                    .contentShape(Circle())
             } else {
-                Button(intent: RecognizeSongIntent()) {
-                    RoundIcon(icon: "shazam.logo.fill", side: side, color: look.isTinted ? look.text : look.accent, fill: look.fill, scale: 0.58)
-                }
-                .accessibilityLabel("Узнать песню")
+                RoundIcon(icon: "shazam.logo.fill", side: side, color: look.isTinted ? look.text : look.accent, fill: look.fill, scale: 0.58)
             }
         }
-        .buttonStyle(.plain)
-        .transition(.scale(scale: 0.7).combined(with: .opacity))
+    }
+}
+
+/// Переключатель, а не кнопка: его второй вид iOS рисует заранее и показывает, как только нажали, — не дожидаясь,
+/// пока приложение запустится и включит микрофон. `draw`: слушает ли и от какого до какого мгновения идёт волна
+@available(iOS 17.0, *)
+private struct ShazamToggle<Look: View>: View {
+    let entry: PlayerEntry
+    @ViewBuilder let draw: (Bool, Date, Date) -> Look
+
+    var body: some View {
+        Group {
+            if entry.state.listensUntil != nil {
+                Toggle(isOn: true, intent: CancelShazamIntent()) { Text("Не слушать") }
+                    .accessibilityLabel("Не слушать")
+            } else {
+                Toggle(isOn: false, intent: RecognizeSongIntent()) { Text("Узнать песню") }
+                    .accessibilityLabel("Узнать песню")
+            }
+        }
+        .toggleStyle(Style(until: entry.state.listensUntil, date: entry.date, draw: draw))
+    }
+
+    private struct Style: ToggleStyle {
+        let until: Date?
+        let date: Date
+        let draw: (Bool, Date, Date) -> Look
+
+        func makeBody(configuration: Configuration) -> some View {
+            // Нажали только что, и когда Shazam перестанет слушать, виджет ещё не знает: волна пока идёт сама по себе
+            ZStack { draw(configuration.isOn, until.map { $0 - 20 } ?? date, until ?? date + 24 * 3600) }
+                .transition(.scale(scale: 0.7).combined(with: .opacity))
+        }
     }
 }
 

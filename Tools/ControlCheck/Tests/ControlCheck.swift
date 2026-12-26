@@ -2,12 +2,34 @@ import XCTest
 
 /// Ставит на симулятор виджет и кнопки CloudPlayer и нажимает их так же, как человек. Shazam и музыка должны включаться,
 /// не открывая приложение. Снимки складывает в папку из `SHOTS`, туда же, в `controls.txt`, — что происходило.
-/// Пока идёт «съёмка» (`film`), кадры один за другим делает `frames.py`: по ним видно анимации
+/// Пока идёт «съёмка» (`film`), кадры один за другим делает `frames.py`: по ним видно анимации.
+///
+/// Mac на GitHub бывает в несколько раз медленнее iPhone, поэтому появления ждём долго, а спрашиваем о нём редко (`wait`):
+/// пока SpringBoard перечисляет, что у него на экране, он ничего не рисует. Две половины проверки идут на разных Mac
 final class ControlCheck: XCTestCase {
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
     private let app = XCUIApplication(bundleIdentifier: "com.samvel.cloudmusicplayer.V7J345DY58")
 
-    func testControls() {
+    /// Приложение открывали, теперь оно в фоне: виджет, карточка Shazam, Пункт управления
+    func testCard() {
+        start()
+        widget()
+        card()
+        controlCenter()
+        wave()
+        lockWidget()
+    }
+
+    /// Приложение закрыто, не получило микрофон или само на экране
+    func testLaunch() {
+        start()
+        coldStart()
+        again()
+        overSheet()
+        styles()
+    }
+
+    private func start() {
         continueAfterFailure = true
         // Приложение с данными фототура: шесть песен, плеер на паузе, Shazam «находит» всегда один и тот же ролик
         app.launchArguments = ["-ScreenshotTour", "seed"]
@@ -15,39 +37,36 @@ final class ControlCheck: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "приложение не открылось")
         pause(25)
         shot("app")
-
-        widget()
-        card()
-        controlCenter()
-        wave()
-        overSheet()
-        coldStart()
-        styles()
-        lockWidget()
+        addWidget()
+        showWidget()
     }
 
     // MARK: Виджет
 
     private func widget() {
-        addWidget()
-        showWidget()
         shot("widget-paused")
         list("widget")
 
         // Музыку включает приложение, а оно остаётся закрытым
-        film("widget-play", seconds: 7) { pressWidget("Играть", at: CGVector(dx: 0.7, dy: 0.65)) }
+        film("widget-play", seconds: 7) { pressWidget("Играть", at: Place.play) }
+        let plays = wait { exact("Пауза").exists }
         shot("widget-playing")
-        let plays = exact("Пауза").waitForExistence(timeout: 8)
         report("виджет: музыка пошла — \(plays), приложение на экране — \(isAppOpen)")
         XCTAssertTrue(plays && !isAppOpen, "нажатие на виджет музыку не включило или открыло приложение")
 
-        pressWidget("Убрать из избранного", at: CGVector(dx: 0.91, dy: 0.65))
-        pause(3)
+        pressWidget("Убрать из избранного", at: Place.heart)
+        let unliked = wait { exact("Нравится").exists }
         shot("widget-unliked")
-        report("виджет: ♥ снято — \(exact("Нравится").exists)")
-        film("widget-next", seconds: 6) { pressWidget("Следующая песня", at: CGVector(dx: 0.81, dy: 0.65)) }
+        report("виджет: ♥ снято — \(unliked)")
+        film("widget-next", seconds: 6) { pressWidget("Следующая песня", at: Place.next) }
         shot("widget-next")
         list("widget-next")
+    }
+
+    /// Места на среднем виджете — на случай, если до кнопок внутри не добраться по подписи
+    private enum Place {
+        static let play = CGVector(dx: 0.7, dy: 0.65), next = CGVector(dx: 0.81, dy: 0.65), heart = CGVector(dx: 0.91, dy: 0.65)
+        static let shazam = CGVector(dx: 0.89, dy: 0.18)
     }
 
     /// Экран «Домой» бывает тёмным, прозрачным и окрашенным: от цветов виджета тогда мало что остаётся
@@ -79,6 +98,14 @@ final class ControlCheck: XCTestCase {
         pause(3)
         shot("lockwidget-gallery")
         for step in ["Customize", "Lock Screen", "Add Widget", "CloudPlayer", "Плеер"] {
+            // Новая iOS открывает правку сразу, не спрашивая, какой экран менять, а «Add Widgets» на нём без подписи
+            if step == "Lock Screen", !element(step).waitForExistence(timeout: 6) { continue }
+            if step == "Add Widget", !element(step).waitForExistence(timeout: 4) {
+                if #available(iOS 26.0, *) { touch(0.5, 0.79) } else { touch(0.5, 0.31) }
+                pause(3)
+                shot("lockwidget-add")
+                continue
+            }
             // В списке программ до CloudPlayer бывает нужно долистать
             for _ in 0..<4 where step == "CloudPlayer" && !element(step).isHittable {
                 let start = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.88))
@@ -86,7 +113,7 @@ final class ControlCheck: XCTestCase {
                 pause(1.5)
             }
             let next = element(step)
-            guard next.waitForExistence(timeout: 5) else {
+            guard next.waitForExistence(timeout: 10) else {
                 report("экран блокировки: нет «\(step)»")
                 shot("lockwidget-stuck")
                 list("lockwidget")
@@ -207,44 +234,70 @@ final class ControlCheck: XCTestCase {
     // MARK: Карточка Shazam
 
     private func card() {
-        // Dynamic Island: раскрывается, сворачивается, через 9 с песня «нашлась», и он раскрывается снова
-        film("island", seconds: 17) {
-            pressWidget("Узнать песню", at: CGVector(dx: 0.89, dy: 0.18))
-            pause(0.8)
-            shot("island-listening")
-            list("island")
-            report("Shazam с виджета: приложение на экране — \(isAppOpen)")
-            XCTAssertFalse(isAppOpen, "Shazam открыл приложение")
-        }
-        shot("island-found-compact")
-        expandIsland()
+        // Dynamic Island: раскрывается, сворачивается, через 12 с песня «нашлась», и он раскрывается снова
+        film("island", seconds: 15) { pressShazam() }
+        report("Shazam с виджета: приложение на экране — \(isAppOpen)")
+        XCTAssertFalse(isAppOpen, "Shazam открыл приложение")
+        let isFound = waitForSong()
         shot("island-found")
-        list("island-found")
-        tap("Нравится")
-        pause(3)
+        heart?.tap()
+        let isLiked = wait(20) { heart.map(isOn) ?? false }
         shot("island-liked")
-        report("карточка: ♥ горит — \(isOn("Нравится"))")
+        list("island-liked")
+        report("карточка: песня — \(isFound), ♥ горит — \(isLiked)")
+        XCTAssertTrue(isFound, "на карточке нет песни")
 
         lock()
         shot("lock-found")
         list("lock")
+        // Первую карточку на экране блокировки iOS просит разрешить
         let allow = springboard.buttons["Allow"].firstMatch
         if allow.exists {
             allow.tap()
-            pause(1.5)
+            pause(2)
             shot("lock-allowed")
         }
-        film("lock", seconds: 14) { tap("Ещё раз") }
+        tap("Ещё раз")
+        let isAgain = wait(20) { element("Слушаю").exists }
+        film("lock", seconds: 5) {}
+        shot("lock-listening")
+        let isFoundAgain = wait { exact("Слушать").exists }
         shot("lock-found-again")
-        film("lock-play", seconds: 14) { tap("Слушать") }
+        tap("Слушать")
+        pause(8)
         shot("lock-playing")
         list("lock-playing")
-        report("карточка: «Слушать» — приложение на экране: \(isAppOpen)")
+        report("экран блокировки: «Ещё раз» слушает — \(isAgain), нашёл — \(isFoundAgain), после «Слушать» приложение на экране — \(isAppOpen)")
         home()
         showWidget()
+        let isPlaying = wait { element("Big Buck Bunny").exists }
         shot("widget-found-song")
-        list("widget-found-song")
-        report("виджет: играет найденная песня — \(element("Big Buck Bunny").exists)")
+        report("виджет: играет найденная песня — \(isPlaying)")
+    }
+
+    /// Пока слушает, кнопка Shazam на виджете называется иначе
+    private func pressShazam() {
+        pressWidget(exact("Не слушать").exists ? "Не слушать" : "Узнать песню", at: Place.shazam)
+    }
+
+    /// Волна на виджете: переключатель включён
+    private var isWaving: Bool { exact("Не слушать").exists || isOn(exact("Узнать песню")) }
+
+    private var isListening: Bool { isWaving || element("Слушаю").exists }
+
+    /// Дождаться песни на карточке. Вскоре после находки Dynamic Island сворачивается — тогда раскрываем его сами
+    private func waitForSong() -> Bool {
+        wait {
+            if exact("Слушать").exists { return true }
+            expandIsland()
+            return exact("Слушать").exists
+        }
+    }
+
+    /// ♥ на карточке. Такой же есть на виджете, но Dynamic Island — выше него
+    private var heart: XCUIElement? {
+        springboard.switches.matching(NSPredicate(format: "label == %@ OR label == %@", "Нравится", "Убрать из избранного"))
+            .allElementsBoundByIndex.first { $0.frame.midY < 100 }
     }
 
     /// Долгое касание раскрывает Dynamic Island
@@ -253,8 +306,7 @@ final class ControlCheck: XCTestCase {
         pause(1)
     }
 
-    private func isOn(_ label: String) -> Bool {
-        let button = exact(label)
+    private func isOn(_ button: XCUIElement) -> Bool {
         // Спросить о том, чего нет, — значит оборвать всю проверку
         guard button.exists else { return false }
         let value = button.value
@@ -271,7 +323,7 @@ final class ControlCheck: XCTestCase {
         XCUIDevice.shared.perform(button)
         pause(2)
         XCUIDevice.shared.perform(button)
-        pause(2)
+        pause(4)
     }
 
     // MARK: Пункт управления
@@ -288,36 +340,39 @@ final class ControlCheck: XCTestCase {
         shot("control-paused")
         home()
         showWidget()
-        let paused = exact("Играть").waitForExistence(timeout: 8)
+        let paused = wait { exact("Играть").exists }
         shot("widget-paused-from-center")
         report("Пункт управления: музыка на паузе — \(paused), приложение на экране — \(isAppOpen)")
         XCTAssertTrue(paused, "нажатие в Пункте управления до плеера не дошло")
 
         openControlCenter()
-        film("control-shazam", seconds: 6) {
-            press("Узнать песню")
-            pause(2)
-            shot("control-shazam")
-        }
+        press("Узнать песню")
+        pause(2)
+        shot("control-shazam")
         report("Shazam из Пункта управления: приложение на экране — \(isAppOpen)")
         XCTAssertFalse(isAppOpen, "Shazam открыл приложение")
         home()
         expandIsland()
+        let canCancel = exact("Отмена").waitForExistence(timeout: 8)
         shot("island-cancel")
-        tap("Отмена")
-        pause(2)
+        // На медленном Mac песня к этому времени уже нашлась
+        guard canCancel else { return report("карточка: «Отмена» не показалась вовремя") }
+        exact("Отмена").tap()
+        let isGone = wait(15) { !exact("Отмена").exists }
         shot("island-cancelled")
-        report("«Отмена»: карточки нет — \(!exact("Отмена").exists)")
+        report("«Отмена»: карточки нет — \(isGone && !exact("Слушать").exists)")
     }
 
     /// Пункт управления открыт поверх приложения, а на вкладке — её собственный лист: Shazam закрывает этот лист
     /// и показывает свой, а прошлый потом должен открываться как обычно
     private func overSheet() {
+        add("Узнать песню")
+        app.launchArguments = []
         app.activate()
-        pause(2)
+        pause(5)
         tap("Ассистент", in: app)
         tap("Память", in: app)
-        guard app.navigationBars["Память"].waitForExistence(timeout: 6) else {
+        guard app.navigationBars["Память"].waitForExistence(timeout: 20) else {
             shot("sheet")
             XCTFail("«Память» не открылась")
             return
@@ -325,17 +380,24 @@ final class ControlCheck: XCTestCase {
         pullControlCenter()
         press("Узнать песню")
         pause(1)
-        home()
-        if !isAppOpen { app.activate() }
-        let shazam = app.navigationBars["Shazam"].waitForExistence(timeout: 12)
-        pause(1)
+        // Касание пустого места убирает Пункт управления, а под ним — приложение
+        touch(0.5, 0.83)
+        let sheet = app.navigationBars["Shazam"]
+        if !sheet.waitForExistence(timeout: 20) {
+            home()
+            app.activate()
+        }
+        let shazam = sheet.waitForExistence(timeout: 20)
         shot("sheet-shazam")
         report("поверх «Памяти» открылся Shazam: \(shazam), «Память» закрыта: \(!app.navigationBars["Память"].exists)")
-        pause(10)
+        let isFound = app.staticTexts["Big Buck Bunny"].firstMatch.waitForExistence(timeout: 30)
         shot("sheet-shazam-found")
+        report("на экране Shazam песня нашлась: \(isFound)")
         tap("Закрыть", in: app)
+        _ = wait(10) { !sheet.exists }
+        tap("Ассистент", in: app)
         tap("Память", in: app)
-        let again = app.navigationBars["Память"].waitForExistence(timeout: 6)
+        let again = app.navigationBars["Память"].waitForExistence(timeout: 20)
         shot("sheet-again")
         report("«Память» открылась снова: \(again)")
         XCTAssertTrue(shazam && again, "лист и Shazam мешают друг другу")
@@ -359,12 +421,12 @@ final class ControlCheck: XCTestCase {
         springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.83)).press(forDuration: 1.6)
         pause(2)
         let gallery = element("Add a Control")
-        if !gallery.waitForExistence(timeout: 3) {
+        if !gallery.waitForExistence(timeout: 5) {
             shot("control-not-editing")
-            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.06)).tap()
+            touch(0.08, 0.06)
             pause(2)
         }
-        guard gallery.waitForExistence(timeout: 4) else {
+        guard gallery.waitForExistence(timeout: 8) else {
             shot("control-edit")
             list("edit")
             XCTFail("нет кнопки «Add a Control»")
@@ -392,7 +454,7 @@ final class ControlCheck: XCTestCase {
 
     private func press(_ title: String) {
         let control = element(title)
-        guard control.waitForExistence(timeout: 6) else {
+        guard control.waitForExistence(timeout: 15) else {
             shot("control-missing")
             list("press")
             XCTFail("в Пункте управления нет «\(title)»")
@@ -405,16 +467,12 @@ final class ControlCheck: XCTestCase {
     /// Кнопка Shazam на самом виджете: пока слушает — на ней волна, второе нажатие отменяет
     private func wave() {
         showWidget()
-        film("widget-shazam", seconds: 5) {
-            pressWidget("Узнать песню", at: CGVector(dx: 0.89, dy: 0.18))
-            pause(2)
-            shot("widget-listening")
-        }
-        let listens = exact("Не слушать").exists
-        pressWidget("Не слушать", at: CGVector(dx: 0.89, dy: 0.18))
-        pause(3)
+        film("widget-shazam", seconds: 5) { pressShazam() }
+        let listens = wait(20) { isWaving }
+        shot("widget-listening")
+        pressShazam()
+        let idle = wait(20) { !isWaving }
         shot("widget-cancelled")
-        let idle = exact("Узнать песню").exists
         report("виджет: слушает — \(listens), после второго нажатия обычная кнопка — \(idle), карточки нет — \(!exact("Отмена").exists)")
         XCTAssertTrue(listens && idle && !isAppOpen, "кнопка Shazam на виджете не показывает, что слушает, или не отменяет")
     }
@@ -423,31 +481,75 @@ final class ControlCheck: XCTestCase {
     private func coldStart() {
         app.terminate()
         showWidget()
-        var listens = false
-        film("cold-shazam", seconds: 14) {
-            pressWidget("Узнать песню", at: CGVector(dx: 0.89, dy: 0.18))
-            listens = exact("Не слушать").waitForExistence(timeout: 8)
-            shot("cold-listening")
-        }
-        expandIsland()
+        film("cold-shazam", seconds: 8) { pressShazam() }
+        let listens = wait { isListening }
+        shot("cold-listening")
+        let found = waitForSong()
         shot("cold-found")
-        // Название песни может стоять и на виджете, а эти слова — только на карточке
-        let found = element("Найдено Shazam").exists || exact("Слушать").exists
         report("закрытое приложение: Shazam слушает — \(listens), нашёл — \(found), приложение на экране — \(isAppOpen)")
         XCTAssertTrue(listens && found && !isAppOpen, "закрытое приложение: Shazam не слушает или открыл его")
 
+        // Карточка ушла из Dynamic Island — и процесс, которого никто не видел, закрывается: второй раз микрофона ему не дадут
+        let isClosed = app.wait(for: .notRunning, timeout: 60)
+        showWidget()
+        pressShazam()
+        let isSecond = wait { isListening }
+        shot("cold-second")
+        report("закрытое приложение: доделав всё, закрылось само — \(isClosed), второе нажатие слушает — \(isSecond)")
+        XCTAssertTrue(isClosed && isSecond && !isAppOpen, "закрытое приложение: второе нажатие Shazam не сработало")
+
         app.terminate()
         showWidget()
-        pressWidget("Играть", at: CGVector(dx: 0.7, dy: 0.65))
-        let plays = exact("Пауза").waitForExistence(timeout: 20)
+        pressWidget("Играть", at: Place.play)
+        let plays = wait { exact("Пауза").exists }
         shot("cold-playing")
         report("закрытое приложение: музыка пошла — \(plays), приложение на экране — \(isAppOpen)")
         XCTAssertTrue(plays && !isAppOpen, "закрытое приложение: музыка не включилась или открылось оно само")
     }
 
+    /// Микрофона iOS не дала — так бывает, когда рядом звучит ролик из другой программы. Карточка просит нажать ещё раз,
+    /// приложение тем временем закрывается само, и следующее нажатие запускает новое: ему микрофон дают
+    private func again() {
+        app.terminate()
+        app.launchArguments = ["-shazamRefuses", "YES"]
+        app.launch()
+        pause(10)
+        showWidget()
+        film("again", seconds: 8) { pressShazam() }
+        shot("again")
+        let asks = wait(20) { element("Нажмите ещё раз").exists }
+        let isClosed = app.wait(for: .notRunning, timeout: 30)
+        pause(3)
+        shot("again-closed")
+        let stays = element("Нажмите ещё раз").exists
+        report("микрофона не дали: просит нажать ещё раз — \(asks), закрылось само — \(isClosed), карточка без него осталась — \(stays), приложение на экране — \(isAppOpen)")
+        list("again")
+        if stays { tap("Ещё раз") } else { pressShazam() }
+        let listens = wait { isListening }
+        shot("again-listening")
+        let found = waitForSong()
+        shot("again-found")
+        report("второе нажатие: слушает — \(listens), нашёл — \(found), приложение на экране — \(isAppOpen)")
+        XCTAssertTrue(asks && isClosed && listens && found && !isAppOpen, "после отказа второе нажатие не слушает или открыло приложение")
+    }
+
     // MARK: Мелочи
 
     private var isAppOpen: Bool { app.state == .runningForeground }
+
+    /// Дождались — уходим сразу. Спрашивать чаще нельзя: за вопросами SpringBoard не успевает рисовать
+    private func wait(_ seconds: Double = 40, until isReady: () -> Bool) -> Bool {
+        let end = Date() + seconds
+        while !isReady() {
+            guard Date() < end else { return false }
+            pause(1.5)
+        }
+        return true
+    }
+
+    private func touch(_ x: Double, _ y: Double) {
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+    }
 
     private func home() {
         XCUIDevice.shared.press(.home)
@@ -456,7 +558,7 @@ final class ControlCheck: XCTestCase {
 
     private func tap(_ label: String, in root: XCUIApplication? = nil) {
         let button = exact(label, in: root)
-        guard button.waitForExistence(timeout: 6) else {
+        guard button.waitForExistence(timeout: 15) else {
             report("нет кнопки «\(label)»")
             list("no-button", in: root)
             return
@@ -483,7 +585,7 @@ final class ControlCheck: XCTestCase {
 
     private let folder = ProcessInfo.processInfo.environment["SHOTS"].map { URL(fileURLWithPath: $0) }
     private let started = Date()
-    private var lines: [String] = []
+    private static var lines: [String] = []
 
     private func shot(_ name: String) {
         guard let url = folder?.appendingPathComponent(name + ".png") else { return }
@@ -512,8 +614,8 @@ final class ControlCheck: XCTestCase {
 
     /// Слева — секунда проверки: видно, где симулятор задумался
     private func report(_ text: String) {
-        lines.append(String(format: "CONTROL %5.1f  ", Date().timeIntervalSince(started)) + text)
+        Self.lines.append(String(format: "CONTROL %5.1f  ", Date().timeIntervalSince(started)) + text)
         guard let url = folder?.appendingPathComponent("controls.txt") else { return }
-        try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+        try? Self.lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 }

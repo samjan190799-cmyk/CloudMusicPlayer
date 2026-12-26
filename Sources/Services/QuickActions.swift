@@ -216,10 +216,13 @@ enum QuickActions {
     /// Узнать песню, не открывая приложение. false — остаётся открыть его: слушать на экране Shazam начнёт сам
     static func recognizeSong() async -> Bool {
         let place = UIApplication.shared.applicationState
-        if place == .background, #available(iOS 17.0, *), await ShazamCard.shared.recognize() {
-            // Кнопка на виджете тоже показывает, что Shazam слушает
-            await WidgetFeed.shared.flush()
-            return true
+        if place == .background, #available(iOS 17.0, *) {
+            if await ShazamCard.shared.recognize() {
+                // Кнопка на виджете тоже показывает, что Shazam слушает
+                await finish()
+                return true
+            }
+            HiddenLaunch.closeWhenDone()
         }
         // Приложение на экране, но под Пунктом управления: слушаем сразу, а что вышло, покажем, когда его закроют
         if place == .inactive { ShazamService.shared.start() }
@@ -231,7 +234,7 @@ enum QuickActions {
     @available(iOS 17.0, *)
     static func cancelShazam() async {
         ShazamCard.shared.cancel()
-        await WidgetFeed.shared.flush()
+        await finish()
     }
 
     /// ♥ на карточке Shazam
@@ -248,10 +251,22 @@ enum QuickActions {
         }
     }
 
-    /// ▶︎ на карточке Shazam
+    /// ▶︎ на карточке Shazam. false — в фоне iOS музыку не дала: она включится, когда приложение откроют
     @available(iOS 17.0, *)
-    static func playFound(_ recordID: String) async {
+    static func playFound(_ recordID: String) async -> Bool {
+        var isAllowed = true
         await onCard(recordID) { card, song in
+            // Звук в этом процессе уже брал Shazam, и второй раз iOS может отказать: песня «играла» бы в тишине
+            if isHidden, !AudioPlayerManager.takeSound() {
+                isAllowed = false
+                card.update { $0.note = "Включите в приложении" }
+                card.linger()
+                whenOpened {
+                    card.remove()
+                    AppleSongPlayback.shared.play([song], at: 0)
+                }
+                return
+            }
             card.update { $0.isStarting = true }
             AppleSongPlayback.shared.play([song], at: 0)
             // Пока звук ищется, в плеере ещё прошлая песня
@@ -265,6 +280,7 @@ enum QuickActions {
                 card.linger()
             }
         }
+        return isAllowed
     }
 
     /// Сообщения приложения о песне с карточки показывает сама карточка
@@ -284,8 +300,12 @@ enum QuickActions {
 
     // MARK: Работа в фоне
 
-    /// Сколько кнопок сейчас работает
+    /// Сколько кнопок сейчас работает и сколько уже заканчивают
     private static var running = 0
+    private static var finishing = 0
+
+    /// Нажатие ещё выполняется, ждёт, пока откроют приложение, или ответ на него ещё на экране
+    static var isBusy: Bool { running + finishing + openings > 0 || answerWork != .invalid }
 
     private static func inBackground(telling outlet: ((AppRouter.Toast) -> Bool)? = nil, _ work: @MainActor () async -> Void) async {
         running += 1
@@ -294,8 +314,15 @@ enum QuickActions {
         await work()
         running -= 1
         if running == 0 { router.messageOutlet = nil }
-        // Как только нажатие закончится, iOS перерисует виджет — новое состояние должно уже лежать в общей памяти
+        await finish()
+    }
+
+    /// Как только нажатие закончится, iOS перерисует виджет — новое состояние должно уже лежать в общей памяти
+    private static func finish() async {
+        finishing += 1
         await WidgetFeed.shared.flush()
+        finishing -= 1
+        HiddenLaunch.closeWhenDone()
     }
 
     /// Сказать то, что на экране приложения показал бы плеер
@@ -349,12 +376,15 @@ enum QuickActions {
     // MARK: Экраны
 
     private static var opening: Task<Void, Never>? = nil
+    private static var openings = 0
 
     /// Сделать, когда приложение выйдет вперёд; само нажатие этого не ждёт. Если за минуту оно так и не вышло
     /// (передумали разблокировать iPhone), показывать уже нечего
     private static func whenOpened(_ show: @escaping @MainActor () async -> Void) {
         opening?.cancel()
+        openings += 1
         opening = Task {
+            defer { openings -= 1 }
             guard await wait(60, until: { UIApplication.shared.applicationState == .active }) else { return }
             await show()
         }

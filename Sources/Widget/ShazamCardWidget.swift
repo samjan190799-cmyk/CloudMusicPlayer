@@ -46,8 +46,8 @@ struct ShazamCardWidget: Widget {
                     Image(systemName: "questionmark")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(look.secondary)
-                case .trouble:
-                    Image(systemName: "hand.tap.fill")
+                case .again, .trouble:
+                    Image(systemName: card.stage == .again ? "arrow.clockwise" : "hand.tap.fill")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(look.accent)
                 }
@@ -84,6 +84,7 @@ struct ShazamCardModel {
         case .listening: return "Слушаю…"
         case .found: return state.title
         case .notFound: return "Не удалось узнать"
+        case .again: return "Нажмите ещё раз"
         case .trouble: return "Откройте CloudPlayer"
         }
     }
@@ -93,6 +94,7 @@ struct ShazamCardModel {
         case .listening: return state.note ?? "Поднесите iPhone к музыке"
         case .found: return state.artist
         case .notFound: return state.note ?? "Поднесите iPhone ближе к музыке"
+        case .again: return "iPhone не сразу дал микрофон"
         case .trouble: return state.note ?? "Там Shazam начнёт слушать"
         }
     }
@@ -158,8 +160,8 @@ private struct ShazamBadge: View {
             case .found:
                 WidgetCover(image: card.cover(side: side), seed: "shazam:" + (card.state.recordID ?? ""), title: card.state.title, side: side)
                     .transition(.blurReplace)
-            case .notFound, .trouble:
-                logo(card.stage == .trouble ? look.accent : look.secondary, scale: 0.8)
+            case .notFound, .again, .trouble:
+                logo(card.stage == .notFound ? look.secondary : look.accent, scale: 0.8)
                     .transition(.blurReplace)
             }
         }
@@ -223,7 +225,8 @@ private struct ShazamCornerButton: View {
                 Text("Нравится")
             }
             .toggleStyle(IconToggleStyle(on: "heart.fill", off: "heart", size: 19, onColor: look.accent, offColor: look.text, disc: (42, look.fill)))
-        case .notFound, .trouble:
+            .accessibilityLabel(card.state.isFavorite ? "Убрать из избранного" : "Нравится")
+        case .notFound, .again, .trouble:
             EmptyView()
         }
     }
@@ -251,7 +254,7 @@ private struct ShazamCardBottom: View {
             }
             .buttonStyle(.plain)
             .transition(.push(from: .bottom))
-        case .notFound:
+        case .notFound, .again:
             again(color: look.onAccent, fill: look.accent)
                 .buttonStyle(.plain)
                 .transition(.push(from: .bottom))

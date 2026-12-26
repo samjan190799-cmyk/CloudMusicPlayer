@@ -30,7 +30,7 @@ final class ShazamCard {
     /// Слушает и показывает, что нашлось. false — iOS не дала, остаётся открыть приложение
     func recognize() async -> Bool {
         if ShazamService.shared.isListening, content.stage == .listening, activity?.activityState == .active { return true }
-        let pressed = Date()
+        let pressed = Date(), isFresh = HiddenLaunch.isFresh, story = HiddenLaunch.story
         stayAwake()
         // Карточка — раньше микрофона: иначе iOS его не даст
         guard show(Content(stage: .listening, startedAt: pressed, endsAt: pressed + ShazamService.listenSeconds)) else {
@@ -38,14 +38,14 @@ final class ShazamCard {
             return false
         }
         guard await openMicrophone() else {
+            if !isFresh, askAgain() { return true }
             content.stage = .trouble
-            content.note = AVAudioSession.sharedInstance().recordPermission == .granted
-                ? "Нажмите, и Shazam начнёт слушать" : "Нажмите, чтобы разрешить микрофон"
+            content.note = ShazamService.shared.permission == .granted ? "Нажмите, и Shazam начнёт слушать" : "Нажмите, чтобы разрешить микрофон"
             send(isNews: true)
             leave(after: 20, stayingFor: 60)
             return false
         }
-        print("Shazam: слушает в фоне, микрофон включился через \(String(format: "%.1f", Date().timeIntervalSince(pressed))) с после нажатия")
+        print("Shazam: слушает в фоне, микрофон включился через \(String(format: "%.1f", Date().timeIntervalSince(pressed))) с после нажатия, \(story)")
         // Пока включался микрофон, нажали «Отмена»
         guard ShazamService.shared.state != .idle else {
             remove()
@@ -74,6 +74,25 @@ final class ShazamCard {
         return await ShazamService.shared.startInBackground()
     }
 
+    /// Этому процессу iOS микрофона не дала, а новому, скорее всего, даст (`HiddenLaunch`). Открывать приложение незачем:
+    /// ролик в соседней программе замолчал бы, и узнавать стало бы нечего. Поэтому карточка просит нажать ещё раз,
+    /// а приложение тем временем закрывается. false — закрыться сейчас нельзя
+    private func askAgain() -> Bool {
+        guard #available(iOS 18.0, *), ShazamService.shared.permission == .granted, !HiddenLaunch.isWorking else { return false }
+        // Убрать карточку будет уже некому. «Мимолётную» iOS убирает сама, но на заблокированном iPhone её не видно:
+        // там — обычная, сразу законченная
+        let isLocked = !UIApplication.shared.isProtectedDataAvailable
+        guard show(Content(stage: .again), style: isLocked ? .standard : .transient) else { return false }
+        if isLocked {
+            end(.after(Date() + 120))
+        } else {
+            activity = nil
+            enqueue { [weak self] in await self?.sleep() }
+        }
+        HiddenLaunch.closeForNextPress()
+        return true
+    }
+
     private func follow(_ state: ShazamService.State) {
         guard state != .listening else { return }
         watching = nil
@@ -91,17 +110,13 @@ final class ShazamCard {
             content.note = nil
             send(isNews: true)
             addCover(of: record)
-            leave(after: 25, stayingFor: 900)
-        case .notFound:
+            leave(after: 20, stayingFor: 900)
+        case .notFound, .failed:
             content.stage = .notFound
-            content.note = nil
+            content.note = state == .notFound ? nil : "Shazam не отвечает. Проверьте интернет"
             send(isNews: true)
-            leave(after: 15, stayingFor: 120)
-        case .failed:
-            content.stage = .notFound
-            content.note = "Shazam не отвечает. Проверьте интернет"
-            send(isNews: true)
-            leave(after: 15, stayingFor: 120)
+            // Скорее всего, нажмут снова, а новому процессу iOS даст микрофон вернее, чем этому
+            leave(after: HiddenLaunch.isSpent ? 6 : 15, stayingFor: 120)
         }
     }
 
@@ -151,6 +166,9 @@ final class ShazamCard {
         activity?.activityState == .active || activity?.activityState == .stale
     }
 
+    /// Карточка на экране, или последнее её обновление ещё не ушло
+    var isBusy: Bool { isAlive || work != .invalid }
+
     func update(_ change: (inout Content) -> Void) {
         var changed = content
         change(&changed)
@@ -173,8 +191,9 @@ final class ShazamCard {
     /// Приложение вышло на экран. true — слушает карточка, а поверх приложения её не видно
     func appOpened() -> Bool {
         guard !ShazamService.shared.isListening else { return activity != nil && content.stage == .listening }
-        // Звала открыть приложение — его открыли; «слушает», а слушать уже некому
-        clear(Self.cards.filter { [.trouble, .listening].contains($0.content.state.stage) })
+        ShazamService.shared.releaseSound()
+        // Звала открыть приложение или нажать ещё раз — его открыли; «слушает», а слушать уже некому
+        clear(Self.cards.filter { [.again, .trouble, .listening].contains($0.content.state.stage) })
         return false
     }
 
@@ -183,14 +202,20 @@ final class ShazamCard {
     private static var cards: [Activity<ShazamActivityAttributes>] { Activity<ShazamActivityAttributes>.activities }
 
     /// Новая карточка; прошлые исчезают. Не вышло — всё остаётся как было
-    private func show(_ new: Content) -> Bool {
+    private func show(_ new: Content, style: ActivityStyle = .standard) -> Bool {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             AppDiagnostics.shared.remember("Shazam: в фоне слушать нельзя, «Эфир активности» для приложения выключен в настройках iPhone")
             return false
         }
         let old = Self.cards
         do {
-            let card = try Activity.request(attributes: ShazamActivityAttributes(accent: AccentTheme.current.shared), content: pack(new), pushType: nil)
+            let look = ShazamActivityAttributes(accent: AccentTheme.current.shared)
+            let card: Activity<ShazamActivityAttributes>
+            if #available(iOS 18.0, *) {
+                card = try Activity.request(attributes: look, content: pack(new), pushType: nil, style: style)
+            } else {
+                card = try Activity.request(attributes: look, content: pack(new), pushType: nil)
+            }
             leaving?.cancel()
             content = new
             activity = card
@@ -239,6 +264,7 @@ final class ShazamCard {
         case .listening: return "Слушаю…"
         case .found: return content.artist.isEmpty ? content.title : "\(content.title) — \(content.artist)"
         case .notFound: return content.note ?? "Не удалось узнать песню"
+        case .again: return "Нажмите ещё раз"
         case .trouble: return content.note ?? "Откройте CloudPlayer"
         }
     }
@@ -260,6 +286,8 @@ final class ShazamCard {
     private func end(_ policy: ActivityUIDismissalPolicy) {
         watching = nil
         hint?.cancel()
+        // «Ещё раз» с карточки больше не попросят
+        ShazamService.shared.releaseSound()
         if let activity = activity {
             let last = pack(content)
             enqueue { await activity.end(last, dismissalPolicy: policy) }
