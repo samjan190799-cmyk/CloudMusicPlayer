@@ -21,6 +21,7 @@ final class ControlCheck: XCTestCase {
         controlCenter()
         wave()
         overSheet()
+        coldStart()
         styles()
         lockWidget()
     }
@@ -416,6 +417,32 @@ final class ControlCheck: XCTestCase {
         let idle = exact("Узнать песню").exists
         report("виджет: слушает — \(listens), после второго нажатия обычная кнопка — \(idle), карточки нет — \(!exact("Отмена").exists)")
         XCTAssertTrue(listens && idle && !isAppOpen, "кнопка Shazam на виджете не показывает, что слушает, или не отменяет")
+    }
+
+    /// Приложение закрыто совсем, как бывает чаще всего: iOS запускает его сама и на экран не выводит
+    private func coldStart() {
+        app.terminate()
+        showWidget()
+        var listens = false
+        film("cold-shazam", seconds: 14) {
+            pressWidget("Узнать песню", at: CGVector(dx: 0.89, dy: 0.18))
+            listens = exact("Не слушать").waitForExistence(timeout: 8)
+            shot("cold-listening")
+        }
+        expandIsland()
+        shot("cold-found")
+        // Название песни может стоять и на виджете, а эти слова — только на карточке
+        let found = element("Найдено Shazam").exists || exact("Слушать").exists
+        report("закрытое приложение: Shazam слушает — \(listens), нашёл — \(found), приложение на экране — \(isAppOpen)")
+        XCTAssertTrue(listens && found && !isAppOpen, "закрытое приложение: Shazam не слушает или открыл его")
+
+        app.terminate()
+        showWidget()
+        pressWidget("Играть", at: CGVector(dx: 0.7, dy: 0.65))
+        let plays = exact("Пауза").waitForExistence(timeout: 20)
+        shot("cold-playing")
+        report("закрытое приложение: музыка пошла — \(plays), приложение на экране — \(isAppOpen)")
+        XCTAssertTrue(plays && !isAppOpen, "закрытое приложение: музыка не включилась или открылось оно само")
     }
 
     // MARK: Мелочи
