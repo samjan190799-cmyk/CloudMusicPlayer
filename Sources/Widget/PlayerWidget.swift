@@ -250,7 +250,6 @@ private struct PlayerPanel: View {
                 .buttonStyle(.plain)
             } else {
                 SongProgress(state: state, look: look)
-                    .invalidatableContent()
                 Spacer(minLength: 0)
                 buttons
             }
