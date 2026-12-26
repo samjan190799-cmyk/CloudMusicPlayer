@@ -34,7 +34,7 @@ struct RecognizeSongIntent: LiveActivityIntent {
 @available(iOS 18.0, *)
 extension RecognizeSongIntent: AudioRecordingIntent {}
 
-/// «Отмена» на карточке
+/// «Отмена» на карточке и второе нажатие на виджете
 @available(iOS 17.0, *)
 struct CancelShazamIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Не слушать"
@@ -43,7 +43,7 @@ struct CancelShazamIntent: LiveActivityIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        QuickActions.cancelShazam()
+        await QuickActions.cancelShazam()
         return .result()
     }
 }

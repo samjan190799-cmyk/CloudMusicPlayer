@@ -19,6 +19,7 @@ final class ControlCheck: XCTestCase {
         widget()
         card()
         controlCenter()
+        wave()
         overSheet()
     }
 
@@ -324,6 +325,23 @@ final class ControlCheck: XCTestCase {
         }
         control.tap()
         report("нажато «\(title)»")
+    }
+
+    /// Кнопка Shazam на самом виджете: пока слушает — на ней волна, второе нажатие отменяет
+    private func wave() {
+        home()
+        film("widget-shazam", seconds: 5) {
+            pressWidget("Узнать песню", at: CGVector(dx: 0.91, dy: 0.22))
+            pause(2)
+            shot("widget-listening")
+        }
+        let listens = exact("Не слушать").exists
+        pressWidget("Не слушать", at: CGVector(dx: 0.91, dy: 0.22))
+        pause(3)
+        shot("widget-cancelled")
+        let idle = exact("Узнать песню").exists
+        report("виджет: слушает — \(listens), после второго нажатия обычная кнопка — \(idle), карточки нет — \(!exact("Отмена").exists)")
+        XCTAssertTrue(listens && idle && !isAppOpen, "кнопка Shazam на виджете не показывает, что слушает, или не отменяет")
     }
 
     // MARK: Мелочи

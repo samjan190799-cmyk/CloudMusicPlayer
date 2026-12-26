@@ -216,7 +216,11 @@ enum QuickActions {
     /// Узнать песню, не открывая приложение. false — остаётся открыть его: слушать на экране Shazam начнёт сам
     static func recognizeSong() async -> Bool {
         let place = UIApplication.shared.applicationState
-        if place == .background, #available(iOS 17.0, *), await ShazamCard.shared.recognize() { return true }
+        if place == .background, #available(iOS 17.0, *), await ShazamCard.shared.recognize() {
+            // Кнопка на виджете тоже показывает, что Shazam слушает
+            await WidgetFeed.shared.flush()
+            return true
+        }
         // Приложение на экране, но под Пунктом управления: слушаем сразу, а что вышло, покажем, когда его закроют
         if place == .inactive { ShazamService.shared.start() }
         let isOn = ShazamService.shared.isListening
@@ -225,8 +229,9 @@ enum QuickActions {
     }
 
     @available(iOS 17.0, *)
-    static func cancelShazam() {
+    static func cancelShazam() async {
         ShazamCard.shared.cancel()
+        await WidgetFeed.shared.flush()
     }
 
     /// ♥ на карточке Shazam

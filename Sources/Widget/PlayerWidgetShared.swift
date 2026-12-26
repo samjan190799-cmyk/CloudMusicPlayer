@@ -31,6 +31,8 @@ struct SharedPlayerState: Codable, Equatable {
     var isDisliked = false
     /// Эфир и аудиокниги в «не нравится» не отмечают
     var canDislike = false
+    /// До какого мгновения слушает Shazam, если он слушает
+    var listensUntil: Date? = nil
     /// Из чего рисуется обложка песни, у которой нет картинки
     var coverSeed = ""
     var accent = SharedAccent()
@@ -45,12 +47,13 @@ struct SharedPlayerState: Codable, Equatable {
             guard let one = one, let two = two else { return one == nil && two == nil }
             return abs(one.timeIntervalSince(two)) < 2
         }
-        guard isNear(startedAt, other.startedAt), isNear(endsAt, other.endsAt),
+        guard isNear(startedAt, other.startedAt), isNear(endsAt, other.endsAt), isNear(listensUntil, other.listensUntil),
               // У играющей песни место показывают начало и конец
               startedAt != nil || abs(position - other.position) < 2 else { return false }
         var same = other
         same.startedAt = startedAt
         same.endsAt = endsAt
+        same.listensUntil = listensUntil
         same.position = position
         return self == same
     }

@@ -82,7 +82,7 @@ final class ShazamService: NSObject, ObservableObject {
     private var engine: AVAudioEngine?
     private var session: SHSession?
     /// Когда перестанем слушать, если не узнаем раньше
-    private(set) var listensUntil = Date()
+    @Published private(set) var listensUntil = Date.distantPast
     /// Наша музыка играла: после Shazam вернуть её
     private var resumesMusic = false
     private var timeoutWork: DispatchWorkItem?

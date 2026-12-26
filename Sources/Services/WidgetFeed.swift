@@ -35,7 +35,9 @@ final class WidgetFeed {
             change(LiveRadio.shared.$nowPlaying),
             change(PlaylistManager.shared.$playlists),
             change(AppleSongPlayback.shared.$awaitingFavorite),
-            change(Dislikes.shared.$marks)
+            change(Dislikes.shared.$marks),
+            change(ShazamService.shared.$state),
+            change(ShazamService.shared.$listensUntil)
         ])
         // Новая песня — это сразу несколько перемен подряд
         .debounce(for: .seconds(0.3), scheduler: DispatchQueue.main)
@@ -72,6 +74,8 @@ final class WidgetFeed {
     private func compose() -> SharedPlayerState {
         var state = SharedPlayerState()
         state.accent = AccentTheme.current.shared
+        let shazam = ShazamService.shared
+        if shazam.isListening, shazam.listensUntil > Date() { state.listensUntil = shazam.listensUntil }
         guard let track = player.currentTrack else { return state }
 
         let shown = NowPlayingAppleInfo.shared.display(for: track)

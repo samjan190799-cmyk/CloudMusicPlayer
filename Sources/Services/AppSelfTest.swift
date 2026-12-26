@@ -639,6 +639,7 @@ final class AppSelfTest: ObservableObject {
         check(paused && resumed && switched, "Быстрые кнопки: пауза, играть, следующая",
               paused && resumed && switched ? "следующая зазвучала за \(Self.f(seconds)) с"
                   : "пауза: \(paused), играть: \(resumed), следующая: \(switched) (\(stateText))")
+        widgetCheck()
         // Тестовые тоны лежат во временной папке: из избранного такие файлы не играют
         guard full, songs[1].localURL == nil else { return }
 
@@ -664,6 +665,20 @@ final class AppSelfTest: ObservableObject {
         _ = try? await PlayMyWaveIntent().perform()
         check(waves && player.playbackState == .paused, "Быстрые кнопки: «Моя волна»",
               "\(AppleCatalog.isAvailable ? "волна" : "«Микс дня», Apple Music не подключён"): играет \(waves), второе нажатие — пауза: \(player.playbackState == .paused)")
+    }
+
+    /// Нажатие кнопки заканчивается записью для виджета — та же песня уже должна лежать в общей памяти
+    private func widgetCheck() {
+        let told = SharedPlayerState.load()
+        let knows = told.trackID == player.currentTrack?.id && told.isPlaying
+        #if targetEnvironment(simulator)
+        // Сборке без подписи общая связка ключей не положена
+        guard knows else {
+            record("Виджет", .warning, "общей памяти нет: приложение собрано без подписи")
+            return
+        }
+        #endif
+        check(knows, "Виджет", knows ? "знает, что играет" : "не узнал, что играет: в общей памяти «\(told.title)»")
     }
 
     private func favoritesCheck(_ song: PlayerTrack) {

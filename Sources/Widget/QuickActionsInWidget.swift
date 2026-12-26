@@ -7,7 +7,7 @@ enum QuickActions {
     static func favorite(trackID: String, removesMark: Bool) async {}
     static func dislike(trackID: String, removesMark: Bool) async {}
     static func recognizeSong() async -> Bool { true }
-    static func cancelShazam() {}
+    static func cancelShazam() async {}
     static func likeFound(_ recordID: String) async {}
     static func playFound(_ recordID: String) async {}
 }

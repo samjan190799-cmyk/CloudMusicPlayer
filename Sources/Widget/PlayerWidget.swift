@@ -36,10 +36,16 @@ struct PlayerProvider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<PlayerEntry>) -> Void) {
         let now = entry()
         var entries = [now]
+        if let end = now.state.listensUntil {
+            var heard = now.state
+            heard.listensUntil = nil
+            entries.append(PlayerEntry(date: end + 1, state: heard, cover: now.cover))
+        }
+        // Пока Shazam слушает, наша музыка молчит, так что по времени эти записи не путаются
         if now.state.isPlaying {
             entries.append(PlayerEntry(date: now.state.endsAt.map { $0 + silence } ?? now.date + 3 * 3600, state: stopped(now.state), cover: now.cover))
         }
-        completion(Timeline(entries: entries, policy: .never))
+        completion(Timeline(entries: entries.sorted { $0.date < $1.date }, policy: .never))
     }
 
     /// Следующую песню приложение сообщает само. Эта кончилась, а оно всё молчит — значит, iOS его закрыла, и музыка не играет
@@ -64,6 +70,7 @@ struct PlayerProvider: TimelineProvider {
     private func entry() -> PlayerEntry {
         var state = SharedPlayerState.load()
         if let end = state.endsAt, end + silence < Date() { state = stopped(state) }
+        if let end = state.listensUntil, end < Date() { state.listensUntil = nil }
         let cover = SharedStore.load(SharedCover.self, from: .playerCover)
         return PlayerEntry(date: Date(), state: state, cover: cover.flatMap { $0.id == state.trackID ? UIImage(data: $0.image) : nil })
     }
@@ -131,7 +138,7 @@ private struct SmallPlayer: View {
                         .accessibilityLabel("Следующая песня")
                         Spacer(minLength: 0)
                     }
-                    ShazamButton(look: look, side: 38)
+                    ShazamButton(state: entry.state, look: look, side: 38)
                 }
             }
         }
@@ -170,7 +177,11 @@ private struct LargePlayer: View {
 
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
-                    Button(intent: RecognizeSongIntent()) { tile("Узнать песню", icon: "shazam.logo.fill") }
+                    if let until = entry.state.listensUntil {
+                        Button(intent: CancelShazamIntent()) { listeningTile(until) }
+                    } else {
+                        Button(intent: RecognizeSongIntent()) { tile("Узнать песню", icon: "shazam.logo.fill") }
+                    }
                     Button(intent: PlayMyWaveIntent()) { tile("Моя волна", icon: "water.waves") }
                 }
                 HStack(spacing: 10) {
@@ -198,6 +209,19 @@ private struct LargePlayer: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(look.fill))
     }
+
+    private func listeningTile(_ until: Date) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SoundBars(count: 9, height: 24, since: until - 20, until: until)
+            Spacer(minLength: 0)
+            Text("Слушаю…")
+                .font(.system(size: 15, weight: .bold, design: .rounded))
+        }
+        .foregroundColor(look.onAccent)
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(look.accent))
+    }
 }
 
 /// Название, полоска и кнопки — справа от обложки
@@ -212,7 +236,7 @@ private struct PlayerPanel: View {
             HStack(alignment: .top, spacing: 8) {
                 SongText(state: state, look: look, titleSize: 17, titleLines: 2)
                 Spacer(minLength: 0)
-                if hasShazam { ShazamButton(look: look, side: 36) }
+                if hasShazam { ShazamButton(state: state, look: look, side: 36) }
             }
             Spacer(minLength: 0)
             if state.trackID == nil {
@@ -351,15 +375,31 @@ private struct PlayToggle: View {
 
 @available(iOS 17.0, *)
 private struct ShazamButton: View {
+    let state: SharedPlayerState
     let look: WidgetLook
     let side: CGFloat
 
     var body: some View {
-        Button(intent: RecognizeSongIntent()) {
-            RoundIcon(icon: "shazam.logo.fill", side: side, color: look.isTinted ? look.text : look.accent, fill: look.fill, scale: 0.58)
+        Group {
+            if let until = state.listensUntil {
+                // Слушает: волна на акценте, а нажатие — отмена
+                Button(intent: CancelShazamIntent()) {
+                    SoundBars(count: 4, height: side * 0.42, since: until - 20, until: until)
+                        .foregroundColor(look.onAccent)
+                        .frame(width: side, height: side)
+                        .background(Circle().fill(look.accent))
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel("Не слушать")
+            } else {
+                Button(intent: RecognizeSongIntent()) {
+                    RoundIcon(icon: "shazam.logo.fill", side: side, color: look.isTinted ? look.text : look.accent, fill: look.fill, scale: 0.58)
+                }
+                .accessibilityLabel("Узнать песню")
+            }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Узнать песню")
+        .transition(.scale(scale: 0.7).combined(with: .opacity))
     }
 }
 
