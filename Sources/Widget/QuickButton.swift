@@ -52,7 +52,7 @@ enum QuickButton: String, CaseIterable, Identifiable {
 
     var caption: String {
         switch self {
-        case .shazam: return "Shazam сразу слушает, что играет рядом"
+        case .shazam: return "Shazam слушает, что играет рядом, не открывая приложение"
         case .wave: return "Включает волну, а если она играет — ставит на паузу"
         case .favorites: return "Песни с ♥ вперемешку"
         case .like: return "Добавляет играющую песню в избранное"
@@ -65,22 +65,23 @@ enum QuickButton: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Работает, не открывая приложение: музыка включается прямо из Пункта управления и с экрана блокировки
+    /// Работает, не открывая приложение: из Пункта управления, с экрана блокировки, кнопкой действия
     var staysInBackground: Bool {
         switch self {
-        case .wave, .favorites, .like, .dislike, .playPause, .next: return true
-        case .shazam, .link, .search, .assistant: return false
+        case .shazam, .wave, .favorites, .like, .dislike, .playPause, .next: return true
+        case .link, .search, .assistant: return false
         }
     }
 
     /// Подпись, пока кнопка работает: песня из интернета находится не мгновенно
     var progress: String {
         switch self {
+        case .shazam: return "Слушаю…"
         case .wave, .favorites, .playPause: return "Включаю…"
         case .like: return "Добавляю…"
         case .dislike: return "Убираю…"
         case .next: return "Переключаю…"
-        case .shazam, .link, .search, .assistant: return "Открываю…"
+        case .link, .search, .assistant: return "Открываю…"
         }
     }
 }

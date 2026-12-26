@@ -5,12 +5,13 @@ name: App Screenshots (iOS Simulator)
 # Скриншоты — артефактом и уменьшенными JPEG в base64 прямо в журнале шага «Print screenshots»
 # (между строками SHOT-BEGIN/SHOT-END), чтобы их можно было получить и без доступа к артефактам.
 # Сам по себе при пушах не запускается (по просьбе владельца) — только вручную.
-# what = controls: вместо обхода экранов симулятор ставит наши кнопки в Пункт управления и нажимает их (Tools/ControlCheck)
+# what = controls: вместо обхода экранов симулятор ставит наш виджет и кнопки Пункта управления, нажимает их
+# и снимает карточку Shazam в Dynamic Island и на экране блокировки (Tools/ControlCheck)
 on:
   workflow_dispatch:
     inputs:
       what:
-        description: "Что снимать: tour — экраны, controls — кнопки в Пункте управления"
+        description: "Что снимать: tour — экраны, controls — виджет, карточка Shazam и Пункт управления"
         type: choice
         options: [tour, controls]
         default: tour
@@ -136,24 +137,27 @@ jobs:
         run: |
           UDID="${{ steps.sim.outputs.udid }}"
           APP=$(find "build/Build/Products/$BUILD_KIND-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
-          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
           xcrun simctl install "$UDID" "$APP"
-          # Вопрос «разрешить микрофон?» закрыл бы экран Shazam на всех следующих снимках
-          xcrun simctl privacy "$UDID" revoke microphone "$BUNDLE_ID"
           mkdir -p shots
 
-      - name: Press the buttons in Control Center
+      - name: Press the widget, the Shazam card and Control Center buttons
         if: inputs.what == 'controls'
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: |
           cd Tools/ControlCheck && xcodegen generate && cd ../..
+          python3 -m venv .frames && .frames/bin/pip install -q pillow
           set +e
+          .frames/bin/python Tools/ControlCheck/frames.py "${{ steps.sim.outputs.udid }}" shots > frames.log 2>&1 &
+          FRAMES=$!
           TEST_RUNNER_SHOTS="$PWD/shots" xcodebuild test \
             -project Tools/ControlCheck/ControlCheck.xcodeproj \
             -scheme ControlCheck \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath build-controls > controls_full.log 2>&1
           STATUS=$?
+          touch shots/done.txt
+          wait "$FRAMES"
+          cat frames.log
           grep -aE "error:|Test Case|TEST (SUCCEEDED|FAILED)" controls_full.log
           cat shots/controls.txt || true
           exit $STATUS

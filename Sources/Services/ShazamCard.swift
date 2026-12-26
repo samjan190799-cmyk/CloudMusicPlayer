@@ -1,0 +1,281 @@
+import ActivityKit
+import AVFoundation
+import Combine
+import UIKit
+
+/// Shazam поверх других программ. Приложения на экране нет: его в фоне запустила кнопка действия, Пункт управления
+/// или виджет, а всё, что происходит, показывает карточка в Dynamic Island и на экране блокировки. Без карточки iOS
+/// обрывает запись — https://developer.apple.com/documentation/appintents/audiorecordingintent
+@available(iOS 17.0, *)
+@MainActor
+final class ShazamCard {
+    static let shared = ShazamCard()
+
+    typealias Content = ShazamActivityAttributes.ContentState
+
+    private var activity: Activity<ShazamActivityAttributes>?
+    private(set) var content = Content(stage: .listening)
+    private var watching: AnyCancellable?
+    private var hint: Task<Void, Never>?
+    private var leaving: Task<Void, Never>?
+    /// Обновления уходят по одному: порядка одновременных iOS не обещает
+    private var sending: Task<Void, Never>?
+    private var work = UIBackgroundTaskIdentifier.invalid
+
+    private init() {}
+
+    // MARK: Слушать
+
+    /// Слушает и показывает, что нашлось. false — iOS не дала, остаётся открыть приложение
+    func recognize() async -> Bool {
+        if ShazamService.shared.isListening, content.stage == .listening, activity?.activityState == .active { return true }
+        let pressed = Date()
+        stayAwake()
+        // Карточка — раньше микрофона: иначе iOS его не даст
+        guard show(Content(stage: .listening, startedAt: pressed, endsAt: pressed + ShazamService.listenSeconds)) else {
+            sleep()
+            return false
+        }
+        guard await openMicrophone() else {
+            content.stage = .trouble
+            content.note = AVAudioSession.sharedInstance().recordPermission == .granted
+                ? "Нажмите, и Shazam начнёт слушать" : "Нажмите, чтобы разрешить микрофон"
+            send(isNews: true)
+            leave(after: 20, stayingFor: 60)
+            return false
+        }
+        print("Shazam: слушает в фоне, микрофон включился через \(String(format: "%.1f", Date().timeIntervalSince(pressed))) с после нажатия")
+        // Пока включался микрофон, нажали «Отмена»
+        guard ShazamService.shared.state != .idle else {
+            remove()
+            return true
+        }
+        // Кольцо — от настоящего начала; заодно Dynamic Island раскрывается: видно, что нажатие сработало
+        content.startedAt = Date()
+        content.endsAt = ShazamService.shared.listensUntil
+        send(isNews: true)
+
+        hint?.cancel()
+        hint = Task {
+            await Self.pause(7)
+            guard !Task.isCancelled, ShazamService.shared.isListening else { return }
+            update { $0.note = "Пока не узнаю. Поднесите ближе" }
+        }
+        watching = ShazamService.shared.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.follow($0) }
+        return true
+    }
+
+    private func openMicrophone() async -> Bool {
+        // Раньше iOS 18 микрофон из фона не даётся никому
+        guard #available(iOS 18.0, *) else { return false }
+        return await ShazamService.shared.startInBackground()
+    }
+
+    private func follow(_ state: ShazamService.State) {
+        guard state != .listening else { return }
+        watching = nil
+        hint?.cancel()
+        switch state {
+        case .listening, .idle:
+            // Отменили — здесь или на экране приложения
+            remove()
+        case .result(let record):
+            content.stage = .found
+            content.recordID = record.id
+            content.title = record.title
+            content.artist = record.artist
+            content.isFavorite = AppleSongPlayback.shared.isFavorite(record.song)
+            content.note = nil
+            send(isNews: true)
+            addCover(of: record)
+            leave(after: 25, stayingFor: 900)
+        case .notFound:
+            content.stage = .notFound
+            content.note = nil
+            send(isNews: true)
+            leave(after: 15, stayingFor: 120)
+        case .failed:
+            content.stage = .notFound
+            content.note = "Shazam не отвечает. Проверьте интернет"
+            send(isNews: true)
+            leave(after: 15, stayingFor: 120)
+        }
+    }
+
+    /// Обложка приходит из интернета, а о самой песне лучше сказать сразу — поэтому картинка догоняет
+    private func addCover(of record: ShazamRecord) {
+        Task {
+            guard let image = await ArtworkLoader.image(for: record.artworkKey, maxPixel: 300), content.recordID == record.id else { return }
+            let isShared = image.coverData(side: 200).map { SharedStore.save(SharedCover(id: record.id, image: $0), to: .shazamCover) } ?? false
+            update {
+                $0.hasCover = true
+                $0.cover = isShared ? nil : image.coverData(side: 64, limit: 2_200)
+            }
+        }
+    }
+
+    // MARK: Кнопки
+
+    /// «Отмена». Слушать могло быть уже некому: приложение закрылось, а карточка осталась
+    func cancel() {
+        if ShazamService.shared.isListening {
+            ShazamService.shared.cancel()
+        } else {
+            clear(Self.cards)
+        }
+    }
+
+    /// Нажали кнопку на карточке: песня та, что на ней показана. Карточка могла пережить и конец показа, и само приложение
+    func pick(_ recordID: String) -> ShazamRecord? {
+        if activity == nil || content.recordID != recordID {
+            guard let left = Self.cards.last(where: { $0.content.state.recordID == recordID }) else { return nil }
+            activity = left
+            content = left.content.state
+        }
+        stayAwake()
+        leaving?.cancel()
+        // Прошлое сообщение к этому нажатию не относится; карточку обновит сама кнопка
+        content.note = nil
+        // Из истории песню могли уже убрать
+        return ShazamService.shared.history.first { $0.id == recordID }
+            ?? ShazamRecord(id: recordID, title: content.title, artist: content.artist, artworkURLString: nil, appleMusicURLString: nil, foundAt: Date())
+    }
+
+    func update(_ change: (inout Content) -> Void) {
+        var changed = content
+        change(&changed)
+        guard changed != content else { return }
+        content = changed
+        send()
+    }
+
+    /// Кнопка своё сделала: карточка побудет ещё немного
+    func linger() {
+        leave(after: 12, stayingFor: 900)
+    }
+
+    /// Дальше её дело продолжает плеер или само приложение
+    func remove() {
+        leaving?.cancel()
+        end(.immediate)
+    }
+
+    /// Приложение вышло на экран. true — слушает карточка, а поверх приложения её не видно
+    func appOpened() -> Bool {
+        guard !ShazamService.shared.isListening else { return activity != nil && content.stage == .listening }
+        // Звала открыть приложение — его открыли; «слушает», а слушать уже некому
+        clear(Self.cards.filter { [.trouble, .listening].contains($0.content.state.stage) })
+        return false
+    }
+
+    // MARK: Показ
+
+    private static var cards: [Activity<ShazamActivityAttributes>] { Activity<ShazamActivityAttributes>.activities }
+
+    /// Новая карточка; прошлые исчезают
+    private func show(_ new: Content) -> Bool {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            AppDiagnostics.shared.remember("Shazam: в фоне слушать нельзя, «Эфир активности» для приложения выключен в настройках iPhone")
+            return false
+        }
+        let old = Self.cards
+        leaving?.cancel()
+        content = new
+        do {
+            activity = try Activity.request(attributes: ShazamActivityAttributes(accent: AccentTheme.current.shared), content: packed, pushType: nil)
+        } catch {
+            AppDiagnostics.shared.remember("Shazam: карточка не показалась (\(error.localizedDescription))")
+            activity = nil
+            return false
+        }
+        clear(old)
+        return true
+    }
+
+    private func clear(_ cards: [Activity<ShazamActivityAttributes>]) {
+        for card in cards {
+            enqueue { await card.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
+    /// Если приложение закроют посреди записи, iOS сама отметит карточку устаревшей, и она не «слушает» вечно
+    private var packed: ActivityContent<Content> {
+        ActivityContent(state: content, staleDate: content.stage == .listening ? content.endsAt + 10 : nil)
+    }
+
+    /// isNews — Dynamic Island раскрывается, а заблокированный экран загорается. Без звука: он помешал бы слушать
+    private func send(isNews: Bool = false) {
+        guard let activity = activity else { return }
+        // Законченную карточку обновить нельзя, хоть она ещё и видна
+        guard activity.activityState == .active || activity.activityState == .stale else {
+            _ = show(content)
+            return
+        }
+        let next = packed
+        let news = isNews ? AlertConfiguration(title: "Shazam", body: "\(summary)", sound: .named("Silence.wav")) : nil
+        enqueue { await activity.update(next, alertConfiguration: news) }
+    }
+
+    private var summary: String {
+        switch content.stage {
+        case .listening: return "Слушаю…"
+        case .found: return content.artist.isEmpty ? content.title : "\(content.title) — \(content.artist)"
+        case .notFound: return content.note ?? "Не удалось узнать песню"
+        case .trouble: return content.note ?? "Откройте CloudPlayer"
+        }
+    }
+
+    /// Из Dynamic Island карточка уходит, как только её закончить, а на экране блокировки остаётся ещё на `seconds`.
+    /// Закончить её может только работающее приложение, поэтому до этого оно не засыпает
+    private func leave(after delay: Double, stayingFor seconds: Double) {
+        leaving?.cancel()
+        leaving = Task {
+            let deadline = Date().addingTimeInterval(delay)
+            while Date() < deadline, UIApplication.shared.backgroundTimeRemaining > 6 {
+                await Self.pause(0.5)
+                if Task.isCancelled { return }
+            }
+            end(.after(Date() + seconds))
+        }
+    }
+
+    private func end(_ policy: ActivityUIDismissalPolicy) {
+        watching = nil
+        hint?.cancel()
+        if let activity = activity {
+            let last = packed
+            enqueue { await activity.end(last, dismissalPolicy: policy) }
+        }
+        enqueue { [weak self] in await self?.sleep() }
+    }
+
+    private func enqueue(_ step: @escaping () async -> Void) {
+        let previous = sending
+        sending = Task {
+            await previous?.value
+            await step()
+        }
+    }
+
+    // MARK: Не заснуть раньше времени
+
+    private func stayAwake() {
+        guard work == .invalid else { return }
+        work = UIApplication.shared.beginBackgroundTask { [weak self] in
+            // Время вышло: последнее, что успеваем, — убрать карточку из Dynamic Island
+            self?.end(.after(Date() + 600))
+        }
+    }
+
+    private func sleep() {
+        guard work != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(work)
+        work = .invalid
+    }
+
+    private static func pause(_ seconds: Double) async {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+}

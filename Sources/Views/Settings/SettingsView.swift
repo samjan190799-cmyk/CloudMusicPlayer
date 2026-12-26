@@ -355,13 +355,13 @@ struct SettingsView: View {
     @ViewBuilder
     private var quickButtonsSection: some View {
         if #available(iOS 17.0, *) {
-            SettingsGroup(title: "Быстрые кнопки") {
+            SettingsGroup(title: "Виджет и быстрые кнопки") {
                 NavigationLink {
                     QuickButtonsView()
                 } label: {
                     SettingsNavigationRow(
-                        title: "Пункт управления и кнопка действия",
-                        subtitle: "Shazam, «Моя волна», ♥ и другие — одним нажатием",
+                        title: "Как их поставить",
+                        subtitle: "Экран «Домой», Пункт управления, кнопка действия",
                         icon: "switch.2"
                     )
                 }

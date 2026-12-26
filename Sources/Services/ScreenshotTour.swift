@@ -5,7 +5,7 @@ import UIKit
 /// (.github/workflows/app-screenshots.yml) снимает скриншот на каждой строке `TOUR SHOT <имя>`.
 /// Перед обходом — тестовые данные: 6 песен-тонов в медиатеке, история, избранное, мини-плеер на паузе.
 /// Запуск — аргумент `-ScreenshotTour YES`; в конце приложение завершается. `-ScreenshotTour seed` — только данные,
-/// дальше приложение живёт как обычно (так его берёт проверка Пункта управления, Tools/ControlCheck).
+/// дальше приложение живёт как обычно (так его берёт проверка кнопок и виджета, Tools/ControlCheck).
 @MainActor
 enum ScreenshotTour {
     static let launchArgument = "-ScreenshotTour"
@@ -20,8 +20,9 @@ enum ScreenshotTour {
         ("Оркестр тишины", "Сны наяву"), ("Blue Harbor", "Late Train"), ("Тихие окна", "Дорога домой")
     ]
 
-    /// Ссылка из приложения YouTube: ролик Blender Foundation со свободной лицензией
-    private static let videoLink = "https://youtu.be/aqz-KE-bpKQ?si=tour"
+    /// Ролик Blender Foundation со свободной лицензией: его «находит» Shazam, на него же ведёт ссылка из приложения YouTube
+    private static let videoID = "aqz-KE-bpKQ"
+    private static let videoLink = "https://youtu.be/\(videoID)?si=tour"
 
     static func run() async {
         setvbuf(stdout, nil, _IOLBF, 0)
@@ -75,6 +76,12 @@ enum ScreenshotTour {
             if player.playbackState == .playing { player.togglePlayPause() }
         }
         SongOfDay.shared.refresh()
+
+        let found = ShazamRecord(id: "tour", title: "Big Buck Bunny", artist: "Blender Foundation", artworkURLString: nil,
+                                 appleMusicURLString: nil, youTubeID: videoID, youTubeDuration: 635, foundAt: Date())
+        if let track = found.youTubeTrack { AppleSongPlayback.shared.preset(track, for: found.song.id) }
+        UserDefaults.standard.set(try? JSONEncoder().encode(found), forKey: ShazamService.rehearsalKey)
+
         // Ссылка в буфере обмена: кнопка вставки на экране поиска включается, только когда есть что вставить
         UIPasteboard.general.string = videoLink
         emit("TOUR SEEDED tracks=\(tracks.count)")

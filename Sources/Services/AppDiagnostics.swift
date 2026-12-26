@@ -3,6 +3,7 @@ import MetricKit
 
 /// Почему приложение закрывалось. Отчёты присылает сама iOS (MetricKit):
 /// о сбое — при следующем запуске, о выгрузках в фоне (нехватка памяти, лимиты) — раз в сутки.
+/// Сюда же приложение пишет, в чём iOS отказала ему в фоне (`remember`).
 /// Записи хранятся между запусками и видны в Настройки → «Журнал воспроизведения».
 final class AppDiagnostics: NSObject, MXMetricManagerSubscriber {
     static let shared = AppDiagnostics()
@@ -19,7 +20,7 @@ final class AppDiagnostics: NSObject, MXMetricManagerSubscriber {
     func start() {
         let notes = UserDefaults.standard.stringArray(forKey: Self.notesKey) ?? []
         if !notes.isEmpty {
-            AppLog.shared.append("Прошлые закрытия приложения:")
+            AppLog.shared.append("Из прошлых запусков:")
             notes.suffix(10).forEach { AppLog.shared.append("  " + $0) }
         }
         MXMetricManager.shared.add(self)
@@ -77,6 +78,11 @@ final class AppDiagnostics: NSObject, MXMetricManagerSubscriber {
                 note("📊 Закрытия на экране за сутки: " + onScreen.joined(separator: ", "), date: payload.timeStampEnd)
             }
         }
+    }
+
+    /// Записать то, что понадобится и после перезапуска: обычный журнал живёт только в памяти
+    func remember(_ text: String) {
+        note(text, date: Date())
     }
 
     private func note(_ text: String, date: Date) {

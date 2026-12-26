@@ -2,7 +2,6 @@ import Foundation
 import AVFoundation
 import MediaPlayer
 import Combine
-import WidgetKit
 import UIKit
 
 /// Состояние воспроизведения
@@ -194,8 +193,9 @@ class AudioPlayerManager: NSObject, ObservableObject {
         }
     }
     
-    /// Настройка фонового аудио-сеанса
-    private func setupAudioSession() {
+    /// Звук плеера: играет в фоне и при выключенном звонке. Включает его (`setActive`) каждый запуск песни, а не запуск
+    /// приложения: иначе музыка других программ замолкала бы, стоит открыть наше или нажать быструю кнопку
+    static func usePlaybackCategory() {
         let audioSession = AVAudioSession.sharedInstance()
         // Для категории playback AirPlay и Bluetooth (A2DP) доступны и так; опции .allowBluetooth/.allowAirPlay
         // допустимы только для записи — с ними iOS может отклонить настройку целиком
@@ -205,11 +205,11 @@ class AudioPlayerManager: NSObject, ObservableObject {
             print("AudioPlayerManager: longFormAudio недоступен (\(error.localizedDescription)) — обычная настройка")
             try? audioSession.setCategory(.playback, mode: .default)
         }
-        do {
-            try audioSession.setActive(true)
-        } catch {
-            print("Ошибка активации AVAudioSession: \(error)")
-        }
+    }
+
+    /// Настройка фонового аудио-сеанса
+    private func setupAudioSession() {
+        Self.usePlaybackCategory()
 
         // Подписки — вне зависимости от того, как прошла настройка
         // Прерывания (звонки, будильники)
@@ -239,8 +239,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             print("AudioPlayerManager: аудиосистема перезапущена — восстанавливаем сессию")
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
-            try? AVAudioSession.sharedInstance().setActive(true)
+            Self.usePlaybackCategory()
             // Старый плеер после сброса не работает: создаём заново и продолжаем трек
             self.cancelCrossfade()
             self.removeTimeObserver()
@@ -2456,35 +2455,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
 
     // MARK: - Виджет
 
-    /// Записывает текущее состояние плеера в shared UserDefaults и перезагружает таймлайны виджета.
     func updateSharedPlayerState() {
-        let track = currentTrack
-        let isPlaying = playbackState == .playing
-        
-        // Подготовка обложки (max 200×200 px для экономии места в UserDefaults)
-        var coverData: Data? = nil
-        if let coverURL = track?.localCoverURL,
-           let image = UIImage(contentsOfFile: coverURL.path) {
-            let targetSize = CGSize(width: 200, height: 200)
-            let renderer = UIGraphicsImageRenderer(size: targetSize)
-            let resized = renderer.image { _ in
-                image.draw(in: CGRect(origin: .zero, size: targetSize))
-            }
-            coverData = resized.pngData()
-        }
-        
-        let state = SharedPlayerState(
-            trackTitle: track?.title ?? "CloudMusicPlayer",
-            artistName: track?.artist ?? "Нет трека",
-            isPlaying: isPlaying,
-            coverData: coverData,
-            dislikeID: track.flatMap { Dislikes.canMark($0) ? $0.id : nil },
-            isDisliked: track.map { Dislikes.shared.contains($0) }
-        )
-        state.save()
-        
-        // Перезагрузить таймлайны виджета
-        WidgetCenter.shared.reloadAllTimelines()
+        DispatchQueue.main.async { WidgetFeed.shared.refresh() }
     }
 }
 

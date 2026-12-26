@@ -123,15 +123,34 @@ enum AccentTheme: String, CaseIterable, Identifiable {
     }
 
     /// Достаточно глубокие оттенки: на них читается белый текст; в тёмной теме — чуть светлее
-    var color: Color {
+    private var tones: (light: UIColor, dark: UIColor) {
         switch self {
-        case .coral: return adaptiveColor(light: rgb(0.875, 0.318, 0.251), dark: rgb(0.94, 0.48, 0.41))
-        case .violet: return adaptiveColor(light: rgb(0.49, 0.40, 0.90), dark: rgb(0.58, 0.50, 0.96))
-        case .mint: return adaptiveColor(light: rgb(0.13, 0.62, 0.52), dark: rgb(0.20, 0.70, 0.58))
-        case .sky: return adaptiveColor(light: rgb(0.20, 0.52, 0.92), dark: rgb(0.30, 0.60, 0.97))
-        case .amber: return adaptiveColor(light: rgb(0.86, 0.56, 0.12), dark: rgb(0.92, 0.64, 0.24))
-        case .rose: return adaptiveColor(light: rgb(0.88, 0.32, 0.52), dark: rgb(0.92, 0.42, 0.60))
+        case .coral: return (rgb(0.875, 0.318, 0.251), rgb(0.94, 0.48, 0.41))
+        case .violet: return (rgb(0.49, 0.40, 0.90), rgb(0.58, 0.50, 0.96))
+        case .mint: return (rgb(0.13, 0.62, 0.52), rgb(0.20, 0.70, 0.58))
+        case .sky: return (rgb(0.20, 0.52, 0.92), rgb(0.30, 0.60, 0.97))
+        case .amber: return (rgb(0.86, 0.56, 0.12), rgb(0.92, 0.64, 0.24))
+        case .rose: return (rgb(0.88, 0.32, 0.52), rgb(0.92, 0.42, 0.60))
         }
+    }
+
+    var color: Color {
+        adaptiveColor(light: tones.light, dark: tones.dark)
+    }
+
+    /// Выбранный в настройках
+    static var current: AccentTheme {
+        UserDefaults.standard.string(forKey: storageKey).flatMap(AccentTheme.init) ?? .coral
+    }
+
+    /// Он же для виджета и карточки Shazam: настройки приложения им не видны
+    var shared: SharedAccent {
+        func parts(_ color: UIColor) -> [Double] {
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: nil)
+            return [red, green, blue].map { Double($0) }
+        }
+        return SharedAccent(light: parts(tones.light), dark: parts(tones.dark))
     }
 }
 

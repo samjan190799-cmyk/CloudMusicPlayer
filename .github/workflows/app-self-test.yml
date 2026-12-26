@@ -20,7 +20,11 @@ on:
       - "Sources/Services/CoverLoader.swift"
       - "Sources/Services/QuickActions.swift"
       - "Sources/Services/CloudPlayerShortcuts.swift"
-      - "Sources/Widget/Quick*.swift"
+      - "Sources/Services/ShazamService.swift"
+      - "Sources/Services/ShazamCard.swift"
+      - "Sources/Services/WidgetFeed.swift"
+      - "Sources/Widget/**"
+      - "project.yml"
       - ".github/workflows/app-self-test.yml"
 
 permissions:

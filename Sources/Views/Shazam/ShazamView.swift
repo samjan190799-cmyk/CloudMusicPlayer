@@ -190,18 +190,6 @@ struct ShazamView: View {
     }
 }
 
-private extension ShazamRecord {
-    var artworkKey: ArtworkKey {
-        ArtworkKey(
-            id: "shazam:" + id,
-            title: title,
-            localCoverURL: nil,
-            youTubeID: artworkURL == nil ? youTubeID : nil,
-            remoteURL: artworkURL
-        )
-    }
-}
-
 // MARK: - Действия с найденной песней
 
 /// Кнопки результата. Видны сразу: звук ещё ищется, а песню уже можно включить или добавить в избранное.

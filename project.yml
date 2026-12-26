@@ -14,9 +14,13 @@ targets:
       - path: Sources
         excludes:
           - Widget/PlayerWidget.swift
+          - Widget/ShazamCardWidget.swift
+          - Widget/WidgetParts.swift
           - Widget/QuickControls.swift
           - Widget/QuickActionsInWidget.swift
+          - Widget/CloudBars.ttf
           - Widget/Info.plist
+          - Widget/Widget.entitlements
     dependencies:
       - package: YouTubeKit
       - target: CloudMusicPlayerWidget
@@ -48,6 +52,14 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSAppleMusicUsageDescription: "Разрешите доступ к медиатеке для прослушивания локальных аудиофайлов и треков Apple Music."
         NSMicrophoneUsageDescription: "Микрофон нужен, чтобы Shazam узнал песню, которая играет рядом."
+        # Карточка Shazam в Dynamic Island и на экране блокировки
+        NSSupportsLiveActivities: true
+    # Общая с виджетом память — см. SharedStore. Включать для неё что-либо в аккаунте разработчика не надо
+    entitlements:
+      path: Sources/App.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)com.samvel.cloudmusicplayer.shared
     settings:
       SWIFT_VERSION: "5.9"
       PRODUCT_BUNDLE_IDENTIFIER: com.samvel.cloudmusicplayer.V7J345DY58
@@ -62,6 +74,7 @@ targets:
       CODE_SIGNING_ALLOWED: "YES"
       GENERATE_INFOPLIST_FILE: "NO"
       INFOPLIST_FILE: Sources/Info.plist
+      CODE_SIGN_ENTITLEMENTS: Sources/App.entitlements
       INFOPLIST_KEY_NSAppleMusicUsageDescription: "Разрешите доступ к медиатеке для прослушивания локальных аудиофайлов и треков Apple Music."
       INFOPLIST_KEY_NSMicrophoneUsageDescription: "Микрофон нужен, чтобы Shazam узнал песню, которая играет рядом."
 
@@ -82,6 +95,14 @@ targets:
         CFBundlePackageType: "XPC!"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        # Столбики звуковой волны — см. SoundBars
+        UIAppFonts:
+          - CloudBars.ttf
+    entitlements:
+      path: Sources/Widget/Widget.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)com.samvel.cloudmusicplayer.shared
     settings:
       SWIFT_VERSION: "5.9"
       PRODUCT_BUNDLE_IDENTIFIER: com.samvel.cloudmusicplayer.V7J345DY58.widget
@@ -94,3 +115,4 @@ targets:
       CODE_SIGNING_ALLOWED: "YES"
       GENERATE_INFOPLIST_FILE: "NO"
       INFOPLIST_FILE: Sources/Widget/Info.plist
+      CODE_SIGN_ENTITLEMENTS: Sources/Widget/Widget.entitlements

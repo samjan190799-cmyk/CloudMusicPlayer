@@ -1,12 +1,15 @@
+import ActivityKit
 import SwiftUI
 import UserNotifications
 
-/// Настройки → «Быстрые кнопки»: какие есть и как поставить их в Пункт управления, на экран блокировки и на кнопку действия.
-/// Поставить кнопку за человека приложение не может, поэтому страница показывает по шагам
+/// Настройки → «Виджет и быстрые кнопки»: какие есть и как поставить их на экран «Домой», в Пункт управления,
+/// на экран блокировки и на кнопку действия. Сделать это за человека приложение не может, поэтому страница показывает по шагам
 struct QuickButtonsView: View {
     @Environment(\.accent) private var accent
     @Environment(\.scenePhase) private var scenePhase
     @State private var permission: UNAuthorizationStatus? = nil
+    /// Разрешено ли показывать карточку Shazam. nil — на этой версии iOS её нет
+    @State private var showsCard: Bool? = nil
 
     private struct Place: Identifiable {
         let title: String
@@ -15,6 +18,12 @@ struct QuickButtonsView: View {
 
         var id: String { title }
     }
+
+    private static let widget = Place(title: "Виджет", icon: "apps.iphone", steps: [
+        "Подержите палец на пустом месте экрана «Домой»",
+        "Нажмите «Изменить» → «Добавить виджет»",
+        "Наберите в поиске CloudPlayer и выберите размер"
+    ])
 
     private static let places = [
         Place(title: "Пункт управления", icon: "switch.2", steps: [
@@ -37,12 +46,13 @@ struct QuickButtonsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
-                Text("Shazam, «Моя волна», ♥ и другие действия одним нажатием. Музыкальные кнопки работают, даже когда приложение закрыто, а iPhone заблокирован.")
+                Text("Shazam, «Моя волна», ♥ и другие действия одним нажатием. Музыка и Shazam включаются, не открывая приложение.")
                     .font(.appBody)
                     .foregroundColor(Palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 4)
 
+                steps(Self.widget)
                 if #available(iOS 18.0, *) {
                     ForEach(Self.places) { place in
                         steps(place)
@@ -57,6 +67,7 @@ struct QuickButtonsView: View {
                     QuickButton.allCases.filter { !$0.staysInBackground },
                     footer: "Перед «Ссылкой из YouTube» iPhone спросит, можно ли её вставить. Чтобы не спрашивал каждый раз, на странице CloudPlayer в настройках iPhone разрешите вставку из других приложений: этот пункт появится там после первого вопроса."
                 )
+                card
                 answers
             }
             .padding(Metrics.screenPadding)
@@ -64,9 +75,10 @@ struct QuickButtonsView: View {
         }
         .scrollIndicators(.hidden)
         .background(AppBackground())
-        .appNavigationBar(title: "Быстрые кнопки")
-        // Разрешение могли поменять в настройках iPhone и вернуться сюда
+        .appNavigationBar(title: "Виджет и кнопки")
+        // Разрешения могли поменять в настройках iPhone и вернуться сюда
         .task(id: scenePhase) {
+            if #available(iOS 18.0, *) { showsCard = ActivityAuthorizationInfo().areActivitiesEnabled }
             permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         }
     }
@@ -126,6 +138,31 @@ struct QuickButtonsView: View {
             .background(Circle().fill(accent.opacity(0.14)))
     }
 
+    // MARK: Карточка Shazam
+
+    @ViewBuilder
+    private var card: some View {
+        if let showsCard = showsCard {
+            SettingsGroup(
+                title: "Shazam поверх других программ",
+                footer: showsCard ? "Если iPhone спросит, разрешать ли CloudPlayer «Эфир активности», согласитесь: без карточки он не даёт слушать в фоне." : nil
+            ) {
+                if showsCard {
+                    HStack(spacing: 14) {
+                        icon("shazam.logo.fill")
+                        SettingsLabel(title: "Слушает, не открывая приложение", subtitle: "Песня появится в Dynamic Island и на экране блокировки, там же ♥ и «Слушать»")
+                    }
+                } else {
+                    action("Пока открывает приложение", "Чтобы слушал поверх других программ, включите «Эфир активности» в настройках iPhone", icon: "shazam.logo.fill") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: Ответ кнопок
 
     @ViewBuilder
@@ -159,10 +196,10 @@ struct QuickButtonsView: View {
         }
     }
 
-    private func action(_ title: String, _ subtitle: String, perform: @escaping () -> Void) -> some View {
+    private func action(_ title: String, _ subtitle: String, icon name: String = "bell.badge", perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
             HStack(spacing: 14) {
-                icon("bell.badge")
+                icon(name)
                 SettingsLabel(title: title, subtitle: subtitle)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")

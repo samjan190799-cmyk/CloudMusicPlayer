@@ -1,5 +1,4 @@
 import SwiftUI
-import AVFoundation
 import UserNotifications
 
 @main
@@ -9,7 +8,6 @@ struct CloudMusicPlayerApp: App {
     init() {
         // Отчёты iOS о сбоях и выгрузках приложения — в «Журнал воспроизведения»
         AppDiagnostics.shared.start()
-        setupBackgroundAudio()
         // Подписки на исполнителей: фоновая проверка релизов и нажатия на уведомления
         ArtistFollows.registerBackgroundTask()
         UNUserNotificationCenter.current().delegate = NotificationRouter.shared
@@ -24,7 +22,11 @@ struct CloudMusicPlayerApp: App {
             ContentView()
                 .themed()
                 .onOpenURL { url in
-                    TelegramShareManager.shared.handleIncomingAudioURL(url)
+                    if let link = AppLink(url) {
+                        QuickActions.open(link)
+                    } else {
+                        TelegramShareManager.shared.handleIncomingAudioURL(url)
+                    }
                 }
                 .task {
                     // CI в симуляторе: `-SelfTest` — прогнать самопроверку и выйти с кодом результата
@@ -46,6 +48,7 @@ struct CloudMusicPlayerApp: App {
             SurpriseCenter.shared.scenePhaseChanged(phase)
             switch phase {
             case .active:
+                QuickActions.appOpened()
                 ArtistFollows.shared.checkIfNeeded()
                 // Локальный прокси звука мог «уснуть» вместе с приложением
                 StreamProxy.shared.wake()
@@ -53,21 +56,11 @@ struct CloudMusicPlayerApp: App {
                 Task.detached(priority: .utility) { await YouTubeLinks.shared.warmUp() }
             case .background:
                 ArtistFollows.scheduleBackgroundRefresh()
+                // Пока приложение было на экране, в настройках могли сменить акцент
+                WidgetFeed.shared.refresh()
             default:
                 break
             }
-        }
-    }
-    
-    /// Настройка фонового воспроизведения аудио на уровне старта приложения
-    private func setupBackgroundAudio() {
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default)
-            try session.setActive(true)
-            print("AVAudioSession успешно настроен для фонового аудио.")
-        } catch {
-            print("Ошибка при начальной настройке AVAudioSession: \(error.localizedDescription)")
         }
     }
 }

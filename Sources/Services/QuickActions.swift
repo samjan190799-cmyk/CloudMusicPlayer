@@ -1,9 +1,9 @@
 import UIKit
 import UserNotifications
 
-/// Что делают быстрые кнопки: в Пункте управления, на экране блокировки, на кнопке действия, в «Командах» и на виджете.
-/// Музыкой они управляют в фоне (закрытое приложение iOS запускает сама), а Shazam, ссылка, поиск и ассистент
-/// открывают приложение сразу на нужном месте
+/// Что делают быстрые кнопки: в Пункте управления, на экране блокировки, на кнопке действия, в «Командах», на виджете
+/// и на карточке Shazam. Музыка и Shazam работают в фоне (закрытое приложение iOS запускает сама), а ссылка, поиск
+/// и ассистент открывают приложение сразу на нужном месте
 @MainActor
 enum QuickActions {
     private static var player: AudioPlayerManager { .shared }
@@ -12,10 +12,10 @@ enum QuickActions {
     static func run(_ button: QuickButton) async {
         print("QuickActions: «\(button.title)»")
         switch button {
-        case .shazam, .link, .search, .assistant:
-            // Нажатие не держим: экран покажется, когда приложение выйдет вперёд
-            opening?.cancel()
-            opening = Task { await open(button) }
+        case .shazam:
+            _ = await recognizeSong()
+        case .link, .search, .assistant:
+            whenOpened { await openScreen(button) }
         case .wave:
             await inBackground { await playWave() }
         case .favorites:
@@ -40,10 +40,27 @@ enum QuickActions {
         }
     }
 
-    /// 👎 на виджете: песня та, что на нём показана, — виджет мог ещё не обновиться
+    /// Песня, которая на виджете: он мог ещё не обновиться, и играет уже следующая
+    private static func shown(_ trackID: String) -> PlayerTrack? {
+        ([player.currentTrack].compactMap { $0 } + player.playlist).first { $0.id == trackID }
+    }
+
+    /// ♥ на виджете. Вышло или нет, видно по самому сердечку, поэтому словами — только о неудаче
+    static func favorite(trackID: String, removesMark: Bool) async {
+        await inBackground {
+            guard let track = shown(trackID) else { return }
+            if removesMark {
+                PlaylistManager.shared.removeTrack(trackId: track.id, from: PlaylistManager.favoritesUUID)
+            } else if let trouble = await addFavorite(track) {
+                router.showToast(trouble, icon: "exclamationmark.triangle.fill")
+            }
+        }
+    }
+
+    /// 👎 на виджете
     static func dislike(trackID: String, removesMark: Bool) async {
         await inBackground {
-            guard let track = ([player.currentTrack].compactMap { $0 } + player.playlist).first(where: { $0.id == trackID }) else { return }
+            guard let track = shown(trackID) else { return }
             if removesMark {
                 Dislikes.shared.remove(track)
             } else {
@@ -126,7 +143,7 @@ enum QuickActions {
     // MARK: ♥ и 👎
 
     private static func like() async {
-        guard var track = player.currentTrack else {
+        guard let track = player.currentTrack else {
             router.showToast("Сейчас ничего не играет, ♥ ставить нечему", icon: "heart")
             return
         }
@@ -140,22 +157,36 @@ enum QuickActions {
             await wait(20) { !LiveRadio.shared.savingSong }
             return
         }
-        let title = short(NowPlayingAppleInfo.shared.display(for: track).title)
-        if AppleSongPlayback.isPlaceholder(track.id) {
-            // Песня из Apple Music, звук для неё ещё ищется
-            let found = await AppleSongPlayback.shared.resolvePlaceholder(track.id)
-            guard let song = found.track else {
-                router.showToast(found.reachable ? "«\(title)» нет на YouTube, ♥ не поставить" : "YouTube не ответил, ♥ не поставлено", icon: "exclamationmark.triangle.fill")
-                return
-            }
-            track = song
-        }
+        let title = shownTitle(track)
         guard !PlaylistManager.shared.isTrackFavorite(trackId: track.id) else {
             router.showToast("«\(title)» уже в избранном", icon: "heart.fill")
             return
         }
+        if let trouble = await addFavorite(track) {
+            router.showToast(trouble, icon: "exclamationmark.triangle.fill")
+        } else {
+            router.showToast("♥ «\(title)» — в избранном", icon: "heart.fill")
+        }
+    }
+
+    /// nil — песня в избранном, иначе — почему нет
+    private static func addFavorite(_ track: PlayerTrack) async -> String? {
+        var track = track
+        if AppleSongPlayback.isPlaceholder(track.id) {
+            // Песня из Apple Music, звук для неё ещё ищется
+            let title = shownTitle(track)
+            let found = await AppleSongPlayback.shared.resolvePlaceholder(track.id)
+            guard let song = found.track else {
+                return found.reachable ? "«\(title)» нет на YouTube, ♥ не поставить" : "YouTube не ответил, ♥ не поставлено"
+            }
+            track = song
+        }
         PlaylistManager.shared.addFavorite(track.toPlaylistTrack())
-        router.showToast("♥ «\(title)» — в избранном", icon: "heart.fill")
+        return nil
+    }
+
+    private static func shownTitle(_ track: PlayerTrack) -> String {
+        short(NowPlayingAppleInfo.shared.display(for: track).title)
     }
 
     private static func dislike() async {
@@ -180,18 +211,91 @@ enum QuickActions {
 
     private static var lastDislike = Date.distantPast
 
+    // MARK: Shazam
+
+    /// Узнать песню, не открывая приложение. false — остаётся открыть его: слушать на экране Shazam начнёт сам
+    static func recognizeSong() async -> Bool {
+        let place = UIApplication.shared.applicationState
+        if place == .background, #available(iOS 17.0, *), await ShazamCard.shared.recognize() { return true }
+        // Приложение на экране, но под Пунктом управления: слушаем сразу, а что вышло, покажем, когда его закроют
+        if place == .inactive { ShazamService.shared.start() }
+        let isOn = ShazamService.shared.isListening
+        whenOpened { await showShazam(listens: !isOn) }
+        return place == .active
+    }
+
+    @available(iOS 17.0, *)
+    static func cancelShazam() {
+        ShazamCard.shared.cancel()
+    }
+
+    /// ♥ на карточке Shazam
+    @available(iOS 17.0, *)
+    static func likeFound(_ recordID: String) async {
+        await onCard(recordID) { card, song in
+            let playback = AppleSongPlayback.shared
+            playback.toggleFavorite(song)
+            // Загорается сразу, а в избранное песня попадёт, когда для неё найдётся звук
+            card.update { $0.isFavorite = playback.isFavorite(song) }
+            await wait(24) { !playback.awaitingFavorite.contains(song.id) }
+            card.update { $0.isFavorite = playback.isFavorite(song) }
+            card.linger()
+        }
+    }
+
+    /// ▶︎ на карточке Shazam
+    @available(iOS 17.0, *)
+    static func playFound(_ recordID: String) async {
+        await onCard(recordID) { card, song in
+            card.update { $0.isStarting = true }
+            AppleSongPlayback.shared.play([song], at: 0)
+            // Пока звук ищется, в плеере ещё прошлая песня
+            await wait(20) { !AppleSongPlayback.shared.resolving.contains(song.id) }
+            if AppleSongPlayback.shared.youTubeID(for: song) != nil { await waitForMusic() }
+            if player.playbackState == .playing {
+                // Дальше на том же месте показывает музыку сама iOS
+                card.remove()
+            } else {
+                card.update { $0.isStarting = false }
+                card.linger()
+            }
+        }
+    }
+
+    /// Сообщения приложения о песне с карточки показывает сама карточка
+    @available(iOS 17.0, *)
+    private static func onCard(_ recordID: String, _ work: @MainActor (ShazamCard, AppleSong) async -> Void) async {
+        let card = ShazamCard.shared
+        guard let record = card.pick(recordID) else { return }
+        await inBackground(telling: { toast in
+            guard isHidden else { return false }
+            card.update { $0.note = toast.message }
+            return true
+        }) {
+            await work(card, record.song)
+        }
+    }
+
     // MARK: Работа в фоне
 
     /// Сколько кнопок сейчас работает
     private static var running = 0
 
-    private static func inBackground(_ work: @MainActor () async -> Void) async {
+    private static func inBackground(telling outlet: ((AppRouter.Toast) -> Bool)? = nil, _ work: @MainActor () async -> Void) async {
         running += 1
-        router.messageOutlet = { answer($0) }
+        router.messageOutlet = outlet ?? { answer($0) }
         await prepare()
         await work()
         running -= 1
         if running == 0 { router.messageOutlet = nil }
+        // Как только нажатие закончится, iOS перерисует виджет — новое состояние должно уже лежать в общей памяти
+        await WidgetFeed.shared.flush()
+    }
+
+    /// Сказать то, что на экране приложения показал бы плеер
+    private static func tell(_ text: String) {
+        guard isHidden else { return }
+        _ = router.messageOutlet?(AppRouter.Toast(message: text, icon: ""))
     }
 
     /// iOS могла запустить приложение только что или разбудить после долгого сна
@@ -226,33 +330,61 @@ enum QuickActions {
                     silentSince = silentSince ?? Date()
                 }
             }
-            // На экране приложения это же сообщение показывает плеер
             if player.playbackErrorMessage != trouble {
                 trouble = player.playbackErrorMessage
-                if let trouble = trouble, isHidden { notify(trouble) }
+                if let trouble = trouble { tell(trouble) }
             }
             await pause(0.2)
         }
         unheardID = player.currentTrack?.id
-        if isHidden { notify("Музыка не загрузилась. Проверьте интернет и нажмите ещё раз") }
+        tell("Музыка не загрузилась. Проверьте интернет и нажмите ещё раз")
     }
 
     // MARK: Экраны
 
     private static var opening: Task<Void, Never>? = nil
 
-    private static func open(_ button: QuickButton) async {
-        // Микрофон и буфер обмена iOS даёт только приложению на экране. Если за минуту оно так и не вышло
-        // (передумали разблокировать iPhone), открывать уже нечего
-        guard await wait(60, until: { UIApplication.shared.applicationState == .active }) else { return }
-        if button == .shazam {
-            // Песня рядом может кончиться: слушаем сразу, а экран покажется следом
-            ShazamService.shared.start()
-            guard !router.isShazamPresented else { return }
-            await closeSheets()
-            if !Task.isCancelled { router.isShazamPresented = true }
-            return
+    /// Сделать, когда приложение выйдет вперёд; само нажатие этого не ждёт. Если за минуту оно так и не вышло
+    /// (передумали разблокировать iPhone), показывать уже нечего
+    private static func whenOpened(_ show: @escaping @MainActor () async -> Void) {
+        opening?.cancel()
+        opening = Task {
+            guard await wait(60, until: { UIApplication.shared.applicationState == .active }) else { return }
+            await show()
         }
+    }
+
+    /// Нажали на виджет или на карточку Shazam
+    static func open(_ link: AppLink) {
+        switch link {
+        case .shazam, .listen:
+            if #available(iOS 17.0, *), !ShazamService.shared.isListening { ShazamCard.shared.remove() }
+            whenOpened { await showShazam(listens: link == .listen) }
+        case .player:
+            whenOpened {
+                await closeSheets()
+                if player.currentTrack != nil { router.expandPlayer() }
+            }
+        case .search:
+            whenOpened { await openScreen(.search) }
+        }
+    }
+
+    /// Приложение вышло на экран. Если Shazam ещё слушает, показываем его: карточки поверх приложения не видно
+    static func appOpened() {
+        guard #available(iOS 17.0, *), ShazamCard.shared.appOpened() else { return }
+        whenOpened { await showShazam(listens: false) }
+    }
+
+    private static func showShazam(listens: Bool) async {
+        // Песня рядом может кончиться: слушаем сразу, а экран покажется следом
+        if listens { ShazamService.shared.start() }
+        guard !router.isShazamPresented else { return }
+        await closeSheets()
+        if !Task.isCancelled { router.isShazamPresented = true }
+    }
+
+    private static func openScreen(_ button: QuickButton) async {
         await closeSheets()
         guard !Task.isCancelled else { return }
         router.collapsePlayer()

@@ -60,7 +60,8 @@ struct ShazamRecord: Identifiable, Codable, Equatable {
 }
 
 /// Распознавание музыки вокруг через ShazamKit: слушает микрофон до 15 секунд и находит песню в каталоге Shazam.
-/// Звук для неё сразу же ищет `AppleSongPlayback`.
+/// Звук для неё сразу же ищет `AppleSongPlayback`. На экране приложения этим управляет `ShazamView`,
+/// поверх других программ — `ShazamCard`
 final class ShazamService: NSObject, ObservableObject {
     static let shared = ShazamService()
 
@@ -77,14 +78,19 @@ final class ShazamService: NSObject, ObservableObject {
         didSet { withoutPair = history.filter { $0.youTubeID == nil }.map { $0.songID } }
     }
 
-    private let engine = AVAudioEngine()
+    /// На каждый раз новый: старый помнит формат микрофона, а его меняют наушники и другие программы
+    private var engine: AVAudioEngine?
     private var session: SHSession?
+    /// Когда перестанем слушать, если не узнаем раньше
+    private(set) var listensUntil = Date()
+    /// Наша музыка играла: после Shazam вернуть её
+    private var resumesMusic = false
     private var timeoutWork: DispatchWorkItem?
     private var pairs: AnyCancellable?
     /// id песен истории, звук для которых ещё не нашли
     private var withoutPair: [String] = []
     private let historyKey = "shazamHistory"
-    private let listenSeconds: Double = 15
+    static let listenSeconds: Double = 15
 
     private override init() {
         super.init()
@@ -100,14 +106,13 @@ final class ShazamService: NSObject, ObservableObject {
 
     func start() {
         guard state != .listening else { return }
-        let audioSession = AVAudioSession.sharedInstance()
-        switch audioSession.recordPermission {
+        switch permission {
         case .granted:
             beginListening()
         case .denied:
             state = .failed("Нет доступа к микрофону. Разрешите его: Настройки iPhone → CloudPlayer → Микрофон.")
         case .undetermined:
-            audioSession.requestRecordPermission { [weak self] granted in
+            AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     if granted {
@@ -143,69 +148,158 @@ final class ShazamService: NSObject, ObservableObject {
     // MARK: Микрофон
 
     private func beginListening() {
-        // Музыку приложения ставим на паузу: Shazam должен слышать то, что играет рядом
-        let player = AudioPlayerManager.shared
-        if player.playbackState == .playing {
-            player.togglePlayPause()
-        }
-
+        pauseMusic()
         do {
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.record, mode: .default, options: [])
-            try audioSession.setActive(true)
-
-            let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0 else {
-                restorePlaybackSession()
-                state = .failed("Микрофон недоступен.")
-                return
-            }
-
-            let session = SHSession()
-            session.delegate = self
-            self.session = session
-
-            input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, time in
-                session.matchStreamingBuffer(buffer, at: time)
-            }
-            engine.prepare()
-            try engine.start()
-
+            try openMicrophone()
+            startCountdown()
             state = .listening
             HapticManager.shared.triggerImpact(style: .medium)
-
-            let timeout = DispatchWorkItem { [weak self] in
-                guard let self = self, self.state == .listening else { return }
-                self.stopListening()
-                self.state = .notFound
-            }
-            timeoutWork = timeout
-            DispatchQueue.main.asyncAfter(deadline: .now() + listenSeconds, execute: timeout)
         } catch {
             stopListening()
             state = .failed("Не удалось включить микрофон: \(error.localizedDescription)")
         }
     }
 
+    /// Слушать, когда приложения нет на экране: iOS разрешает это нажатию быстрой кнопки, пока видна карточка (`ShazamCard`).
+    /// false — не разрешила, и остаётся открыть приложение
+    @MainActor
+    func startInBackground() async -> Bool {
+        guard state != .listening else { return true }
+        guard permission == .granted else {
+            AppDiagnostics.shared.remember("Shazam: в фоне слушать нельзя, доступ к микрофону не разрешён")
+            return false
+        }
+        state = .listening
+        resumesMusic = pauseMusic()
+        // Пока закрывается Пункт управления или другая программа отпускает микрофон, iOS отказывает — пробуем ещё
+        let deadline = Date().addingTimeInterval(2.5)
+        while true {
+            do {
+                try openMicrophone()
+                startCountdown()
+                return true
+            } catch {
+                guard Date() < deadline else {
+                    AppDiagnostics.shared.remember("Shazam: iOS не дала слушать в фоне (\(Self.codes(error)))")
+                    stopListening()
+                    state = .idle
+                    return false
+                }
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            // Пока пробовали, нажали «Отмена»
+            guard state == .listening else { return true }
+        }
+    }
+
+    /// Музыку приложения ставим на паузу: Shazam должен слышать то, что играет рядом. true — она играла
+    @discardableResult
+    private func pauseMusic() -> Bool {
+        let player = AudioPlayerManager.shared
+        guard player.playbackState == .playing else { return false }
+        player.togglePlayPause()
+        return true
+    }
+
+    private func openMicrophone() throws {
+        guard rehearsal == nil else { return }
+        do {
+            // Другие программы этого же iPhone не замолкают, и песню из ролика в них тоже слышно
+            try listen(.playAndRecord, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay])
+        } catch {
+            print("Shazam: вместе с другими программами не слушается (\(Self.codes(error))), пробуем без них")
+            closeMicrophone()
+            try listen(.record, options: [])
+        }
+    }
+
+    private func listen(_ category: AVAudioSession.Category, options: AVAudioSession.CategoryOptions) throws {
+        let audioSession = AVAudioSession.sharedInstance()
+        try audioSession.setCategory(category, mode: .default, options: options)
+        try audioSession.setActive(true)
+
+        let engine = AVAudioEngine()
+        self.engine = engine
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        // С пустым форматом installTap роняет приложение
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw NSError(domain: "Shazam", code: 1, userInfo: [NSLocalizedDescriptionKey: "он сейчас недоступен"])
+        }
+
+        let session = SHSession()
+        session.delegate = self
+        self.session = session
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, time in
+            session.matchStreamingBuffer(buffer, at: time)
+        }
+        engine.prepare()
+        try engine.start()
+    }
+
+    private func startCountdown() {
+        listensUntil = Date().addingTimeInterval(Self.listenSeconds)
+        timeoutWork?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self = self, self.state == .listening else { return }
+            self.stopListening()
+            self.state = .notFound
+        }
+        timeoutWork = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.listenSeconds, execute: timeout)
+        if let song = rehearsal {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 9) { [weak self] in self?.handleMatch(song) }
+        }
+    }
+
+    private func closeMicrophone() {
+        engine?.stop()
+        engine?.inputNode.removeTap(onBus: 0)
+        engine = nil
+        session?.delegate = nil
+        session = nil
+    }
+
     private func stopListening() {
         timeoutWork?.cancel()
         timeoutWork = nil
-        if engine.isRunning {
-            engine.stop()
-        }
-        engine.inputNode.removeTap(onBus: 0)
-        session?.delegate = nil
-        session = nil
-        restorePlaybackSession()
+        closeMicrophone()
+        giveSoundBack()
     }
 
-    /// Возвращаем аудиосессию плеера (воспроизведение в фоне, AirPlay, Bluetooth)
-    private func restorePlaybackSession() {
-        let audioSession = AVAudioSession.sharedInstance()
-        try? audioSession.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [.allowAirPlay, .allowBluetooth])
-        try? audioSession.setActive(true)
+    /// Звук — снова плееру, а если наша музыка не играла — другим программам
+    private func giveSoundBack() {
+        if !resumesMusic {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        AudioPlayerManager.usePlaybackCategory()
+        guard resumesMusic else { return }
+        resumesMusic = false
+        if AudioPlayerManager.shared.playbackState == .paused { AudioPlayerManager.shared.togglePlayPause() }
+    }
+
+    /// Ошибка звуковой системы: по номеру Apple описывает причину
+    private static func codes(_ error: Error) -> String {
+        let error = error as NSError
+        return "\(error.domain) \(error.code)"
+    }
+
+    // MARK: Проверка в симуляторе
+
+    /// Ни микрофона, ни каталога Shazam в симуляторе нет, поэтому там «находится» песня, которую оставил `ScreenshotTour`.
+    /// Всё остальное — как на iPhone
+    static let rehearsalKey = "shazamRehearsal"
+
+    private var permission: AVAudioSession.RecordPermission {
+        rehearsal == nil ? AVAudioSession.sharedInstance().recordPermission : .granted
+    }
+
+    private var rehearsal: ShazamRecord? {
+        #if targetEnvironment(simulator)
+        return UserDefaults.standard.data(forKey: Self.rehearsalKey).flatMap { try? JSONDecoder().decode(ShazamRecord.self, from: $0) }
+        #else
+        return nil
+        #endif
     }
 
     // MARK: Результат

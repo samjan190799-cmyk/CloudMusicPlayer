@@ -57,7 +57,7 @@ struct AssistantControl: ControlWidget {
 
 @available(iOS 18.0, *)
 extension ControlWidget {
-    /// Состояния у кнопок нет: что играет в приложении, расширение не знает
+    /// Состояния у кнопок нет: на экране блокировки и кнопке действия его всё равно не видно
     func control<Action: AppIntent>(_ button: QuickButton, _ action: Action) -> some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: button.kind) {
             ControlWidgetButton(action: action) {
@@ -73,13 +73,15 @@ extension ControlWidget {
 
 // MARK: - Что есть в расширении
 
-/// Кнопки Пункта управления появились в iOS 18, а виджет работает и на прежних, поэтому наборов два
+/// Кнопки Пункта управления появились в iOS 18, карточка Shazam — у нас с iOS 17, а виджет работает и на iOS 16
 @main
 struct PlayerWidgetExtension {
     @MainActor
     static func main() {
         if #available(iOS 18.0, *) {
             PlayerControlsBundle.main()
+        } else if #available(iOS 17.0, *) {
+            PlayerCardBundle.main()
         } else {
             PlayerWidgetBundle.main()
         }
@@ -92,10 +94,19 @@ struct PlayerWidgetBundle: WidgetBundle {
     }
 }
 
+@available(iOS 17.0, *)
+struct PlayerCardBundle: WidgetBundle {
+    var body: some Widget {
+        PlayerWidget()
+        ShazamCardWidget()
+    }
+}
+
 @available(iOS 18.0, *)
 struct PlayerControlsBundle: WidgetBundle {
     var body: some Widget {
         PlayerWidget()
+        ShazamCardWidget()
         ShazamControl()
         WaveControl()
         FavoritesControl()

@@ -1,30 +1,100 @@
 import AppIntents
 
-// Действия быстрых кнопок и виджета. Файл входит и в приложение, и в расширение: кнопку показывает расширение,
-// а нажатие выполняет приложение — там настоящие `QuickActions`, в расширении под этим именем пустышка.
-// Чтобы iOS отдала нажатие приложению, намерение должно быть одного из двух видов:
+// Действия быстрых кнопок, виджета и карточки Shazam. Файл входит и в приложение, и в расширение: кнопку показывает
+// расширение, а нажатие выполняет приложение — там настоящие `QuickActions`, в расширении под этим именем пустышка.
+// Чтобы iOS отдала нажатие приложению, намерение должно быть одного из этих видов:
 // • `AudioPlaybackIntent` — приложение работает в фоне (iOS сама запустит его, если оно закрыто);
+// • `LiveActivityIntent` — то же, и ещё приложение может показать карточку (Dynamic Island, экран блокировки);
 // • `openAppWhenRun` и `supportedModes` (его замена с iOS 26) — приложение открывается на экране.
 // Обычный `AppIntent` выполнился бы в расширении, а оно до плеера не дотягивается.
 // Названия, описания и режимы сборка читает прямо из кода — только готовые значения, без общих протоколов и констант
 
-// MARK: - Открывают приложение
+// MARK: - Shazam
 
-/// Shazam: микрофон iOS даёт только приложению на экране
+/// Слушает, не открывая приложение. Нужны оба вида: `LiveActivityIntent` даёт показать карточку, без которой iOS
+/// обрывает запись, а `AudioRecordingIntent` — включить микрофон. До iOS 18 второго нет, и карточка зовёт в приложение
 @available(iOS 17.0, *)
-struct RecognizeSongIntent: AppIntent {
+struct RecognizeSongIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Узнать песню"
-    static let description = IntentDescription("Shazam сразу слушает, что играет рядом")
-    static let openAppWhenRun: Bool = true
+    static let description = IntentDescription("Shazam слушает, что играет рядом, не открывая приложение")
     @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .foreground }
+    static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await QuickActions.run(.shazam)
+        let isHandled = await QuickActions.recognizeSong()
+        // iOS не дала слушать в фоне. С iOS 26 приложение может выйти на экран само, раньше — нажатием на карточку
+        if !isHandled, #available(iOS 26.0, *), systemContext.currentMode.canContinueInForeground {
+            try? await continueInForeground(alwaysConfirm: false)
+        }
         return .result()
     }
 }
+
+@available(iOS 18.0, *)
+extension RecognizeSongIntent: AudioRecordingIntent {}
+
+/// «Отмена» на карточке
+@available(iOS 17.0, *)
+struct CancelShazamIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Не слушать"
+    static let description = IntentDescription("Shazam перестаёт слушать")
+    static let isDiscoverable: Bool = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        QuickActions.cancelShazam()
+        return .result()
+    }
+}
+
+/// ♥ на карточке с найденной песней
+@available(iOS 17.0, *)
+struct LikeFoundSongIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Нравится: песня из Shazam"
+    static let description = IntentDescription("Добавляет найденную песню в избранное")
+    static let isDiscoverable: Bool = false
+
+    @Parameter(title: "Песня")
+    var recordID: String
+
+    init() {}
+
+    init(recordID: String) {
+        self.recordID = recordID
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        await QuickActions.likeFound(recordID)
+        return .result()
+    }
+}
+
+/// ▶︎ на карточке с найденной песней
+@available(iOS 17.0, *)
+struct PlayFoundSongIntent: AudioPlaybackIntent {
+    static let title: LocalizedStringResource = "Слушать: песня из Shazam"
+    static let description = IntentDescription("Включает найденную песню")
+    static let isDiscoverable: Bool = false
+
+    @Parameter(title: "Песня")
+    var recordID: String
+
+    init() {}
+
+    init(recordID: String) {
+        self.recordID = recordID
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        await QuickActions.playFound(recordID)
+        return .result()
+    }
+}
+
+// MARK: - Открывают приложение
 
 @available(iOS 17.0, *)
 struct OpenCopiedLinkIntent: AppIntent {
@@ -158,12 +228,40 @@ struct SkipPreviousIntent: AudioPlaybackIntent {
     }
 }
 
-/// 👎 на виджете: отмечает ту песню, которая на нём показана, — виджет мог ещё не обновиться
+// Кнопкам виджета нужен id песни, которая на нём показана: виджет мог ещё не обновиться. В «Командах» они бесполезны
+
+/// ♥ на виджете
+@available(iOS 17.0, *)
+struct FavoriteIntent: AudioPlaybackIntent {
+    static let title: LocalizedStringResource = "Нравится: песня с виджета"
+    static let description = IntentDescription("Добавляет песню в избранное или убирает из него")
+    static let isDiscoverable: Bool = false
+
+    @Parameter(title: "Песня")
+    var trackID: String
+
+    @Parameter(title: "Снять отметку")
+    var removesMark: Bool
+
+    init() {}
+
+    init(trackID: String, removesMark: Bool) {
+        self.trackID = trackID
+        self.removesMark = removesMark
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        await QuickActions.favorite(trackID: trackID, removesMark: removesMark)
+        return .result()
+    }
+}
+
+/// 👎 на виджете
 @available(iOS 17.0, *)
 struct DislikeIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Не нравится: песня с виджета"
     static let description = IntentDescription("Больше не включать эту песню")
-    /// Кнопке нужен id песни с виджета — в «Командах» такое действие бесполезно
     static let isDiscoverable: Bool = false
 
     @Parameter(title: "Песня")
