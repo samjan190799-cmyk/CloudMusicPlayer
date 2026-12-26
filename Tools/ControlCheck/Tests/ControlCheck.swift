@@ -31,6 +31,10 @@ final class ControlCheck: XCTestCase {
 
     private func start() {
         continueAfterFailure = true
+        // По этому времени `controls.txt` сходится с журналом приложения и записями iOS (`story.py`)
+        let clock = DateFormatter()
+        clock.dateFormat = "HH:mm:ss"
+        report("начало в \(clock.string(from: started))")
         // Приложение с данными фототура: шесть песен, плеер на паузе, Shazam «находит» всегда один и тот же ролик
         app.launchArguments = ["-ScreenshotTour", "seed"]
         app.launch()

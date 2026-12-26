@@ -254,6 +254,7 @@ final class ShazamCard {
     private func send(isNews: Bool = false) {
         // Карточка закончена или её смахнули: возвращать её никто не просил
         guard let activity = activity, isAlive else { return }
+        if isNews { print("Shazam: на карточке «\(summary)»") }
         let next = pack(content)
         let news = isNews ? AlertConfiguration(title: "Shazam", body: "\(summary)", sound: .named("Silence.wav")) : nil
         enqueue { await activity.update(next, alertConfiguration: news) }
@@ -299,8 +300,25 @@ final class ShazamCard {
         let previous = sending
         sending = Task {
             await previous?.value
-            await step()
+            await Self.wait(atMost: 4, for: step)
         }
+    }
+
+    /// Занятая iOS отвечает на обновление нескоро. Дольше ждать её незачем: просьба уже у неё, а «Нашёл» стояло бы в очереди
+    private static func wait(atMost seconds: Double, for step: @escaping () async -> Void) async {
+        let asked = Date(), isDone = CompletionFlag()
+        await withCheckedContinuation { continuation in
+            Task {
+                await step()
+                if isDone.mark() { continuation.resume() }
+            }
+            Task {
+                await pause(seconds)
+                if isDone.mark() { continuation.resume() }
+            }
+        }
+        let waited = Date().timeIntervalSince(asked)
+        if waited > 1 { print("Shazam: ответа iOS об этой карточке ждали \(String(format: "%.1f", waited)) с") }
     }
 
     // MARK: Не заснуть раньше времени
@@ -308,8 +326,15 @@ final class ShazamCard {
     private func stayAwake() {
         guard work == .invalid else { return }
         work = UIApplication.shared.beginBackgroundTask { [weak self] in
-            // Время вышло: последнее, что успеваем, — убрать карточку из Dynamic Island
-            self?.end(.after(Date() + 600))
+            guard let self = self else { return }
+            // Время вышло: последнее, что успеваем, — убрать карточку из Dynamic Island. Не закончить и после этого нельзя:
+            // iOS закрыла бы приложение сама
+            let expired = self.work
+            self.end(.after(Date() + 600))
+            Task {
+                await Self.pause(2)
+                if self.work == expired { self.sleep() }
+            }
         }
     }
 

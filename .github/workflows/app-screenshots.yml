@@ -172,6 +172,15 @@ jobs:
           cat shots/controls.txt || true
           exit $STATUS
 
+      # Процесс, запущенный кнопкой, никто не видит: о нём рассказывают его журнал, сбои и записи iOS
+      - name: Tell what the app was doing off screen
+        if: ${{ !cancelled() && inputs.what == 'controls' }}
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          APP=$(find "build/Build/Products/$BUILD_KIND-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
+          python3 Tools/ControlCheck/story.py "${{ steps.sim.outputs.udid }}" "$APP"
+
       - name: Run screenshot tour
         if: inputs.what != 'controls'
         run: |

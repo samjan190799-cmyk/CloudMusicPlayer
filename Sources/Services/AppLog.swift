@@ -24,7 +24,21 @@ final class AppLog {
                 lines.removeFirst(lines.count - limit)
             }
         }
+        #if targetEnvironment(simulator)
+        Self.keep(stamped)
+        #endif
     }
+
+    #if targetEnvironment(simulator)
+    /// Проверкам на GitHub нужен журнал и тех запусков, которых никто не видел: процесс закрылся, а файл остался
+    private static let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        .map { open($0.appendingPathComponent("app.log").path, O_WRONLY | O_CREAT | O_APPEND, 0o644) } ?? -1
+
+    private static func keep(_ line: String) {
+        let bytes = Array("[\(getpid())] \(line)\n".utf8)
+        _ = write(file, bytes, bytes.count)
+    }
+    #endif
 
     var text: String {
         lock.withLock { lines.joined(separator: "\n") }
