@@ -37,6 +37,43 @@ final class ControlCheck: XCTestCase {
         report("после «Узнать песню» приложение открылось: \(opened), экран Shazam: \(title)")
         XCTAssertTrue(opened && title, "Shazam не открылся")
         list("shazam", in: app)
+
+        overSheet()
+    }
+
+    /// На вкладке открыт её собственный лист, а Shazam нажимают в Пункте управления: кнопка закрывает лист,
+    /// показывает Shazam, а лист потом должен открываться как обычно
+    private func overSheet() {
+        tap("Закрыть")
+        tap("Ассистент")
+        tap("Память")
+        guard app.navigationBars["Память"].waitForExistence(timeout: 6) else {
+            shot("control-sheet")
+            XCTFail("«Память» не открылась")
+            return
+        }
+        openControlCenter()
+        press("Узнать песню")
+        let shazam = app.navigationBars["Shazam"].waitForExistence(timeout: 12)
+        sleep(2)
+        shot("control-shazam-over-sheet")
+        report("поверх «Памяти» открылся Shazam: \(shazam), «Память» закрыта: \(!app.navigationBars["Память"].exists)")
+        tap("Закрыть")
+        tap("Память")
+        let again = app.navigationBars["Память"].waitForExistence(timeout: 6)
+        shot("control-sheet-again")
+        report("«Память» открылась снова: \(again)")
+        XCTAssertTrue(shazam && again, "лист и Shazam мешают друг другу")
+    }
+
+    private func tap(_ label: String) {
+        let button = app.buttons[label].firstMatch
+        guard button.waitForExistence(timeout: 6) else {
+            report("в приложении нет кнопки «\(label)»")
+            return
+        }
+        button.tap()
+        sleep(2)
     }
 
     // MARK: Пункт управления
@@ -52,12 +89,17 @@ final class ControlCheck: XCTestCase {
 
     private func add(_ title: String) {
         openControlCenter()
-        // Пустое место под кнопками: долгое касание включает правку
+        // Долгое касание пустого места под кнопками включает правку, «+» в левом верхнем углу делает то же
         springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.83)).press(forDuration: 1.6)
         sleep(2)
-        shot("control-edit")
         let gallery = element("Add a Control")
-        guard gallery.waitForExistence(timeout: 6) else {
+        if !gallery.waitForExistence(timeout: 3) {
+            shot("control-not-editing")
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.06)).tap()
+            sleep(2)
+        }
+        shot("control-edit")
+        guard gallery.waitForExistence(timeout: 4) else {
             list("edit")
             XCTFail("нет кнопки «Add a Control»")
             return
