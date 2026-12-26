@@ -27,22 +27,22 @@ final class ControlCheck: XCTestCase {
 
     private func widget() {
         addWidget()
-        home()
+        showWidget()
         shot("widget-paused")
         list("widget")
 
         // Музыку включает приложение, а оно остаётся закрытым
-        film("widget-play", seconds: 7) { pressWidget("Играть", at: CGVector(dx: 0.68, dy: 0.8)) }
+        film("widget-play", seconds: 7) { pressWidget("Играть", at: CGVector(dx: 0.7, dy: 0.65)) }
         shot("widget-playing")
         let plays = exact("Пауза").waitForExistence(timeout: 8)
         report("виджет: музыка пошла — \(plays), приложение на экране — \(isAppOpen)")
         XCTAssertTrue(plays && !isAppOpen, "нажатие на виджет музыку не включило или открыло приложение")
 
-        pressWidget("Убрать из избранного", at: CGVector(dx: 0.93, dy: 0.8))
+        pressWidget("Убрать из избранного", at: CGVector(dx: 0.91, dy: 0.65))
         pause(3)
         shot("widget-unliked")
         report("виджет: ♥ снято — \(exact("Нравится").exists)")
-        film("widget-next", seconds: 6) { pressWidget("Следующая песня", at: CGVector(dx: 0.8, dy: 0.8)) }
+        film("widget-next", seconds: 6) { pressWidget("Следующая песня", at: CGVector(dx: 0.81, dy: 0.65)) }
         shot("widget-next")
         list("widget-next")
     }
@@ -108,6 +108,23 @@ final class ControlCheck: XCTestCase {
         home()
     }
 
+    /// Виджет на экране. У того, что на другой странице, места нет — одни нули
+    private var placed: XCUIElement? {
+        springboard.icons.matching(NSPredicate(format: "label CONTAINS[c] 'CloudPlayer'")).allElementsBoundByIndex.first { $0.frame.width > 200 }
+    }
+
+    /// Виджет встаёт на ту страницу экрана «Домой», где значок приложения, а кнопка «Домой» возвращает на первую
+    private func showWidget() {
+        home()
+        for _ in 0..<3 where placed == nil {
+            swipe(from: 0.9, to: 0.1, at: 0.68)
+        }
+        if placed == nil {
+            shot("widget-lost")
+            list("widget-lost")
+        }
+    }
+
     /// По подписи, а если до кнопок внутри виджета не добраться, — по месту на среднем виджете
     private func pressWidget(_ label: String, at place: CGVector) {
         let button = exact(label)
@@ -116,8 +133,7 @@ final class ControlCheck: XCTestCase {
             report("виджет: нажато «\(label)»")
             return
         }
-        let widget = springboard.icons.matching(NSPredicate(format: "label CONTAINS[c] 'CloudPlayer'")).allElementsBoundByIndex.first { $0.frame.width > 200 }
-        guard let widget = widget else {
+        guard let widget = placed else {
             report("виджет: нет ни «\(label)», ни самого виджета")
             XCTFail("виджета на экране нет")
             return
@@ -126,9 +142,9 @@ final class ControlCheck: XCTestCase {
         report("виджет: «\(label)» по подписи не нашлось, нажато место \(place) в \(widget.frame)")
     }
 
-    private func swipe(from: Double, to: Double) {
-        let start = springboard.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.45))
-        start.press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.45)))
+    private func swipe(from: Double, to: Double, at height: Double = 0.45) {
+        let start = springboard.coordinate(withNormalizedOffset: CGVector(dx: from, dy: height))
+        start.press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: to, dy: height)))
         pause(2)
     }
 
@@ -137,7 +153,7 @@ final class ControlCheck: XCTestCase {
     private func card() {
         // Dynamic Island: раскрывается, сворачивается, через 9 с песня «нашлась», и он раскрывается снова
         film("island", seconds: 17) {
-            pressWidget("Узнать песню", at: CGVector(dx: 0.91, dy: 0.22))
+            pressWidget("Узнать песню", at: CGVector(dx: 0.89, dy: 0.18))
             pause(0.8)
             shot("island-listening")
             list("island")
@@ -169,7 +185,7 @@ final class ControlCheck: XCTestCase {
         list("lock-playing")
         report("карточка: «Слушать» — приложение на экране: \(isAppOpen)")
         home()
-        home()
+        showWidget()
         shot("widget-found-song")
         list("widget-found-song")
         report("виджет: играет найденная песня — \(element("Big Buck Bunny").exists)")
@@ -182,7 +198,10 @@ final class ControlCheck: XCTestCase {
     }
 
     private func isOn(_ label: String) -> Bool {
-        let value = exact(label).value
+        let button = exact(label)
+        // Спросить о том, чего нет, — значит оборвать всю проверку
+        guard button.exists else { return false }
+        let value = button.value
         return (value as? String) == "1" || (value as? Int) == 1
     }
 
@@ -212,7 +231,7 @@ final class ControlCheck: XCTestCase {
         pause(4)
         shot("control-paused")
         home()
-        home()
+        showWidget()
         let paused = exact("Играть").waitForExistence(timeout: 8)
         shot("widget-paused-from-center")
         report("Пункт управления: музыка на паузе — \(paused), приложение на экране — \(isAppOpen)")
@@ -329,14 +348,14 @@ final class ControlCheck: XCTestCase {
 
     /// Кнопка Shazam на самом виджете: пока слушает — на ней волна, второе нажатие отменяет
     private func wave() {
-        home()
+        showWidget()
         film("widget-shazam", seconds: 5) {
-            pressWidget("Узнать песню", at: CGVector(dx: 0.91, dy: 0.22))
+            pressWidget("Узнать песню", at: CGVector(dx: 0.89, dy: 0.18))
             pause(2)
             shot("widget-listening")
         }
         let listens = exact("Не слушать").exists
-        pressWidget("Не слушать", at: CGVector(dx: 0.91, dy: 0.22))
+        pressWidget("Не слушать", at: CGVector(dx: 0.89, dy: 0.18))
         pause(3)
         shot("widget-cancelled")
         let idle = exact("Узнать песню").exists
