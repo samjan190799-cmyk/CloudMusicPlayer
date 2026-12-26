@@ -12,6 +12,8 @@ struct AssistantView: View {
     @State private var showsMemory = false
     /// Из чата открыли плейлист: поле ввода там ни к чему
     @State private var showsPlaylist = false
+    /// Меняется, когда из плейлиста надо вернуться к переписке
+    @State private var chatNumber = 0
     @ObservedObject private var playlists = PlaylistManager.shared
     @ObservedObject private var dislikes = Dislikes.shared
 
@@ -58,6 +60,7 @@ struct AssistantView: View {
                 .onAppear { showsPlaylist = false }
                 .onDisappear { showsPlaylist = true }
             }
+            .id(chatNumber)
 
             if !showsPlaylist {
                 inputBar
@@ -66,6 +69,14 @@ struct AssistantView: View {
         }
         .animation(.easeOut(duration: 0.25), value: keyboard.height)
         .sheet(isPresented: $showsMemory) { MemoryView() }
+        .onTypingRequest(in: .assistant) {
+            if showsPlaylist {
+                chatNumber += 1
+                showsPlaylist = false
+            }
+            // Поле ввода появится следующим шагом
+            DispatchQueue.main.async { inputFocused = true }
+        }
     }
 
     /// Приложение держит таб-бар и мини-плеер на месте под клавиатурой, поэтому поле поднимаем сами

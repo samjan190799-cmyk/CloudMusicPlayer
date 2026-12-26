@@ -2,7 +2,7 @@ name: App Self-Test (iOS Simulator)
 
 # Полная проверка НАСТОЯЩЕГО приложения в симуляторе iPhone: сборка, запуск с аргументом -SelfTest,
 # приложение само прогоняет AppSelfTest (8 песен подряд с YouTube, пауза, перемотка, повтор, тишина,
-# кэш, эквалайзер, скачивание, избранное, плейлисты, тексты, радио, регион) и завершается.
+# кэш, эквалайзер, быстрые кнопки, скачивание, избранное, плейлисты, тексты, радио, регион) и завершается.
 # Результат — строки SELFTEST в логе и таблица в сводке запуска.
 on:
   workflow_dispatch:
@@ -18,6 +18,9 @@ on:
       - "Sources/Services/YouTubeLinks.swift"
       - "Sources/Services/RangedDownloader.swift"
       - "Sources/Services/CoverLoader.swift"
+      - "Sources/Services/QuickActions.swift"
+      - "Sources/Services/CloudPlayerShortcuts.swift"
+      - "Sources/Widget/Quick*.swift"
       - ".github/workflows/app-self-test.yml"
 
 permissions:
@@ -84,6 +87,7 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b
 
       - name: Build for Simulator
+        id: build
         run: |
           set +e
           xcodebuild \
@@ -127,6 +131,13 @@ jobs:
             grep -a "SELFTEST ❌" selftest.log | while read -r line; do echo "::error::${line#SELFTEST }"; done
             exit 1
           fi
+
+      # Кнопки и команды iOS узнаёт не из кода, а из описания, которое сборка кладёт рядом с программой
+      - name: Check shortcuts and controls metadata
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
+          python3 Tools/CI/check_intents.py "$APP"
 
       - name: Upload logs
         if: always()

@@ -523,7 +523,11 @@ struct SearchArrow: View {
 struct SearchField: View {
     @Binding var text: String
     var placeholder: String = "Поиск"
+    /// Чтобы экран мог сам показать клавиатуру
+    var focus: FocusState<Bool>.Binding? = nil
     var onSubmit: (() -> Void)? = nil
+
+    @FocusState private var ownFocus: Bool
 
     var body: some View {
         HStack(spacing: 8) {
@@ -537,6 +541,7 @@ struct SearchField: View {
                 .autocorrectionDisabled(true)
                 .textInputAutocapitalization(.never)
                 .submitLabel(.search)
+                .focused(focus ?? $ownFocus)
                 .onSubmit { onSubmit?() }
             if !text.isEmpty {
                 Button {

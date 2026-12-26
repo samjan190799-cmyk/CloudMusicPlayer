@@ -147,7 +147,8 @@ class AudioPlayerManager: NSObject, ObservableObject {
         super.init()
         setupAudioSession()
         setupRemoteCommandCenter()
-        setupWidgetSupport()
+        // Показать на виджете текущее состояние при старте
+        updateSharedPlayerState()
         // iOS могла выгрузить приложение на паузе — возвращаем очередь и место в треке
         restoreSession()
         observeSession()
@@ -396,20 +397,21 @@ class AudioPlayerManager: NSObject, ObservableObject {
         updateSharedPlayerState()
     }
     
-    /// Следующий трек
     /// Сейчас играет живое радио (бесконечный эфир без перемотки)
     var isLiveRadio: Bool {
         currentTrack.map { LiveRadio.isLive($0) } ?? false
     }
 
-    func nextTrack() {
+    /// Следующий трек; false — дальше в очереди ничего нет
+    @discardableResult
+    func nextTrack() -> Bool {
         // «Вперёд» во время плавного перехода — следующий трек уже звучит, просто доводим переход
         if crossfade != nil {
             finishCrossfade()
-            return
+            return true
         }
         let activePlaylist = getPlaylist()
-        guard !activePlaylist.isEmpty else { return }
+        guard !activePlaylist.isEmpty else { return false }
         
         var nextIndex = currentTrackIndex + 1
         if nextIndex >= activePlaylist.count {
@@ -419,13 +421,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
             } else if AppleSongPlayback.shared.isEndlessQueue {
                 // Радио и волна: новые песни вот-вот придут
                 startWaiting(for: .songs)
-                return
+                return true
             } else {
                 // Конец очереди; у радио и волны дальше могут быть песни, для которых пара ещё ищется
-                if let current = currentTrack {
-                    AppleSongPlayback.shared.continueAfterQueueEnd(currentTrackID: current.id)
-                }
-                return
+                return currentTrack.map { AppleSongPlayback.shared.continueAfterQueueEnd(currentTrackID: $0.id) } ?? false
             }
         }
         
@@ -433,6 +432,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         let track = activePlaylist[nextIndex]
         self.currentTrack = track
         loadAndPlay(track: track)
+        return true
     }
     
     /// Предыдущий трек
@@ -2454,62 +2454,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         commandCenter.changePlaybackPositionCommand.isEnabled = !live
     }
 
-    // MARK: - Widget Support
-    
-    /// Регистрирует Darwin-уведомление для получения команд от Widget Extension.
-    /// Darwin notifications — единственный кросс-процессный механизм, работающий
-    /// когда основное приложение находится в фоне с активной аудио-сессией.
-    private func setupWidgetSupport() {
-        let name = kDarwinCommandName as CFString
-        CFNotificationCenterAddObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            Unmanaged.passUnretained(self).toOpaque(),
-            { _, observer, _, _, _ in
-                guard let ptr = observer else { return }
-                let manager = Unmanaged<AudioPlayerManager>.fromOpaque(ptr).takeUnretainedValue()
-                manager.handleWidgetCommand()
-            },
-            name,
-            nil,
-            .deliverImmediately
-        )
-        // Обновить виджет с текущим состоянием при старте
-        updateSharedPlayerState()
-    }
-    
-    /// Читает команду из shared UserDefaults и выполняет её.
-    private func handleWidgetCommand() {
-        let defaults = UserDefaults(suiteName: kAppGroupID)
-        guard let command = defaults?.string(forKey: "pendingWidgetCommand") else { return }
-        defaults?.removeObject(forKey: "pendingWidgetCommand")
-        defaults?.synchronize()
-        
-        DispatchQueue.main.async { [weak self] in
-            switch command {
-            case "togglePlayPause":
-                self?.togglePlayPause()
-            case "skipNext":
-                self?.nextTrack()
-            case "skipPrevious":
-                self?.previousTrack()
-            default:
-                self?.handleDislikeCommand(command)
-            }
-        }
-    }
-    
-    /// 👎 в виджете приходит с id песни: виджет мог ещё не обновиться, а отметить надо ту, что на нём показана
-    private func handleDislikeCommand(_ command: String) {
-        for prefix in [WidgetDislikeCommand.mark, WidgetDislikeCommand.remove] where command.hasPrefix(prefix) {
-            let id = command.dropFirst(prefix.count)
-            guard let track = ([currentTrack].compactMap { $0 } + playlist).first(where: { $0.id == id }) else { return }
-            if prefix == WidgetDislikeCommand.mark {
-                Dislikes.shared.mark(track)
-            } else {
-                Dislikes.shared.remove(track)
-            }
-        }
-    }
+    // MARK: - Виджет
 
     /// Записывает текущее состояние плеера в shared UserDefaults и перезагружает таймлайны виджета.
     func updateSharedPlayerState() {

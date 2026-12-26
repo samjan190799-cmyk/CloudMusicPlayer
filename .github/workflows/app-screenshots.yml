@@ -4,9 +4,16 @@ name: App Screenshots (iOS Simulator)
 # аргумент -ScreenshotTour), а здесь на каждой строке «TOUR SHOT <имя>» снимается скриншот.
 # Скриншоты — артефактом и уменьшенными JPEG в base64 прямо в журнале шага «Print screenshots»
 # (между строками SHOT-BEGIN/SHOT-END), чтобы их можно было получить и без доступа к артефактам.
-# Сам по себе при пушах не запускается (по просьбе владельца) — только вручную
+# Сам по себе при пушах не запускается (по просьбе владельца) — только вручную.
+# what = controls: вместо обхода экранов симулятор ставит наши кнопки в Пункт управления и нажимает их (Tools/ControlCheck)
 on:
   workflow_dispatch:
+    inputs:
+      what:
+        description: "Что снимать: tour — экраны, controls — кнопки в Пункте управления"
+        type: choice
+        options: [tour, controls]
+        default: tour
 
 permissions:
   contents: read
@@ -83,8 +90,14 @@ jobs:
             --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100 || true
 
       - name: Build for Simulator
+        id: build
         run: |
           set +e
+          # Для Пункта управления подписываем как Xcode при запуске в симуляторе («для этого компьютера», без аккаунта)
+          SIGNING=(CODE_SIGNING_ALLOWED=NO)
+          if [ "${{ inputs.what }}" = "controls" ]; then
+            SIGNING=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=)
+          fi
           xcodebuild \
             -project CloudMusicPlayer.xcodeproj \
             -scheme CloudMusicPlayer \
@@ -92,19 +105,43 @@ jobs:
             -sdk iphonesimulator \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
+            "${SIGNING[@]}" \
             build > build_log.txt 2>&1
           STATUS=$?
           grep -E "error:|BUILD (SUCCEEDED|FAILED)" build_log.txt | head -60
           exit $STATUS
 
-      - name: Run screenshot tour
+      - name: Install the app
         run: |
           UDID="${{ steps.sim.outputs.udid }}"
           APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
           BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
           xcrun simctl install "$UDID" "$APP"
+          # Вопрос «разрешить микрофон?» закрыл бы экран Shazam на всех следующих снимках
+          xcrun simctl privacy "$UDID" revoke microphone "$BUNDLE_ID"
           mkdir -p shots
+
+      - name: Press the buttons in Control Center
+        if: inputs.what == 'controls'
+        timeout-minutes: 20
+        run: |
+          cd Tools/ControlCheck && xcodegen generate && cd ../..
+          set +e
+          TEST_RUNNER_SHOTS="$PWD/shots" xcodebuild test \
+            -project Tools/ControlCheck/ControlCheck.xcodeproj \
+            -scheme ControlCheck \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build-controls > controls_full.log 2>&1
+          STATUS=$?
+          grep -aE "^CONTROL |error:|Test Case|TEST (SUCCEEDED|FAILED)" controls_full.log
+          exit $STATUS
+
+      - name: Run screenshot tour
+        if: inputs.what != 'controls'
+        run: |
+          UDID="${{ steps.sim.outputs.udid }}"
+          APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
           ( sleep 600; echo "TOUR TIMEOUT"; xcrun simctl terminate "$UDID" "$BUNDLE_ID" ) &
           WATCHDOG=$!
           # Кадры снимает само приложение (в Documents/ScreenshotTour), здесь — только журнал
@@ -131,6 +168,13 @@ jobs:
             echo "SHOT-END $n"
           done
 
+      # Кнопки и команды iOS узнаёт не из кода, а из описания, которое сборка кладёт рядом с программой
+      - name: Check shortcuts and controls metadata
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
+          python3 Tools/CI/check_intents.py "$APP"
+
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -139,6 +183,7 @@ jobs:
           path: |
             shots/*.png
             tour.log
+            controls_full.log
             build_log.txt
           if-no-files-found: ignore
           retention-days: 14

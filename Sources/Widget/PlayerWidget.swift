@@ -400,13 +400,3 @@ extension View {
         }
     }
 }
-
-// MARK: - Widget Bundle Entry Point
-
-@main
-struct PlayerWidgetBundle: WidgetBundle {
-    var body: some Widget {
-        PlayerWidget()
-    }
-}
-

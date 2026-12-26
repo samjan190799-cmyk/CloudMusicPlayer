@@ -1,10 +1,11 @@
-import Foundation
+import SwiftUI
 import UIKit
 
 /// Фототур для CI: приложение само обходит экраны в светлой и тёмной теме, а workflow
 /// (.github/workflows/app-screenshots.yml) снимает скриншот на каждой строке `TOUR SHOT <имя>`.
 /// Перед обходом — тестовые данные: 6 песен-тонов в медиатеке, история, избранное, мини-плеер на паузе.
-/// Запуск — аргумент `-ScreenshotTour`; в конце приложение завершается.
+/// Запуск — аргумент `-ScreenshotTour YES`; в конце приложение завершается. `-ScreenshotTour seed` — только данные,
+/// дальше приложение живёт как обычно (так его берёт проверка Пункта управления, Tools/ControlCheck).
 @MainActor
 enum ScreenshotTour {
     static let launchArgument = "-ScreenshotTour"
@@ -30,9 +31,11 @@ enum ScreenshotTour {
         let active = await waitFor(30) { UIApplication.shared.applicationState == .active }
         emit("TOUR STATE \(active ? "active" : "not-active")")
         await seed()
+        if UserDefaults.standard.string(forKey: "ScreenshotTour") == "seed" { return }
         for mode in [AppearanceMode.light, .dark] {
             UserDefaults.standard.set(mode.rawValue, forKey: AppearanceMode.storageKey)
             await visitScreens(suffix: mode.rawValue)
+            if #available(iOS 17.0, *) { await pressQuickButtons(suffix: mode.rawValue) }
         }
         UserDefaults.standard.set(AppearanceMode.system.rawValue, forKey: AppearanceMode.storageKey)
         emit("TOUR DONE")
@@ -134,6 +137,58 @@ enum ScreenshotTour {
             router.storyTrack = nil
             try? await Task.sleep(nanoseconds: 1_200_000_000)
         }
+    }
+
+    /// Быстрые кнопки, которые открывают приложение: те же команды, что iOS по нажатию
+    @available(iOS 17.0, *)
+    private static func pressQuickButtons(suffix: String) async {
+        let router = AppRouter.shared
+        // Страница настроек с подсказкой — заодно посторонний лист, который кнопка должна закрыть
+        let root = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
+        let page = UIHostingController(rootView: NavigationStack { QuickButtonsView() }.themed())
+        root?.present(page, animated: false)
+        await shot("quick-page-\(suffix)")
+        if let list = scrollView(in: page.view) {
+            let bottom = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
+            list.setContentOffset(CGPoint(x: 0, y: max(bottom, 0)), animated: false)
+            await shot("quick-page-end-\(suffix)")
+        }
+
+        _ = try? await RecognizeSongIntent().perform()
+        let listens = await waitFor(6) { router.isShazamPresented }
+        await shot("quick-shazam-\(suffix)")
+        emit("TOUR QUICK shazam=\(listens) state=\(ShazamService.shared.state) foreignSheetClosed=\(root?.presentedViewController !== page)")
+
+        router.expandPlayer()
+        _ = try? await SearchMusicIntent().perform()
+        let searches = await waitFor(6) { router.selectedTab == .search && router.typingTab == nil }
+        await shot("quick-search-\(suffix)")
+        emit("TOUR QUICK search=\(searches) typing=\(isTyping) shazamClosed=\(!router.isShazamPresented) playerClosed=\(!router.isPlayerExpanded)")
+
+        _ = try? await OpenAssistantIntent().perform()
+        let asks = await waitFor(6) { router.selectedTab == .assistant && router.typingTab == nil }
+        await shot("quick-assistant-\(suffix)")
+        emit("TOUR QUICK assistant=\(asks) typing=\(isTyping)")
+
+        let link = PastedLinkModel.shared
+        _ = try? await OpenCopiedLinkIntent().perform()
+        let opened = await waitFor(20) {
+            if case .song = link.state { return true }
+            return false
+        }
+        await shot("quick-link-\(suffix)")
+        emit("TOUR QUICK link=\(opened) tab=\(router.selectedTab)")
+        link.clear()
+    }
+
+    /// Курсор стоит в поле ввода
+    private static var isTyping: Bool {
+        func holder(in view: UIView) -> Bool { view.isFirstResponder || view.subviews.contains(where: holder) }
+        return UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.contains(where: holder)
+    }
+
+    private static func scrollView(in view: UIView) -> UIScrollView? {
+        (view as? UIScrollView) ?? view.subviews.lazy.compactMap { scrollView(in: $0) }.first
     }
 
     /// Дать экрану устояться (анимации, обложки) и снять его. Снимает само приложение — содержимое своих окон

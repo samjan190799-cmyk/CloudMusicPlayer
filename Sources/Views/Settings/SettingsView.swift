@@ -54,6 +54,7 @@ struct SettingsView: View {
                     appearanceSection
                     coversSection
                     playbackSection
+                    quickButtonsSection
                     filterSection
                     regionSection
                     AppleMusicSettingsSection()
@@ -346,6 +347,26 @@ struct SettingsView: View {
                 )
             }
             .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: - Быстрые кнопки
+
+    @ViewBuilder
+    private var quickButtonsSection: some View {
+        if #available(iOS 17.0, *) {
+            SettingsGroup(title: "Быстрые кнопки") {
+                NavigationLink {
+                    QuickButtonsView()
+                } label: {
+                    SettingsNavigationRow(
+                        title: "Пункт управления и кнопка действия",
+                        subtitle: "Shazam, «Моя волна», ♥ и другие — одним нажатием",
+                        icon: "switch.2"
+                    )
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 

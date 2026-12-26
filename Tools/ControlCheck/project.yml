@@ -1,0 +1,25 @@
+# Проверка кнопок в Пункте управления: симулятор сам ставит наши кнопки и нажимает их.
+# Собирается отдельно от приложения, приложение к этому времени уже установлено.
+# Запуск — .github/workflows/app-screenshots.yml, вручную, с входом what = controls
+name: ControlCheck
+options:
+  bundleIdPrefix: com.samvel.controlcheck
+targets:
+  ControlCheck:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Tests
+    settings:
+      SWIFT_VERSION: "5.9"
+      GENERATE_INFOPLIST_FILE: "YES"
+      PRODUCT_BUNDLE_IDENTIFIER: com.samvel.controlcheck
+schemes:
+  ControlCheck:
+    build:
+      targets:
+        ControlCheck: [test]
+    test:
+      targets:
+        - ControlCheck

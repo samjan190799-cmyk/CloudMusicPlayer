@@ -31,6 +31,19 @@ enum AppTab: Int, CaseIterable, Identifiable {
     }
 }
 
+extension View {
+    /// Экран открыли быстрой кнопкой, чтобы писать: показать клавиатуру, когда он встанет на место
+    func onTypingRequest(in tab: AppTab, perform showKeyboard: @escaping () -> Void) -> some View {
+        onReceive(AppRouter.shared.$typingTab) { requested in
+            guard requested == tab else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                AppRouter.shared.typingTab = nil
+                showKeyboard()
+            }
+        }
+    }
+}
+
 /// Глобальная навигация: вкладки, плеер, общие листы и всплывающие уведомления
 final class AppRouter: ObservableObject {
     static let shared = AppRouter()
@@ -62,6 +75,12 @@ final class AppRouter: ObservableObject {
     /// Релиз из уведомления «Новый релиз» — открывается листом
     @Published var releaseToOpen: AppleAlbumItem? = nil
     @Published var toast: Toast? = nil
+    /// Меняется, когда поиск надо открыть чистым: экран строится заново
+    @Published var searchNumber = 0
+    /// Вкладка, где сразу нужна клавиатура
+    @Published var typingTab: AppTab? = nil
+    /// Забирает сообщение, если на экране его сейчас не увидят (см. `QuickActions`): true — забрало
+    var messageOutlet: ((Toast) -> Bool)? = nil
 
     private var toastWorkItem: DispatchWorkItem?
 
@@ -105,6 +124,14 @@ final class AppRouter: ObservableObject {
         }
     }
 
+    func closeSheets() {
+        isShazamPresented = false
+        addToPlaylistTrack = nil
+        storyTrack = nil
+        similarSeed = nil
+        releaseToOpen = nil
+    }
+
     /// Листы показывает корень приложения, по одному: пока открыт лист с песнями (Shazam, «Похожие», релиз),
     /// другой не появится. Поэтому сначала закрываем его, а когда он уедет — открываем нужный
     private func closingSongSheet(_ open: @escaping () -> Void) {
@@ -124,9 +151,11 @@ final class AppRouter: ObservableObject {
             DispatchQueue.main.async { self.showToast(message, icon: icon, action: action) }
             return
         }
+        let new = Toast(message: message, icon: icon, action: action)
+        if messageOutlet?(new) == true { return }
         toastWorkItem?.cancel()
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-            toast = Toast(message: message, icon: icon, action: action)
+            toast = new
         }
         let workItem = DispatchWorkItem { [weak self] in
             withAnimation(.easeOut(duration: 0.25)) {

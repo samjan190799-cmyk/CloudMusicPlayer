@@ -14,7 +14,8 @@ targets:
       - path: Sources
         excludes:
           - Widget/PlayerWidget.swift
-          - Widget/PlayerWidgetIntents.swift
+          - Widget/QuickControls.swift
+          - Widget/QuickActionsInWidget.swift
           - Widget/Info.plist
     dependencies:
       - package: YouTubeKit

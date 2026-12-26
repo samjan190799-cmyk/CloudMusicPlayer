@@ -34,6 +34,7 @@ struct ExploreView: View {
     @ObservedObject private var appleAccess = AppleMusicAccess.shared
 
     @State private var query = ""
+    @FocusState private var isTyping: Bool
     @State private var scope: MusicSearchScope = .all
     @State private var category: BrowseCategory = .charts
     @State private var selectedGenre = Genre.all[0]
@@ -64,7 +65,7 @@ struct ExploreView: View {
                     .padding(.horizontal, Metrics.screenPadding)
 
                     VStack(spacing: 10) {
-                        SearchField(text: $query, placeholder: "Треки, альбомы, исполнители, каналы") {
+                        SearchField(text: $query, placeholder: "Треки, альбомы, исполнители, каналы", focus: $isTyping) {
                             if trimmedQuery.count >= 2, !openLink(in: trimmedQuery) {
                                 service.search(query: trimmedQuery)
                                 musicSearch.search(query: trimmedQuery, force: true)
@@ -100,6 +101,7 @@ struct ExploreView: View {
                 // Ищут уже другое: карточка по прошлой ссылке только сдвинула бы найденное вниз
                 if query.isEmpty, !text.isEmpty { PastedLinkModel.shared.clear() }
             }
+            .onTypingRequest(in: .search) { isTyping = true }
             .task(id: trimmedQuery) {
                 let current = trimmedQuery
                 guard current.count >= 2 else { return }

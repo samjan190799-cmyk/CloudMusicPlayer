@@ -131,6 +131,7 @@ final class AppSelfTest: ObservableObject {
             await repeatOneCheck()
             historyCheck(songs)
             notesCheck(songs[0])
+            if #available(iOS 17.0, *) { await quickButtonsCheck(Array(songs.prefix(4)), full: full) }
             if full {
                 favoritesCheck(songs[0])
                 playlistCheck(songs[0])
@@ -615,6 +616,54 @@ final class AppSelfTest: ObservableObject {
         notes.setNote(previous ?? "", for: song.id)
         check(saved == "Заметка самопроверки" && notes.note(for: song.id) == previous,
               "Заметка к песне", "сохраняется и стирается")
+    }
+
+    /// Кнопки Пункта управления и кнопка действия: выполняем те же команды, что iOS по нажатию.
+    /// ♥, 👎 и волна меняют данные — они только в полном прогоне; экраны проверяет фототур
+    @available(iOS 17.0, *)
+    private func quickButtonsCheck(_ songs: [PlayerTrack], full: Bool) async {
+        stage = "Быстрые кнопки"
+        player.play(track: songs[0], in: songs)
+        guard await waitFor(30, { self.player.playbackState == .playing }) else {
+            check(false, "Быстрые кнопки", "песня для проверки не заиграла (\(stateText))")
+            return
+        }
+        _ = try? await TogglePlayPauseIntent().perform()
+        let paused = player.playbackState == .paused
+        _ = try? await TogglePlayPauseIntent().perform()
+        let resumed = player.playbackState == .playing
+        let pressed = Date()
+        _ = try? await SkipNextIntent().perform()
+        let seconds = Date().timeIntervalSince(pressed)
+        let switched = player.currentTrack?.id == songs[1].id && player.playbackState == .playing
+        check(paused && resumed && switched, "Быстрые кнопки: пауза, играть, следующая",
+              paused && resumed && switched ? "следующая зазвучала за \(Self.f(seconds)) с"
+                  : "пауза: \(paused), играть: \(resumed), следующая: \(switched) (\(stateText))")
+        // Тестовые тоны лежат во временной папке: из избранного такие файлы не играют
+        guard full, songs[1].localURL == nil else { return }
+
+        let favorites = PlaylistManager.shared
+        let song = songs[1]
+        let wasFavorite = favorites.isTrackFavorite(trackId: song.id)
+        _ = try? await LikeSongIntent().perform()
+        let liked = favorites.isTrackFavorite(trackId: song.id)
+        _ = try? await PlayFavoritesIntent().perform()
+        let playsFavorite = player.playbackState == .playing && player.currentTrack.map { favorites.isTrackFavorite(trackId: $0.id) } == true
+        check(liked && playsFavorite, "Быстрые кнопки: ♥ и избранное", "♥: \(liked), избранное играет: \(playsFavorite)")
+
+        if let disliked = player.currentTrack {
+            _ = try? await DislikeSongIntent().perform()
+            let marked = Dislikes.shared.contains(disliked)
+            Dislikes.shared.remove(disliked)
+            check(marked && favorites.isTrackFavorite(trackId: disliked.id), "Быстрые кнопки: 👎", "отметка: \(marked), снята вместе с возвратом ♥")
+        }
+        if !wasFavorite, favorites.isTrackFavorite(trackId: song.id) { favorites.toggleFavorite(track: song.toPlaylistTrack()) }
+
+        _ = try? await PlayMyWaveIntent().perform()
+        let waves = player.playbackState == .playing
+        _ = try? await PlayMyWaveIntent().perform()
+        check(waves && player.playbackState == .paused, "Быстрые кнопки: «Моя волна»",
+              "\(AppleCatalog.isAvailable ? "волна" : "«Микс дня», Apple Music не подключён"): играет \(waves), второе нажатие — пауза: \(player.playbackState == .paused)")
     }
 
     private func favoritesCheck(_ song: PlayerTrack) {

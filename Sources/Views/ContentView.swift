@@ -126,6 +126,7 @@ struct ContentView: View {
             HomeView()
         case .search:
             ExploreView()
+                .id(router.searchNumber)
         case .assistant:
             AssistantView()
         case .library:
