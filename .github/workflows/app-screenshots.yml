@@ -23,6 +23,10 @@ jobs:
     name: Screenshot tour in iOS Simulator
     runs-on: macos-15
     timeout-minutes: 45
+    env:
+      # Пункт управления проверяем на такой же сборке, как в TestFlight: у других приложений список кнопок
+      # падал только с ней (https://developer.apple.com/forums/thread/763924)
+      BUILD_KIND: ${{ inputs.what == 'controls' && 'Release' || 'Debug' }}
 
     steps:
       - name: Checkout Repository
@@ -101,7 +105,8 @@ jobs:
           xcodebuild \
             -project CloudMusicPlayer.xcodeproj \
             -scheme CloudMusicPlayer \
-            -configuration Debug \
+            -configuration "$BUILD_KIND" \
+            ONLY_ACTIVE_ARCH=YES \
             -sdk iphonesimulator \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath build \
@@ -114,7 +119,7 @@ jobs:
       - name: Install the app
         run: |
           UDID="${{ steps.sim.outputs.udid }}"
-          APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
+          APP=$(find "build/Build/Products/$BUILD_KIND-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
           BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
           xcrun simctl install "$UDID" "$APP"
           # Вопрос «разрешить микрофон?» закрыл бы экран Shazam на всех следующих снимках
@@ -140,7 +145,7 @@ jobs:
         if: inputs.what != 'controls'
         run: |
           UDID="${{ steps.sim.outputs.udid }}"
-          APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
+          APP=$(find "build/Build/Products/$BUILD_KIND-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
           BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
           ( sleep 600; echo "TOUR TIMEOUT"; xcrun simctl terminate "$UDID" "$BUNDLE_ID" ) &
           WATCHDOG=$!
@@ -172,7 +177,7 @@ jobs:
       - name: Check shortcuts and controls metadata
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
+          APP=$(find "build/Build/Products/$BUILD_KIND-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
           python3 Tools/CI/check_intents.py "$APP"
 
       - name: Upload screenshots
