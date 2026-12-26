@@ -71,9 +71,9 @@ struct LikeFoundSongIntent: LiveActivityIntent {
     }
 }
 
-/// ▶︎ на карточке с найденной песней
+/// ▶︎ на карточке с найденной песней. Второй вид — чтобы вместо законченной карточки приложение могло показать новую
 @available(iOS 17.0, *)
-struct PlayFoundSongIntent: AudioPlaybackIntent {
+struct PlayFoundSongIntent: AudioPlaybackIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Слушать: песня из Shazam"
     static let description = IntentDescription("Включает найденную песню")
     static let isDiscoverable: Bool = false

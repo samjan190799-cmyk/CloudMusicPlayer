@@ -274,6 +274,7 @@ enum QuickActions {
         guard let record = card.pick(recordID) else { return }
         await inBackground(telling: { toast in
             guard isHidden else { return false }
+            guard card.isAlive else { return answer(toast) }
             card.update { $0.note = toast.message }
             return true
         }) {

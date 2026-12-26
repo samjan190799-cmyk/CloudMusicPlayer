@@ -18,6 +18,7 @@ final class ShazamCard {
     private var watching: AnyCancellable?
     private var hint: Task<Void, Never>?
     private var leaving: Task<Void, Never>?
+    private var swiped: Task<Void, Never>?
     /// Обновления уходят по одному: порядка одновременных iOS не обещает
     private var sending: Task<Void, Never>?
     private var work = UIBackgroundTaskIdentifier.invalid
@@ -33,7 +34,7 @@ final class ShazamCard {
         stayAwake()
         // Карточка — раньше микрофона: иначе iOS его не даст
         guard show(Content(stage: .listening, startedAt: pressed, endsAt: pressed + ShazamService.listenSeconds)) else {
-            sleep()
+            remove()
             return false
         }
         guard await openMicrophone() else {
@@ -138,9 +139,16 @@ final class ShazamCard {
         leaving?.cancel()
         // Прошлое сообщение к этому нажатию не относится; карточку обновит сама кнопка
         content.note = nil
+        // Законченную карточку не обновить, хоть она ещё и видна: вместо неё — такая же новая
+        if activity?.activityState == .ended { _ = show(content) }
         // Из истории песню могли уже убрать
         return ShazamService.shared.history.first { $0.id == recordID }
             ?? ShazamRecord(id: recordID, title: content.title, artist: content.artist, artworkURLString: nil, appleMusicURLString: nil, foundAt: Date())
+    }
+
+    /// Карточку ещё можно обновить
+    var isAlive: Bool {
+        activity?.activityState == .active || activity?.activityState == .stale
     }
 
     func update(_ change: (inout Content) -> Void) {
@@ -174,24 +182,36 @@ final class ShazamCard {
 
     private static var cards: [Activity<ShazamActivityAttributes>] { Activity<ShazamActivityAttributes>.activities }
 
-    /// Новая карточка; прошлые исчезают
+    /// Новая карточка; прошлые исчезают. Не вышло — всё остаётся как было
     private func show(_ new: Content) -> Bool {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             AppDiagnostics.shared.remember("Shazam: в фоне слушать нельзя, «Эфир активности» для приложения выключен в настройках iPhone")
             return false
         }
         let old = Self.cards
-        leaving?.cancel()
-        content = new
         do {
-            activity = try Activity.request(attributes: ShazamActivityAttributes(accent: AccentTheme.current.shared), content: packed, pushType: nil)
+            let card = try Activity.request(attributes: ShazamActivityAttributes(accent: AccentTheme.current.shared), content: pack(new), pushType: nil)
+            leaving?.cancel()
+            content = new
+            activity = card
+            watch(card)
         } catch {
             AppDiagnostics.shared.remember("Shazam: карточка не показалась (\(error.localizedDescription))")
-            activity = nil
             return false
         }
         clear(old)
         return true
+    }
+
+    /// Карточку смахнули, пока Shazam слушает, — значит, больше не надо. Да и без неё iOS оборвёт запись
+    private func watch(_ card: Activity<ShazamActivityAttributes>) {
+        swiped?.cancel()
+        swiped = Task { [weak self] in
+            for await state in card.activityStateUpdates where state == .dismissed {
+                guard self?.activity?.id == card.id, UIApplication.shared.applicationState == .background else { return }
+                ShazamService.shared.cancel()
+            }
+        }
     }
 
     private func clear(_ cards: [Activity<ShazamActivityAttributes>]) {
@@ -201,19 +221,15 @@ final class ShazamCard {
     }
 
     /// Если приложение закроют посреди записи, iOS сама отметит карточку устаревшей, и она не «слушает» вечно
-    private var packed: ActivityContent<Content> {
+    private func pack(_ content: Content) -> ActivityContent<Content> {
         ActivityContent(state: content, staleDate: content.stage == .listening ? content.endsAt + 10 : nil)
     }
 
     /// isNews — Dynamic Island раскрывается, а заблокированный экран загорается. Без звука: он помешал бы слушать
     private func send(isNews: Bool = false) {
-        guard let activity = activity else { return }
-        // Законченную карточку обновить нельзя, хоть она ещё и видна
-        guard activity.activityState == .active || activity.activityState == .stale else {
-            _ = show(content)
-            return
-        }
-        let next = packed
+        // Карточка закончена или её смахнули: возвращать её никто не просил
+        guard let activity = activity, isAlive else { return }
+        let next = pack(content)
         let news = isNews ? AlertConfiguration(title: "Shazam", body: "\(summary)", sound: .named("Silence.wav")) : nil
         enqueue { await activity.update(next, alertConfiguration: news) }
     }
@@ -245,7 +261,7 @@ final class ShazamCard {
         watching = nil
         hint?.cancel()
         if let activity = activity {
-            let last = packed
+            let last = pack(content)
             enqueue { await activity.end(last, dismissalPolicy: policy) }
         }
         enqueue { [weak self] in await self?.sleep() }
