@@ -20,17 +20,17 @@ WIDTH = 1400
 
 
 def sheet(frames: list, name: str, folder: pathlib.Path) -> None:
-    """Внизу каждого кадра — секунда съёмки"""
+    """Внизу каждого кадра — между какими секундами съёмки он снят: загруженный Mac делает один снимок по 5 с"""
     share, columns, count = LOOKS[name.split("-")[0]]
     step = max(len(frames) / count, 1)
     picked = [frames[int(i * step)] for i in range(min(len(frames), count))]
     width = WIDTH // columns - 8
     tiles = []
-    for moment, path in picked:
+    for since, until, path in picked:
         image = Image.open(path).convert("RGB")
         image = image.crop((0, 0, image.width, int(image.height * share)))
         image = image.resize((width, int(image.height * width / image.width)))
-        ImageDraw.Draw(image).text((8, image.height - 18), f"{moment:.1f}", fill=(255, 0, 90))
+        ImageDraw.Draw(image).text((8, image.height - 18), f"{since:.1f} - {until:.1f}", fill=(255, 0, 90))
         tiles.append(image)
     height = tiles[0].height
     rows = (len(tiles) + columns - 1) // columns
@@ -51,15 +51,23 @@ def main() -> None:
         except FileNotFoundError:
             time.sleep(0.05)
             continue
-        film = films.setdefault(name, {"since": time.time(), "frames": [], "load": os.getloadavg()[0]})
-        moment = time.time() - film["since"]
+        if name not in films:
+            films[name] = {"since": time.time(), "frames": [], "load": os.getloadavg()[0], "busy": store / f"{name}.txt"}
+            # Кто занимает Mac; не ждём, чтобы не пропустить первые кадры
+            with films[name]["busy"].open("w") as out:
+                subprocess.Popen(["ps", "-Ao", "pcpu,comm", "-r"], stdout=out, stderr=subprocess.DEVNULL)
+        film = films[name]
+        since = time.time() - film["since"]
         path = store / f"{name}-{len(film['frames']):03}.jpg"
         subprocess.run(["xcrun", "simctl", "io", device, "screenshot", "--type=jpeg", str(path)], capture_output=True)
         if path.exists():
-            film["frames"].append((moment, path))
+            film["frames"].append((since, time.time() - film["since"], path))
     for name, film in films.items():
         # Очередь к процессору больше числа ядер — симулятор не успевает рисовать, и пустой снимок ещё не ошибка
         print(f"{name}: кадров {len(film['frames'])}, очередь к процессору {film['load']:.0f} на {os.cpu_count()} ядра")
+        for line in film["busy"].read_text(errors="replace").splitlines()[1:7]:
+            share, _, program = line.strip().partition(" ")
+            print(f"    {share}% {program.strip().rsplit('/', 1)[-1]}")
         if film["frames"]:
             sheet(film["frames"], name, folder)
 

@@ -26,8 +26,8 @@ final class ControlCheck: XCTestCase {
     func testMusic() {
         start()
         add("Узнать песню")
-        overMusic("виджет") { film("island-music", seconds: 6) { pressShazam() } }
-        overMusic("Пункт управления") {
+        overMusic("виджет", name: "widget") { pressShazam() }
+        overMusic("Пункт управления", name: "center") {
             openControlCenter()
             press("Узнать песню")
             pause(2)
@@ -253,6 +253,7 @@ final class ControlCheck: XCTestCase {
         let button = exact(label)
         if button.waitForExistence(timeout: 3) {
             button.tap()
+            pressed = Date()
             report("виджет: нажато «\(label)»")
             return
         }
@@ -262,6 +263,7 @@ final class ControlCheck: XCTestCase {
             return
         }
         widget.coordinate(withNormalizedOffset: place).tap()
+        pressed = Date()
         report("виджет: «\(label)» по подписи не нашлось, нажато место \(place) в \(widget.frame)")
     }
 
@@ -335,27 +337,31 @@ final class ControlCheck: XCTestCase {
 
     /// Музыка играет — нажимаем Shazam и ждём, ничего не трогая. Приложение получило нажатие, если кнопка на виджете
     /// переименовалась или на карточке уже песня
-    private func overMusic(_ place: String, _ press: () -> Void) {
+    private func overMusic(_ place: String, name: String, _ press: () -> Void) {
         showWidget()
         if !exact("Пауза").exists { pressWidget("Играть", at: Place.play) }
         let plays = wait { exact("Пауза").exists }
-        shot("music-playing")
-        let pressed = Date()
-        press()
+        shot("music-\(name)-playing")
         let isHere = { self.isListening || self.exact("Слушать").exists }
-        var hears = wait(45, until: isHere)
-        report("играет музыка — \(plays), Shazam (\(place)): \(hears ? "слушает через \(Int(Date().timeIntervalSince(pressed))) с" : "за 45 с не дошло"), приложение на экране — \(isAppOpen)")
-        shot("music-listening")
+        var hears = false
+        var after = 0
+        film("island-music-\(name)", seconds: 8) {
+            press()
+            hears = wait(45, until: isHere)
+            after = Int(Date().timeIntervalSince(pressed))
+        }
+        report("играет музыка — \(plays), Shazam (\(place)): \(hears ? "слушает через \(after) с" : "за 45 с не дошло"), приложение на экране — \(isAppOpen)")
+        shot("music-\(name)-listening")
         XCTAssertTrue(plays && hears && !isAppOpen, "\(place): пока играет своя музыка, Shazam не слушает или открыл приложение")
         if !hears {
             lock()
             hears = wait(30, until: isHere)
-            shot("music-locked")
+            shot("music-\(name)-locked")
             report("после блокировки: \(hears ? "слушает через \(Int(Date().timeIntervalSince(pressed))) с" : "тоже нет")")
             home()
         }
         let isFound = waitForSong()
-        shot("music-found")
+        shot("music-\(name)-found")
         showWidget()
         let isBack = wait { exact("Пауза").exists }
         report("нашёл — \(isFound), своя музыка играет дальше — \(isBack)")
@@ -526,6 +532,7 @@ final class ControlCheck: XCTestCase {
             return
         }
         control.tap()
+        pressed = Date()
         report("нажато «\(title)»")
     }
 
@@ -661,6 +668,8 @@ final class ControlCheck: XCTestCase {
 
     private let folder = ProcessInfo.processInfo.environment["SHOTS"].map { URL(fileURLWithPath: $0) }
     private let started = Date()
+    /// Когда в последний раз нажали кнопку на виджете или в Пункте управления
+    private var pressed = Date()
     private static var lines: [String] = []
 
     private func shot(_ name: String) {
