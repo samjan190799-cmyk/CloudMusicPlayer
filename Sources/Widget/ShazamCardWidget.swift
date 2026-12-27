@@ -117,10 +117,11 @@ struct ShazamCardModel {
 @available(iOS 17.0, *)
 private struct ShazamLockScreenCard: View {
     let card: ShazamCardModel
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let look = WidgetLook(scheme, accent: card.accent)
+        // Тёмная в любой теме, как и Dynamic Island: iOS иногда кладёт под текст тёмной темы фон светлой, и белых букв
+        // на нём не видно (https://developer.apple.com/forums/thread/849205)
+        let look = WidgetLook(.dark, accent: card.accent)
 
         VStack(spacing: 12) {
             HStack(spacing: 12) {
@@ -132,6 +133,7 @@ private struct ShazamLockScreenCard: View {
             ShazamCardBottom(card: card, look: look)
         }
         .padding(14)
+        .environment(\.colorScheme, .dark)
         .activityBackgroundTint(look.background)
         .activitySystemActionForegroundColor(look.text)
         .widgetURL(card.link)

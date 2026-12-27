@@ -308,6 +308,7 @@ enum QuickActions {
     static var isBusy: Bool { running + finishing + openings > 0 || answerWork != .invalid }
 
     private static func inBackground(telling outlet: ((AppRouter.Toast) -> Bool)? = nil, _ work: @MainActor () async -> Void) async {
+        let pressed = Date()
         running += 1
         router.messageOutlet = outlet ?? { answer($0) }
         await prepare()
@@ -315,6 +316,7 @@ enum QuickActions {
         running -= 1
         if running == 0 { router.messageOutlet = nil }
         await finish()
+        print("QuickActions: нажатие выполнено за \(String(format: "%.1f", Date().timeIntervalSince(pressed))) с")
     }
 
     /// Как только нажатие закончится, iOS перерисует виджет — новое состояние должно уже лежать в общей памяти
@@ -333,6 +335,7 @@ enum QuickActions {
 
     /// iOS могла запустить приложение только что или разбудить после долгого сна
     private static func prepare() async {
+        if #available(iOS 17.0, *) { ShazamCard.shared.clearLeft() }
         // Плеер возвращает очередь с прошлого раза и заканчивает это следующим шагом главного потока.
         // Прошлая ошибка к этому нажатию не относится
         player.playbackErrorMessage = nil

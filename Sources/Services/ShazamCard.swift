@@ -79,15 +79,17 @@ final class ShazamCard {
     /// а приложение тем временем закрывается. false — закрыться сейчас нельзя
     private func askAgain() -> Bool {
         guard #available(iOS 18.0, *), ShazamService.shared.permission == .granted, !HiddenLaunch.isWorking else { return false }
-        // Убрать карточку будет уже некому. «Мимолётную» iOS убирает сама, но на заблокированном iPhone её не видно:
-        // там — обычная, сразу законченная
-        let isLocked = !UIApplication.shared.isProtectedDataAvailable
-        guard show(Content(stage: .again), style: isLocked ? .standard : .transient) else { return false }
-        if isLocked {
-            end(.after(Date() + 120))
-        } else {
+        content = Content(stage: .again)
+        send(isNews: true)
+        if UIApplication.shared.isProtectedDataAvailable {
+            // Законченная карточка ушла бы из Dynamic Island сразу, и просьбу никто не прочёл бы. Эта останется и без
+            // приложения, пока не нажмут снова; иначе её уберёт следующий его запуск (`clearLeft`). «Мимолётную»,
+            // которая исчезает сама, приложению в фоне iOS показать не даёт
             activity = nil
             enqueue { [weak self] in await self?.sleep() }
+        } else {
+            // На заблокированном iPhone Dynamic Island нет, а с экрана блокировки законченная карточка уйдёт сама
+            end(.after(Date() + 120))
         }
         HiddenLaunch.closeForNextPress()
         return true
@@ -162,8 +164,10 @@ final class ShazamCard {
     }
 
     /// Карточку ещё можно обновить
-    var isAlive: Bool {
-        activity?.activityState == .active || activity?.activityState == .stale
+    var isAlive: Bool { activity.map(Self.isAlive) ?? false }
+
+    private nonisolated static func isAlive(_ card: Activity<ShazamActivityAttributes>) -> Bool {
+        card.activityState == .active || card.activityState == .stale
     }
 
     /// Карточка на экране, или последнее её обновление ещё не ушло
@@ -192,39 +196,58 @@ final class ShazamCard {
     func appOpened() -> Bool {
         guard !ShazamService.shared.isListening else { return activity != nil && content.stage == .listening }
         ShazamService.shared.releaseSound()
-        // Звала открыть приложение или нажать ещё раз — его открыли; «слушает», а слушать уже некому
-        clear(Self.cards.filter { [.again, .trouble, .listening].contains($0.content.state.stage) })
+        // Звала открыть приложение — его открыли
+        if isAlive, Self.isOver(content) { remove() }
+        clearLeft()
         return false
+    }
+
+    /// Убрать карточки, пережившие своё приложение: его закрыли посреди записи, или оно закрылось само, попросив нажать
+    /// ещё раз. Кроме нового его запуска, сделать это некому. Список спрашиваем не в главном потоке: изредка iOS отвечает
+    /// нескоро, и приложение на экране замерло бы (https://developer.apple.com/forums/thread/807187)
+    func clearLeft() {
+        Task.detached(priority: .userInitiated) {
+            let cards = Self.cards
+            await self.clearOver(cards)
+        }
+    }
+
+    private func clearOver(_ cards: [Activity<ShazamActivityAttributes>]) {
+        clear(cards.filter { $0.id != activity?.id && Self.isOver($0.content.state) })
+    }
+
+    /// Зовёт в приложение или просит нажать ещё раз, а сделали другое; «слушает», а слушать уже некому
+    private nonisolated static func isOver(_ content: Content) -> Bool {
+        [.again, .trouble, .listening].contains(content.stage)
     }
 
     // MARK: Показ
 
-    private static var cards: [Activity<ShazamActivityAttributes>] { Activity<ShazamActivityAttributes>.activities }
+    private nonisolated static var cards: [Activity<ShazamActivityAttributes>] { Activity<ShazamActivityAttributes>.activities }
 
     /// Новая карточка; прошлые исчезают. Не вышло — всё остаётся как было
-    private func show(_ new: Content, style: ActivityStyle = .standard) -> Bool {
+    private func show(_ new: Content) -> Bool {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             AppDiagnostics.shared.remember("Shazam: в фоне слушать нельзя, «Эфир активности» для приложения выключен в настройках iPhone")
             return false
         }
         let old = Self.cards
+        let card: Activity<ShazamActivityAttributes>
         do {
-            let look = ShazamActivityAttributes(accent: AccentTheme.current.shared)
-            let card: Activity<ShazamActivityAttributes>
-            if #available(iOS 18.0, *) {
-                card = try Activity.request(attributes: look, content: pack(new), pushType: nil, style: style)
-            } else {
-                card = try Activity.request(attributes: look, content: pack(new), pushType: nil)
-            }
-            leaving?.cancel()
-            content = new
-            activity = card
-            watch(card)
+            card = try Activity.request(attributes: ShazamActivityAttributes(accent: AccentTheme.current.shared), content: pack(new), pushType: nil)
         } catch {
             AppDiagnostics.shared.remember("Shazam: карточка не показалась (\(error.localizedDescription))")
-            return false
+            // Пока на экране прошлая, новую приложению в фоне iOS даёт не всегда (https://developer.apple.com/forums/thread/738603),
+            // зато прошлую можно обновить
+            guard let left = old.last(where: Self.isAlive) else { return false }
+            card = left
         }
-        clear(old)
+        leaving?.cancel()
+        content = new
+        activity = card
+        watch(card)
+        if old.contains(where: { $0.id == card.id }) { send() }
+        clear(old.filter { $0.id != card.id })
         return true
     }
 
