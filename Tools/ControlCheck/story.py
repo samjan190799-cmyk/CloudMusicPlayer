@@ -21,7 +21,7 @@ PRESS = " OR ".join((
     'eventMessage CONTAINS "RecognizeSongIntent"', 'eventMessage CONTAINS "AudioRecording"',
     '(process == "CloudMusicPlayer" AND (subsystem CONTAINS[c] "audio" OR subsystem CONTAINS[c] "activity"))',
 ))
-NOISE = re.compile(r"BoardServices:XPCErrors| duetexpertd\[| siriactionsd\[| spotlight")
+NOISE = re.compile(r"BoardServices:XPCErrors| duetexpertd\[| spotlight|<compose failure|rename power assertion")
 
 
 def run(*command, seconds=60):
@@ -83,11 +83,14 @@ def handing(device, told, lines):
         show(f"iOS о нажатии: {what} в {at:%H:%M:%S}", [line for line in found if line[:2] == "20" and not NOISE.search(line)], 220)
 
 
-def crashes():
+def crashes(name):
     reports = pathlib.Path.home() / "Library/Logs/DiagnosticReports"
     fresh = [f for f in reports.glob("*.ips") if time.time() - f.stat().st_mtime < 3600]
-    say(f"--- сбои: {len(fresh)}")
-    for file in sorted(fresh, key=lambda f: f.stat().st_mtime)[-6:]:
+    ours = [f for f in fresh if f.name.startswith(name)]
+    # Служебные программы самого симулятора падают и без нас
+    others = sorted({f.name.split("-20")[0] for f in fresh if f not in ours})
+    say(f"--- сбои: {len(ours)}, у других программ {len(fresh) - len(ours)}: {', '.join(others) or 'нет'}")
+    for file in sorted(ours, key=lambda f: f.stat().st_mtime)[-6:]:
         say(file.name)
         try:
             body = json.loads(file.read_text(encoding="utf-8", errors="replace").split("\n", 1)[1])
@@ -122,7 +125,7 @@ def main():
     lines = []
     for part in (
         lambda: lines.extend(journal(device, bundle)),
-        crashes,
+        lambda: crashes(app.stem),
         lambda: handing(device, told.read_text(encoding="utf-8"), lines),
         lambda: system(device, bundle),
     ):

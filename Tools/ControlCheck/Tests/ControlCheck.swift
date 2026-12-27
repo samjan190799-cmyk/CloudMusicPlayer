@@ -181,9 +181,7 @@ final class ControlCheck: XCTestCase {
             XCTFail("в списке виджетов нет поиска")
             return
         }
-        search.tap()
-        search.typeText("CloudPlayer")
-        pause(3)
+        type("CloudPlayer", in: search)
         shot("widget-search")
         list("widget-search")
         // То же слово стоит в самом поиске и в подсказках клавиатуры, а строка списка — между ними
@@ -220,9 +218,22 @@ final class ControlCheck: XCTestCase {
         springboard.searchFields.allElementsBoundByIndex.first { $0.isHittable }
     }
 
-    /// Виджет на экране. У того, что на другой странице, места нет — одни нули
+    /// Клавиатура выезжает не сразу, а iOS 18 подменяет при этом и само поле: набираем там, где курсор
+    private func type(_ text: String, in field: XCUIElement) {
+        field.tap()
+        if !springboard.keyboards.firstMatch.waitForExistence(timeout: 8) {
+            searchField?.tap()
+            pause(3)
+        }
+        springboard.typeText(text)
+        pause(3)
+    }
+
+    /// Виджет на экране. У того, что на другой странице, места нет — одни нули, а в iOS 27 оно за краем
     private var placed: XCUIElement? {
-        springboard.icons.matching(NSPredicate(format: "label CONTAINS[c] 'CloudPlayer'")).allElementsBoundByIndex.first { $0.frame.width > 200 }
+        let screen = springboard.frame
+        return springboard.icons.matching(NSPredicate(format: "label CONTAINS[c] 'CloudPlayer'")).allElementsBoundByIndex
+            .first { $0.frame.width > 200 && screen.contains($0.frame) }
     }
 
     /// Виджет встаёт на ту страницу экрана «Домой», где значок приложения, а кнопка «Домой» возвращает на первую
@@ -492,9 +503,7 @@ final class ControlCheck: XCTestCase {
         gallery.tap()
         pause(3)
         if wait(6, until: { searchField != nil }), let search = searchField {
-            search.tap()
-            search.typeText("CloudPlayer")
-            pause(3)
+            type("CloudPlayer", in: search)
         }
         shot("control-gallery")
         let control = element(title)
