@@ -1,31 +1,11 @@
 name: Prepare the Xcode project
 description: XcodeGen, самый новый Xcode (не бета) и проект из project.yml
 
-inputs:
-  shared-homebrew:
-    description: Взять XcodeGen из запаса, общего с остальными проверками. Он собран на macos-15, другим Mac не подойдёт
-    default: 'true'
-
 runs:
   using: composite
   steps:
-    - name: Cache Homebrew
-      id: cache-homebrew
-      if: inputs.shared-homebrew == 'true'
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/Library/Caches/Homebrew
-          /opt/homebrew/Cellar
-          /opt/homebrew/bin/xcodegen
-        key: ${{ runner.os }}-homebrew-xcodegen
-
     - name: Install XcodeGen
-      if: steps.cache-homebrew.outputs.cache-hit != 'true'
-      shell: bash
-      run: |
-        brew update
-        brew install xcodegen
+      uses: ./.github/actions/install-xcodegen
 
     - name: Select Latest Xcode
       shell: bash

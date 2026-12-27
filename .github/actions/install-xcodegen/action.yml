@@ -1,0 +1,36 @@
+name: Install XcodeGen
+description: XcodeGen из запаса, а если для этого Mac его ещё нет — из Homebrew
+
+runs:
+  using: composite
+  steps:
+    # Запас у каждого вида Mac свой: программа для Apple Silicon на Intel не запустится. Готовых программ для Intel
+    # Homebrew больше не выпускает, и там XcodeGen 7 минут собирается из исходников
+    - name: Look at this Mac
+      id: mac
+      shell: bash
+      run: |
+        echo "kind=$(uname -m)-macos$(sw_vers -productVersion | cut -d. -f1)" >> "$GITHUB_OUTPUT"
+        echo "brew=$(brew --prefix)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore XcodeGen
+      id: xcodegen
+      uses: actions/cache@v4
+      with:
+        # share — настройки проекта по умолчанию: XcodeGen ищет их рядом с собой и без них молча обходится
+        path: |
+          ${{ steps.mac.outputs.brew }}/Cellar/xcodegen
+          ${{ steps.mac.outputs.brew }}/bin/xcodegen
+          ${{ steps.mac.outputs.brew }}/share/xcodegen
+        key: xcodegen-${{ steps.mac.outputs.kind }}
+
+    - name: Install XcodeGen
+      if: steps.xcodegen.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        brew update
+        brew install xcodegen
+
+    - name: XcodeGen version
+      shell: bash
+      run: xcodegen --version

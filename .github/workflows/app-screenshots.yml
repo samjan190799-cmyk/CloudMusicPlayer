@@ -111,8 +111,6 @@ jobs:
 
       - name: Prepare the project
         uses: ./.github/actions/prepare-project
-        with:
-          shared-homebrew: ${{ matrix.run.ios != '27' }}
 
       - name: Pick iPhone Simulator
         id: sim
