@@ -1,0 +1,60 @@
+package com.samvel.cloudmusicplayer.core
+
+import java.util.concurrent.ConcurrentHashMap
+
+/** Мелкие значения между запусками: на телефоне — SharedPreferences, в проверках — память */
+interface Prefs {
+    fun get(key: String): String?
+    fun put(key: String, value: String?)
+
+    fun long(key: String): Long? = get(key)?.toLongOrNull()
+    fun int(key: String): Int? = get(key)?.toIntOrNull()
+    fun bool(key: String, default: Boolean): Boolean = get(key)?.toBooleanStrictOrNull() ?: default
+}
+
+/** Файлы приложения. `cache` — то, что система вправе стереть */
+interface Files {
+    fun read(name: String, cache: Boolean = false): String?
+    fun write(name: String, text: String, cache: Boolean = false)
+    fun delete(name: String, cache: Boolean = false)
+}
+
+/** Исполнитель JavaScript: на телефоне — V8 из системного WebView, в проверках — Node */
+interface JsEngine {
+    /** Открыть чистое окружение, где потом живут загруженные функции */
+    suspend fun open(): JsSession
+}
+
+interface JsSession {
+    /** Положить большой текст в глобальную переменную (без экранирования в коде) */
+    suspend fun set(name: String, value: String)
+    /** Выполнить код и вернуть его значение строкой */
+    suspend fun eval(code: String): String?
+    fun close()
+}
+
+/** Всё, что логике нужно от телефона. Заполняется один раз при запуске */
+object Core {
+    @Volatile var prefs: Prefs = MemoryPrefs()
+    @Volatile var files: Files = MemoryFiles()
+    @Volatile var js: JsEngine? = null
+    @Volatile var logger: (String) -> Unit = { println(it) }
+
+    fun log(text: String) = logger(text)
+    fun now(): Long = System.currentTimeMillis()
+}
+
+class MemoryPrefs : Prefs {
+    private val values = ConcurrentHashMap<String, String>()
+    override fun get(key: String): String? = values[key]
+    override fun put(key: String, value: String?) {
+        if (value == null) values.remove(key) else values[key] = value
+    }
+}
+
+class MemoryFiles : Files {
+    private val values = ConcurrentHashMap<String, String>()
+    override fun read(name: String, cache: Boolean): String? = values[name]
+    override fun write(name: String, text: String, cache: Boolean) { values[name] = text }
+    override fun delete(name: String, cache: Boolean) { values.remove(name) }
+}

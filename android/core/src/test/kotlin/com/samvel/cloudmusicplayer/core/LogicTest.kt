@@ -1,0 +1,122 @@
+package com.samvel.cloudmusicplayer.core
+
+import java.util.Calendar
+import java.util.GregorianCalendar
+import kotlin.random.Random
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** Логика без сети */
+class LogicTest {
+    @Before fun clean() {
+        Core.prefs = MemoryPrefs()
+        Core.files = MemoryFiles()
+        listOf(Library.favorites, Library.dislikes, Library.history).forEach { saved -> @Suppress("UNCHECKED_CAST") (saved as Library.Saved<Any>).update { emptyList() } }
+        Library.notes.update { emptyList() }
+        Library.follows.update { emptyList() }
+        Library.load()
+    }
+
+    private fun song(id: String, title: String, artist: String, seconds: Int = 200) = Song(id, title, artist, seconds = seconds)
+
+    @Test fun `подписи роликов`() {
+        fun shown(title: String, channel: String) = RadioSongs.name(Video("abcdefghijk", title, channel, 200)).let { "${it.artist} | ${it.title}" }
+        assertEquals("Rammstein | Sonne", shown("Rammstein - Sonne (Official Video)", "Rammstein Official"))
+        assertEquals("Eminem | Without Me", shown("Without Me", "Eminem - Topic"))
+        assertEquals("Shakira | Antologia", shown("Shakira- Antologia", "Подборка"))
+        assertEquals("Михаил Шуфутинский | Третье сентября", shown("Михаил Шуфутинский «Третье сентября»", "Шансон ТВ"))
+        assertEquals("Linkin Park | Numb", shown("Numb – Linkin Park", "Linkin Park"))
+    }
+
+    @Test fun `ссылки YouTube`() {
+        assertEquals(PastedLink.Watch("jNQXAC9IVRw", null), PastedLink.find("https://youtu.be/jNQXAC9IVRw?si=abc"))
+        assertEquals(PastedLink.Watch("jNQXAC9IVRw", "VLPL123"), PastedLink.find("Послушай: www.youtube.com/watch?v=jNQXAC9IVRw&list=PL123&index=2!"))
+        assertEquals(PastedLink.Watch("jNQXAC9IVRw", null), PastedLink.find("https://music.youtube.com/watch?v=jNQXAC9IVRw&list=RDAMVMjNQXAC9IVRw"))
+        assertEquals(PastedLink.Watch("jNQXAC9IVRw", null), PastedLink.find("https://youtube.com/shorts/jNQXAC9IVRw?feature=share"))
+        assertEquals(PastedLink.Playlist("VLOLAK5uy_abc"), PastedLink.find("https://music.youtube.com/playlist?list=OLAK5uy_abc&si=x"))
+        assertEquals(PastedLink.Album("MPREb_abc"), PastedLink.find("https://music.youtube.com/browse/MPREb_abc"))
+        assertEquals(PastedLink.Channel("UCabc"), PastedLink.find("https://www.youtube.com/channel/UCabc"))
+        assertEquals(PastedLink.Personal, PastedLink.find("https://www.youtube.com/playlist?list=WL"))
+        assertTrue(PastedLink.find("https://www.youtube.com/@zivert") is PastedLink.Page)
+        assertNull(PastedLink.find("https://notyoutube.com/watch?v=jNQXAC9IVRw"))
+        assertNull(PastedLink.find("https://youtube.com.ru/watch?v=jNQXAC9IVRw"))
+        assertTrue(PastedLink.mentionsYouTube("https://www.youtube.com/feed/subscriptions"))
+    }
+
+    @Test fun `одна и та же песня`() {
+        assertTrue(SongSet.same(song("1", "На дне (feat. Егор Крид)", "Zivert"), song("yt:x", "На дне", "Zivert - Topic")))
+        assertFalse(SongSet.same(song("1", "ЯТЛ", "Zivert"), song("2", "ЯТЛ (Remix)", "Zivert")))
+        assertFalse(SongSet.same(song("1", "Track 01", "YouTube"), song("2", "Track 01", "YouTube")))
+    }
+
+    @Test fun `избранное и не нравится`() {
+        val song = song("1", "ЯТЛ", "Zivert")
+        assertTrue(Library.toggleFavorite(song))
+        assertTrue(Library.isFavorite(song("dz:5", "ЯТЛ", "Zivert")))
+        Library.dislike(song)
+        assertFalse(Library.isFavorite(song))
+        assertFalse(Library.isWelcome(song("yt:q", "ЯТЛ", "Zivert")))
+        assertTrue(Library.undoDislike(song))
+        assertTrue(Library.isFavorite(song))
+        assertEquals(1, Library.addFavorites(listOf(song, song("2", "Life", "Zivert"), song("3", "Life", "Zivert"))))
+    }
+
+    @Test fun `не включай исполнителя`() {
+        assertTrue(Library.remember(Note("Не включать Мота", "Мот", opinion = Note.Opinion.Ban)))
+        assertFalse(Library.remember(Note("Не включать Мота", "Мот", opinion = Note.Opinion.Ban)))
+        assertFalse(Library.isWelcome(song("1", "Капкан", "Artik & Asti, Мот")))
+        assertTrue(Library.isWelcome(song("1", "Life", "Zivert")))
+        assertEquals(0.0, Library.opinions().weight(Names.artistKey("Мот")), 0.0)
+    }
+
+    @Test fun `жанр на русских станциях`() {
+        val pop = RadioStations.genres.first { it.id == "rrupop" }
+        val rap = RadioStations.genres.first { it.id == "rrurap" }
+        assertFalse(RadioGuard.fits(song("1", "In Da Club", "50 Cent"), pop))
+        assertFalse(RadioGuard.fits(song("1", "In Da Club (перевод)", "50 Cent"), pop))
+        assertTrue(RadioGuard.fits(song("1", "ЯТЛ", "Zivert"), pop))
+        assertFalse(RadioGuard.fits(song("1", "Ice Baby", "Гуф"), pop))
+        assertTrue(RadioGuard.fits(song("1", "Ice Baby", "Гуф"), rap))
+        assertTrue(RadioGuard.fits(song("1", "Gimme The Loot", "Big Baby Tape"), rap))
+        val world = RadioStations.genres.first { it.id == "g14" }
+        assertFalse(RadioGuard.fits(song("1", "ЯТЛ", "Zivert"), world))
+        assertFalse(RadioGuard.fits(Video("a", "BTS (방탄소년단) 'SWIM' Official MV", "HYBE LABELS", 200), world, isChecked = false))
+        assertFalse(RadioGuard.isHolidaySeason(GregorianCalendar(2026, Calendar.JULY, 1)))
+        assertTrue(RadioGuard.isHolidaySeason(GregorianCalendar(2026, Calendar.DECEMBER, 27)))
+        assertTrue(RadioStations.curated("g18").size > 10 && RadioStations.seeds("rrupop").size > 10)
+    }
+
+    @Test fun `план радио не повторяется и слушает отметки`() {
+        val mix = RadioMix(RadioMemory(), hidesExplicit = true, random = Random(7))
+        fun source(id: String, from: Int, kind: RadioMix.Kind = RadioMix.Kind.Station) =
+            RadioMix.Source(id, kind, (from until from + 60).map { RadioMix.Item(song("s$it", "Песня $it", "Исполнитель${'a' + it % 25}")) })
+        mix.add(source("A", 0)); mix.add(source("B", 60)); mix.add(source("RDx", 120, RadioMix.Kind.Liked))
+        val heard = mutableListOf<Song>()
+        repeat(12) {
+            val next = mix.take(10, heard.takeLast(1).map { RadioMix.artistKey(it.artist) }) { 1.0 }
+            assertEquals(10, next.size)
+            next.forEach(mix::hear)
+            heard += next
+        }
+        assertEquals("повторов быть не должно", 120, heard.map { it.id }.toSet().size)
+        assertTrue("исполнитель не подряд", heard.zipWithNext().none { (a, b) -> a.artist == b.artist })
+        val bad = heard.first()
+        mix.dislike(bad)
+        repeat(20) { assertFalse(bad.id in mix.take(5, emptyList()) { 1.0 }.map { it.id }) }
+    }
+
+    @Test fun `выбор записи`() {
+        val wanted = song("1", "ЯТЛ", "Zivert", 199)
+        val videos = listOf(
+            Video("1", "Zivert - ЯТЛ (Live)", "Zivert", 240), Video("2", "Zivert – ЯТЛ | Караоке", "Karaoke", 199),
+            Video("3", "Zivert - ЯТЛ (Official Video)", "Zivert", 215), Video("4", "ЯТЛ", "Zivert - Topic", 200), Video("5", "Zivert - ЯТЛ 1 час", "Hour", 3600),
+        )
+        assertEquals("4", SoundFinder.strictMatch(videos, wanted)?.id)
+        assertEquals("3", SoundFinder.strictMatch(videos.filter { it.id != "4" }, wanted)?.id)
+        assertNull(SoundFinder.strictMatch(videos.take(2), wanted))
+    }
+}
