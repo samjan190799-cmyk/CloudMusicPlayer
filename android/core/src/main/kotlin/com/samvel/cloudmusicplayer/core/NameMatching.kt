@@ -130,6 +130,17 @@ object NameMatching {
         return result.toString()
     }
 
+    /**
+     * То же, но и для коротких имён, у которых согласных слишком мало («JONY», «Нюша» и «NYUSHA»): такие ищем
+     * целыми словами, с гласными
+     */
+    fun mentions(text: String, name: String): Boolean {
+        if (contains(text, name)) return true
+        val wanted = name.words().map(::spelling)
+        if (wanted.sumOf { it.length } < 3) return false
+        return text.words().map(::spelling).windowed(wanted.size).any { it == wanted }
+    }
+
     /** В тексте (подпись ролика, канал) встречается имя `wanted` — с точностью до транслита */
     fun contains(text: String, wanted: String, minLength: Int = 3): Boolean {
         val key = skeleton(wanted)

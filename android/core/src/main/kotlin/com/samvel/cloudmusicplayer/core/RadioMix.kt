@@ -39,6 +39,7 @@ object RadioSongs {
     private val looseDash = Regex("""^(.{2,}?)(?:\s[-–—]|[-–—]\s)\s*(.{2,})$""")
     /** «ILLIT (아일릿) 'It’s Me' Official MV», «Михаил Шуфутинский «Третье сентября»»: исполнитель, потом название в кавычках */
     private val quoted = Regex("""^([^'‘"“«(\[]{2,}?)\s*(?:[(\[][^)\]]*[)\]]\s*)?\s['‘"“«](.{2,}?)['’"”»](?=\s|$|[(\[])""")
+    private val brackets = Regex("""\([^()]*\)|\[[^\[\]]*]""")
     private val dashes = listOf(" - ", " – ", " — ", " -- ")
 
     /** Исполнитель и название из заголовка ролика. Когда в заголовке их не разделить, исполнитель — канал */
@@ -46,7 +47,9 @@ object RadioSongs {
         val title = video.title
         // На автоматическом канале исполнителя («… - Topic») в заголовке только название
         if (video.channel.endsWith(" - Topic")) return video.display
-        if (dashes.any { it in title }) {
+        // Тире внутри скобок — не между исполнителем и песней: «Chief Keef "Faneto" (WSHH Exclusive - Official Music Video)»
+        val bare = brackets.replace(title, " ")
+        if (dashes.any { it in bare }) {
             // Канал бывает чужой (лейбл, подборка), поэтому исполнителя берём из заголовка
             val shown = SongText.display(title, "YouTube")
             val channel = Names.artistKey(video.channel)
@@ -54,7 +57,7 @@ object RadioSongs {
             return if (isReversed) SongText.display(shown.artist, shown.title) else shown
         }
         for (regex in listOf(quoted, looseDash)) {
-            val match = regex.find(title) ?: continue
+            val match = regex.find(title) ?: regex.find(bare.trim()) ?: continue
             return SongText.display("${match.groupValues[1]} - ${match.groupValues[2]}", "YouTube")
         }
         return video.display

@@ -3,6 +3,8 @@ package com.samvel.cloudmusicplayer.core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -27,7 +29,7 @@ class LiveTest {
         Polite.install()
     }
 
-    private fun only(name: String) = assumeTrue(System.getProperty("only").let { it == null || it == name })
+    private fun only(name: String) = assumeTrue(System.getProperty("only").let { it == null || name in it.split(",") })
 
     /** Очередь, в которой песни «играют» по команде */
     class FakeDeck : Deck {
@@ -52,6 +54,18 @@ class LiveTest {
         assertTrue(page.songs.size > 10 && page.albums.isNotEmpty() && page.similar.isNotEmpty())
         val album = Catalog.album(page.albums.first { it.count != 1 }.id)
         println("альбом: ${album?.item?.title} — ${album?.songs?.size} песен, ${album?.note}")
+    }
+
+    @Test fun captions() = runBlocking {
+        only("captions")
+        val songs = listOf(
+            "Kendrick Lamar" to "Not Like Us", "Eminem" to "Godzilla ft. Juice WRLD", "Gunna" to "wgft (feat. Burna Boy)", "POP SMOKE" to "DIOR",
+            "Mac Miller" to "Self Care", "King Von" to "Crazy Story", "JONY" to "Небесные розы", "Макс Барских" to "Туманы", "NYUSHA / НЮША" to "Цунами",
+            "Ханна" to "Музыка звучит", "Lil Uzi Vert" to "XO Tour Llif3", "ARTIK & ASTI" to "Под гипнозом", "LOBODA" to "Родной",
+        ).map { (artist, title) -> Song.youTube("x", title, artist, 0) }
+        val found = songs.map { song -> async(Dispatchers.Default) { song to Catalog.caption(song) } }.awaitAll()
+        for ((song, caption) in found) println("${song.artist} — ${song.title} → ${caption?.let { "${it.artist} — ${it.title}, ${it.album}" }}")
+        assertTrue(found.count { it.second != null } >= songs.size - 2)
     }
 
     @Test fun sound() = runBlocking {

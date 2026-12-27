@@ -29,6 +29,9 @@ class LogicTest {
         assertEquals("Eminem | Without Me", shown("Without Me", "Eminem - Topic"))
         assertEquals("Shakira | Antologia", shown("Shakira- Antologia", "Подборка"))
         assertEquals("Михаил Шуфутинский | Третье сентября", shown("Михаил Шуфутинский «Третье сентября»", "Шансон ТВ"))
+        assertEquals("Enrasta | Джованна", shown("Enrasta - Джованна | Премьера клипа 2022", "Enrasta"))
+        assertEquals("КУЧЕР & JANAGA | По щекам слёзы", shown("КУЧЕР & JANAGA - По щекам слёзы | Mood Video", "Лейбл"))
+        assertEquals("Chief Keef | Faneto", shown("Chief Keef \"Faneto\" (WSHH Exclusive - Official Music Video)", "WORLDSTARHIPHOP"))
         assertEquals("Linkin Park | Numb", shown("Numb – Linkin Park", "Linkin Park"))
     }
 

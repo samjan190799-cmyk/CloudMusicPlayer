@@ -74,6 +74,8 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
     /** Песни, которым только что поставили ♥: загрузить похожее (номера роликов) */
     private val newLikes = ArrayDeque<String>()
     private var needsNewPlan = false
+    /** Пока план подбирался, песня могла уже прозвучать: второй раз подряд она не нужна */
+    private var lastHeard = emptyList<String>()
     private var isClosed = false
 
     init {
@@ -119,6 +121,7 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
 
     override fun songStarted(song: Song) {
         mix.hear(song)
+        lastHeard = (lastHeard + song.key).takeLast(10)
         remember()
         if (hasOldPlan) replan()
     }
@@ -197,7 +200,7 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
 
     private suspend fun addSongs(): Boolean {
         if (mix.freshCount < 30) loadMore()
-        val songs = nextSongs(PORTION, artists(deck.upcoming))
+        val songs = nextSongs(PORTION, artists(deck.upcoming)).filter { it.key !in lastHeard }
         if (!isPlaying || songs.isEmpty()) { mix.release(songs); return false }
         deck.append(songs, context)
         return true
@@ -208,7 +211,7 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
         val old = deck.upcoming
         mix.release(old)
         if (mix.freshCount < 30) loadMore()
-        val songs = nextSongs(PORTION, artists(emptyList()), source)
+        val songs = nextSongs(PORTION, artists(emptyList()), source).filter { it.key !in lastHeard }
         if (!isPlaying) return
         if (songs.isEmpty()) { mix.reserve(old); return }
         deck.replaceUpcoming(songs, context)

@@ -30,9 +30,12 @@ object Names {
 
     fun songKey(artist: String, title: String): String = artistKey(artist) + "|" + titleKey(title)
 
+    private val guests = rx("""\s(?:feat|ft|featuring|при участии)\b.*$""")
+
     fun titleKey(title: String): String {
         val bracket = title.indexOfFirst { it == '(' || it == '[' }
-        return NameMatching.normalized(if (bracket > 0) title.substring(0, bracket) else title)
+        val main = guests.replace(if (bracket > 0) title.substring(0, bracket) else title, "")
+        return NameMatching.normalized(main)
     }
 
     private val keys = ConcurrentHashMap<String, String>()

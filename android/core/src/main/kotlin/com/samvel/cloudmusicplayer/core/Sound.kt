@@ -165,7 +165,7 @@ object SoundFinder {
             val isTitle = title.isNotEmpty() && (title == wantedTitle || title.startsWith(wantedTitle) || wantedTitle.startsWith(title) ||
                 wantedTitle in NameMatching.normalized(video.title)) ||
                 NameMatching.titlesAlike(shown.title, song.title) || NameMatching.titlesAlike(video.title, song.title)
-            isTitle && (wantedArtist.isEmpty() || wantedArtist in artist || NameMatching.contains(names, primary))
+            isTitle && (wantedArtist.isEmpty() || wantedArtist in artist || NameMatching.mentions(names, primary))
         }
         // Ремикс, караоке и акустика — другая запись: берём, только если самой песни нет
         val marks = TrackQuality.recordingMarks(song.title)
@@ -209,7 +209,7 @@ object SoundFinder {
         }
         fun isArtist(video: Video): Boolean {
             val names = "${video.display.artist} ${video.channel}"
-            return wantedArtist.isEmpty() || wantedArtist in NameMatching.normalized(names) || NameMatching.contains(names, primary)
+            return wantedArtist.isEmpty() || wantedArtist in NameMatching.normalized(names) || NameMatching.mentions(names, primary)
         }
         // Похожее название у другого исполнителя («Не виновен, но прости») берём, только если совпадает длина
         val titled = candidates.firstOrNull { isTitle(it) && isArtist(it) && (gap(it) ?: 0) <= 20 }

@@ -36,8 +36,18 @@ object SongText {
         return result
     }
 
+    /** «Имя - Песня | Премьера клипа 2022», «Имя - Песня // Лейбл»: после черты — уже не название */
+    private val tail = Regex("""\s+(?:\||//|•)\s+.*$""")
+    private val noiseWord = rx("""\b(official|video|audio|lyric|visuali[sz]er|клип|премьера|видео|текст|mood|hd|4k|mv|hq|new|новинка|20[12]\d)""")
+
+    private fun withoutTail(title: String): String {
+        val found = tail.find(title)?.takeIf { it.range.first >= 2 } ?: return title
+        val left = title.substring(0, found.range.first)
+        return if (separators.any { it in left } || noiseWord.containsMatchIn(found.value)) left else title
+    }
+
     private fun compute(rawTitle: String, rawArtist: String?): Name {
-        var title = stripExtension(rawTitle).trim()
+        var title = withoutTail(stripExtension(rawTitle).trim())
         var artist = cleanArtist(rawArtist ?: "")
         val isPlaceholder = artist.lower() in placeholders
 
