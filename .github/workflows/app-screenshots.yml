@@ -6,7 +6,8 @@ name: App Screenshots (iOS Simulator)
 # (между строками SHOT-BEGIN/SHOT-END), чтобы их можно было получить и без доступа к артефактам.
 # Сам по себе при пушах не запускается (по просьбе владельца) — только вручную.
 # what = controls: вместо обхода экранов симулятор ставит наш виджет и кнопки Пункта управления, нажимает их
-# и снимает карточку Shazam в Dynamic Island и на экране блокировки (Tools/ControlCheck)
+# и снимает карточку Shazam в Dynamic Island и на экране блокировки (Tools/ControlCheck). Приложение собирается один раз,
+# тем же Xcode, что и для TestFlight, а проверяется сразу на нескольких iOS
 on:
   workflow_dispatch:
     inputs:
@@ -20,16 +21,74 @@ permissions:
   contents: read
 
 jobs:
+  app:
+    name: Build the app
+    if: inputs.what == 'controls'
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      key: ${{ steps.app.outputs.cache-primary-key }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      # Код приложения не менялся — берём готовую сборку: так проверку можно быстро повторить
+      - name: Look for the built app
+        id: app
+        uses: actions/cache/restore@v4
+        with:
+          path: build/Build/Products/Release-iphonesimulator/CloudMusicPlayer.app
+          key: app-controls-Release-${{ hashFiles('Sources/**', 'project.yml') }}
+          lookup-only: true
+
+      - name: Prepare the project
+        if: steps.app.outputs.cache-hit != 'true'
+        uses: ./.github/actions/prepare-project
+
+      - name: Build for Simulator
+        if: steps.app.outputs.cache-hit != 'true'
+        run: |
+          set +e
+          # Подписываем как Xcode при запуске в симуляторе («для этого компьютера», без аккаунта)
+          xcodebuild \
+            -project CloudMusicPlayer.xcodeproj \
+            -scheme CloudMusicPlayer \
+            -configuration Release \
+            ARCHS=arm64 \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            build > build_log.txt 2>&1
+          STATUS=$?
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" build_log.txt | head -60
+          exit $STATUS
+
+      # Кнопки и команды iOS узнаёт не из кода, а из описания, которое сборка кладёт рядом с программой
+      - name: Check shortcuts and controls metadata
+        if: steps.app.outputs.cache-hit != 'true'
+        run: python3 Tools/CI/check_intents.py build/Build/Products/Release-iphonesimulator/CloudMusicPlayer.app
+
+      - name: Keep the built app
+        if: steps.app.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/Build/Products/Release-iphonesimulator/CloudMusicPlayer.app
+          key: ${{ steps.app.outputs.cache-primary-key }}
+
   screenshots:
     name: ${{ matrix.run.part || 'tour' }}, ${{ matrix.run.ios && format('iOS {0}', matrix.run.ios) || 'newest iOS' }}
-    runs-on: macos-15
-    timeout-minutes: 45
+    needs: app
+    # Для обхода экранов отдельной сборки нет, а если её не вышло взять готовой — соберём здесь
+    if: ${{ !cancelled() && needs.app.result != 'failure' }}
+    runs-on: ${{ matrix.run.ios == '27' && 'xcode-27' || 'macos-15' }}
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        # Кнопки проверяем двумя половинами сразу, на новой iOS и на iOS 18: там система рисует проще,
-        # и медленный Mac успевает показать карточку Shazam вовремя
-        run: ${{ fromJSON(inputs.what == 'controls' && '[{"part":"testCard"},{"part":"testLaunch"},{"part":"testCard","ios":"18"},{"part":"testLaunch","ios":"18"}]' || '[{"part":""}]') }}
+        # Кнопки проверяем по частям на нескольких Mac сразу. Прежде всего на iOS 27: она стоит у владельца
+        run: ${{ fromJSON(inputs.what == 'controls' && '[{"part":"testCard","ios":"27"},{"part":"testLaunch","ios":"27"},{"part":"testMusic","ios":"27"},{"part":"testLaunch","ios":"26"},{"part":"testMusic","ios":"26"},{"part":"testCard","ios":"18"}]' || '[{"part":""}]') }}
     env:
       # Пункт управления проверяем на такой же сборке, как в TestFlight: у других приложений список кнопок
       # падал только с ней (https://developer.apple.com/forums/thread/763924)
@@ -39,30 +98,10 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Cache Homebrew
-        id: cache-homebrew
-        uses: actions/cache@v4
+      - name: Prepare the project
+        uses: ./.github/actions/prepare-project
         with:
-          path: |
-            ~/Library/Caches/Homebrew
-            /opt/homebrew/Cellar
-            /opt/homebrew/bin/xcodegen
-          key: ${{ runner.os }}-homebrew-xcodegen
-
-      - name: Install XcodeGen
-        if: steps.cache-homebrew.outputs.cache-hit != 'true'
-        run: |
-          brew update
-          brew install xcodegen
-
-      - name: Select Latest Xcode
-        run: |
-          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -n 1)
-          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
-          xcodebuild -version
-
-      - name: Generate Xcode Project
-        run: xcodegen generate
+          shared-homebrew: ${{ matrix.run.ios != '27' }}
 
       - name: Pick iPhone Simulator
         id: sim
@@ -95,10 +134,12 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
-          # Окно симулятора: без него приложение, запущенное из консоли, остаётся в фоне,
-          # и на скриншотах — домашний экран iPhone
-          open -a Simulator --args -CurrentDeviceUDID "$UDID"
-          sleep 12
+          if [ "${{ inputs.what }}" != "controls" ]; then
+            # Окно симулятора: без него приложение, запущенное из консоли, остаётся в фоне,
+            # и на скриншотах — домашний экран iPhone. Проверке кнопок оно не нужно и только занимает Mac
+            open -a Simulator --args -CurrentDeviceUDID "$UDID"
+            sleep 12
+          fi
           # Чистая строка состояния, как на скриншотах App Store
           xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100 || true
@@ -109,7 +150,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/Build/Products/${{ env.BUILD_KIND }}-iphonesimulator/CloudMusicPlayer.app
-          key: app-${{ inputs.what }}-${{ env.BUILD_KIND }}-${{ hashFiles('Sources/**', 'project.yml') }}
+          key: ${{ needs.app.outputs.key || format('app-{0}-{1}-{2}', inputs.what, env.BUILD_KIND, hashFiles('Sources/**', 'project.yml')) }}
 
       - name: Build for Simulator
         id: build
@@ -149,6 +190,18 @@ jobs:
           xcrun simctl install "$UDID" "$APP"
           mkdir -p shots
 
+      # Первые минуты после включения симулятор занят собой, и нажатия доходят с опозданием: ждём, пока уймётся
+      - name: Let the simulator settle
+        if: inputs.what == 'controls'
+        run: |
+          for i in $(seq 36); do
+            LOAD=$(sysctl -n vm.loadavg | awk '{print int($2)}')
+            echo "$((i * 10)) с: очередь к процессору $LOAD"
+            if [ "$LOAD" -lt 12 ]; then break; fi
+            sleep 10
+          done
+          ps -Ao pcpu,comm -r | head -12
+
       - name: Press the widget, the Shazam card and Control Center buttons
         if: inputs.what == 'controls'
         timeout-minutes: 25
@@ -175,11 +228,11 @@ jobs:
       # Процесс, запущенный кнопкой, никто не видит: о нём рассказывают его журнал, сбои и записи iOS
       - name: Tell what the app was doing off screen
         if: ${{ !cancelled() && inputs.what == 'controls' }}
-        timeout-minutes: 5
+        timeout-minutes: 8
         continue-on-error: true
         run: |
           APP=$(find "build/Build/Products/$BUILD_KIND-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
-          python3 Tools/ControlCheck/story.py "${{ steps.sim.outputs.udid }}" "$APP"
+          python3 Tools/ControlCheck/story.py "${{ steps.sim.outputs.udid }}" "$APP" shots/controls.txt
 
       - name: Run screenshot tour
         if: inputs.what != 'controls'
