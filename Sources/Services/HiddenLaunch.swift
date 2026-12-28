@@ -67,7 +67,7 @@ enum HiddenLaunch {
             var idleSince: Date? = nil
             var checked = Date()
             // Приложение открыли или включили музыку — процесс нужен и дальше
-            while app.applicationState == .background, !isPlaying, app.backgroundTimeRemaining > 4 {
+            while app.applicationState == .background, !isPlaying, app.backgroundTimeRemaining > 2 {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 if Task.isCancelled { return }
                 let now = Date()
@@ -75,7 +75,9 @@ enum HiddenLaunch {
                 let wasAsleep = now.timeIntervalSince(checked) > 2
                 checked = now
                 idleSince = isBusy || wasAsleep ? nil : idleSince ?? now
-                guard let since = idleSince, now.timeIntervalSince(since) >= seconds else { continue }
+                // Время в фоне кончается: уснувший процесс следующему нажатию только помешал бы, поэтому запас короче
+                let pause = app.backgroundTimeRemaining < 8 ? min(seconds, 0.5) : seconds
+                guard let since = idleSince, now.timeIntervalSince(since) >= pause else { continue }
                 await save()
                 guard app.applicationState == .background, !isBusy else { continue }
                 print("HiddenLaunch: всё сделано, закрываемся — следующее нажатие запустит приложение заново")

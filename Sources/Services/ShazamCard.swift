@@ -294,12 +294,13 @@ final class ShazamCard {
     }
 
     /// Из Dynamic Island карточка уходит, как только её закончить, а на экране блокировки остаётся ещё на `seconds`.
-    /// Закончить её может только работающее приложение, поэтому до этого оно не засыпает
+    /// Закончить её может только работающее приложение, поэтому до этого оно не засыпает. Десять секунд до конца его
+    /// времени в фоне — на то, чтобы занятая iOS карточку убрала, а скрытый процесс успел закрыться (`HiddenLaunch`)
     private func leave(after delay: Double, stayingFor seconds: Double) {
         leaving?.cancel()
         leaving = Task {
             let deadline = Date().addingTimeInterval(delay)
-            while Date() < deadline, UIApplication.shared.backgroundTimeRemaining > 6 {
+            while Date() < deadline, UIApplication.shared.backgroundTimeRemaining > 10 {
                 await Self.pause(0.5)
                 if Task.isCancelled { return }
             }
