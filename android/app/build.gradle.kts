@@ -54,6 +54,15 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.maxHeapSize = "2g"
+            it.forkEvery = 1
+            it.maxParallelForks = 2
+        }
+    }
+
     lint {
         lintConfig = file("lint.xml")
         abortOnError = true
@@ -81,6 +90,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.guava)
     implementation(libs.coil.compose)
     implementation(libs.coil.okhttp)
+    testImplementation(libs.test.robolectric)
+    testImplementation(libs.junit)
     androidTestImplementation(libs.test.runner)
     androidTestImplementation(libs.test.junit)
     androidTestImplementation(libs.test.uiautomator)

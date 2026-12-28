@@ -136,7 +136,7 @@ fun PlayerScreen() {
 private fun Modifier.dissolving() = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
     drawContent()
     drawRect(Brush.verticalGradient(listOf(Color(0x59000000), Color.Transparent), 0f, size.height * 0.3f))
-    drawRect(Brush.verticalGradient(0.62f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+    drawRect(Brush.verticalGradient(0.7f to Color.Black, 0.87f to Color(0x80000000), 1f to Color.Transparent), blendMode = BlendMode.DstIn)
 }
 
 /** Обложку можно смахнуть: влево — следующая песня, вправо — прошлая. Два касания — ♥ */

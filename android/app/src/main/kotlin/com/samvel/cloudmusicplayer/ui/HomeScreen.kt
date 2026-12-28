@@ -210,8 +210,8 @@ private fun Waves(isPlaying: Boolean) {
             val amplitude = size.height * (0.08f + 0.14f * level) * (1 + 0.25f * sin(t * 0.7f))
             val path = Path().apply {
                 moveTo(0f, size.height)
-                for (step in 0..24) {
-                    val place = step / 24f
+                for (step in 0..60) {
+                    val place = step / 60f
                     lineTo(size.width * place, size.height * (1 - layer.height) + amplitude * sin(place * PI.toFloat() * 2 * (1.2f + index * 0.3f) + t) + amplitude * 0.4f * sin(place * PI.toFloat() * 5 - t * 1.3f))
                 }
                 lineTo(size.width, size.height)

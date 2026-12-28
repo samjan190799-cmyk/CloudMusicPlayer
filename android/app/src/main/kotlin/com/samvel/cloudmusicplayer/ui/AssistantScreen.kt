@@ -98,7 +98,7 @@ fun AssistantScreen() {
 
 @Composable
 private fun Welcome(send: (String) -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Card(Modifier) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(colors.card).padding(18.dp)) {
         Label("Спросите что угодно о музыке", Type.title)
         Spacer(Modifier.height(6.dp))
         Label("Соберу плейлист под настроение, занятие или жанр. Знаю все ваши ♥, скачанное и плейлисты: «собери всё медленное из избранного», «добавь это в мой плейлист».", Type.body, colors.second)
@@ -113,7 +113,7 @@ private fun Welcome(send: (String) -> Unit) = Column(verticalArrangement = Arran
     }
     val own = if (Live.favorites.isEmpty()) emptyList() else listOf("Собери плейлист из всего моего избранного", "Разложи моё избранное по плейлистам", "Найди новое, похожее на моё избранное")
     for (text in own + listOf("Создай плейлист для дороги на 50 песен", "Спокойная музыка для работы", "Русский рок 2000-х", "Что ты обо мне помнишь?")) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = EDGE).press(RoundedCornerShape(18.dp)) { send(text) }.background(colors.fill).padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().press(RoundedCornerShape(18.dp)) { send(text) }.background(colors.fill).padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
             Label(text, Type.row, modifier = Modifier.weight(1f))
             Icon(R.drawable.ic_right, colors.third, 18.dp)
         }

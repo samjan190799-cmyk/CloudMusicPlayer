@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -129,8 +130,8 @@ fun SettingsScreen() {
 }
 
 @Composable
-private fun Group(title: String, note: String? = null, content: @Composable ColumnScope.() -> Unit) = Column {
-    Section(title)
+private fun Group(title: String, note: String? = null, top: Dp = 26.dp, content: @Composable ColumnScope.() -> Unit) = Column {
+    Section(title, top = top)
     Column(Modifier.padding(horizontal = EDGE).clip(RoundedCornerShape(24.dp)).background(colors.card).padding(vertical = 6.dp), content = content)
     if (note != null) Label(note, Type.sub, colors.third, Modifier.padding(horizontal = EDGE + 6.dp, vertical = 8.dp))
 }
@@ -151,7 +152,7 @@ private fun ToggleRow(title: String, about: String?, isOn: Boolean, onChange: (B
 }) { onChange(!isOn) }
 
 @Composable
-private fun Look() = Group("Оформление") {
+private fun Look() = Group("Оформление", top = 6.dp) {
     Column(Modifier.padding(horizontal = EDGE - 4.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp)) {
         Label("Тема", Type.row)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (look in Appearance.entries) Chip(look.title, Appearance.current == look) { Appearance.current = look } }
@@ -184,7 +185,7 @@ private fun Assistant() {
             Field(key, { key = it.trim(); result = null; Core.prefs.put(provider.keyName, key.ifEmpty { null }) }, "Ключ ${provider.name}", icon = R.drawable.ic_key, isSecret = true, capitals = KeyboardCapitalization.None)
             result?.let { (isGood, text) -> Label(text, Type.sub, if (isGood) colors.good else colors.danger) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Capsule("Получить ключ", R.drawable.ic_link, modifier = Modifier.weight(1f)) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, provider.keyPage.toUri())) }.onFailure { Messages.show("Откройте ${provider.keyPage} в браузере", R.drawable.ic_link) } }
+                Capsule("Взять ключ", R.drawable.ic_link, modifier = Modifier.weight(1f)) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, provider.keyPage.toUri())) }.onFailure { Messages.show("Откройте ${provider.keyPage} в браузере", R.drawable.ic_link) } }
                 Capsule("Проверить", R.drawable.ic_check, true, Modifier.weight(1f), key.isNotEmpty() && !isChecking, isChecking) { scope.launch { isChecking = true; result = AI.check(provider); isChecking = false } }
             }
         }

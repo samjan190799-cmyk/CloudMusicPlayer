@@ -413,11 +413,11 @@ private fun RegionPage() {
     Frame("Мой регион") {
         item(key = "filter") { Box(Modifier.padding(horizontal = EDGE, vertical = 8.dp)) { Field(filter, { filter = it }, "Найти страну", icon = R.drawable.ic_search) } }
         if (filter.isEmpty()) item(key = "auto") {
-            MenuRow("Автоматически", if (Core.prefs.get("region") == null) R.drawable.ic_check else R.drawable.ic_globe, "По сим-карте: ${countryName(Apple.defaultCountry)}") { choose(null) }
+            MenuRow("Автоматически", null, "По сим-карте: ${countryName(Apple.defaultCountry)}", trailing = { if (Core.prefs.get("region") == null) Icon(R.drawable.ic_check, colors.accent) }) { choose(null) }
             Line(Modifier.padding(horizontal = EDGE))
         }
         items(countries.filter { it.second.contains(filter.trim(), ignoreCase = true) }, key = { it.first }) { (code, name) ->
-            MenuRow(name, if (Core.prefs.get("region") == code) R.drawable.ic_check else null) { choose(code) }
+            MenuRow(name, trailing = { if (Core.prefs.get("region") == code) Icon(R.drawable.ic_check, colors.accent) }) { choose(code) }
         }
     }
 }

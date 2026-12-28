@@ -208,7 +208,7 @@ private fun Problem() {
 private fun Offline() {
     val isOnline by Connection.isOnline.collectAsState()
     AnimatedVisibility(!isOnline, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-        Row(Modifier.fillMaxWidth().clip(CircleShape).background(colors.fill).press(CircleShape) { Nav.open(Page.Downloaded) }.padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.Center, Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().shadow(8.dp, CircleShape, ambientColor = colors.shadow, spotColor = colors.shadow).press(CircleShape) { Nav.open(Page.Downloaded) }.background(colors.raised).padding(horizontal = 14.dp, vertical = 9.dp), Arrangement.Center, Alignment.CenterVertically) {
             Icon(R.drawable.ic_offline, colors.second, 16.dp)
             Label("Нет интернета — играет скачанное", Type.caption, colors.second, Modifier.padding(start = 8.dp), 1)
         }

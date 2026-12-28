@@ -184,8 +184,8 @@ fun Bars(isMoving: Boolean, color: Color = Color.White, modifier: Modifier = Mod
 // MARK: Блоки экранов
 
 @Composable
-fun Section(title: String, modifier: Modifier = Modifier, action: String? = null, onAction: () -> Unit = {}) = Row(
-    modifier.fillMaxWidth().padding(start = EDGE, end = EDGE - 8.dp, top = 26.dp, bottom = 10.dp).heightIn(min = 32.dp), Arrangement.SpaceBetween, Alignment.CenterVertically,
+fun Section(title: String, modifier: Modifier = Modifier, action: String? = null, top: Dp = 26.dp, onAction: () -> Unit = {}) = Row(
+    modifier.fillMaxWidth().padding(start = EDGE, end = EDGE - 8.dp, top = top, bottom = 10.dp).heightIn(min = 32.dp), Arrangement.SpaceBetween, Alignment.CenterVertically,
 ) {
     Label(title, Type.title, modifier = Modifier.weight(1f), lines = 1)
     if (action != null) Label(action, Type.chip, colors.accent, Modifier.press(CircleShape, onClick = onAction).padding(horizontal = 10.dp, vertical = 6.dp))
