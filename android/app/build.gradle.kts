@@ -1,8 +1,13 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+// Ключ подписи хранит владелец, в git его нет. Обновление ставится поверх старой версии, только если ключ тот же
+val signing = rootProject.file("signing.properties").takeIf { it.exists() }?.let { file -> Properties().apply { file.inputStream().use(::load) } }
 
 android {
     namespace = "com.samvel.cloudmusicplayer"
@@ -22,6 +27,26 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    signingConfigs {
+        if (signing != null) create("own") {
+            storeFile = file(signing.getProperty("file"))
+            storePassword = signing.getProperty("password")
+            keyAlias = signing.getProperty("alias")
+            keyPassword = signing.getProperty("password")
+            enableV3Signing = true
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Без ключа владельца сборка годится только для проверки
+            signingConfig = signingConfigs.findByName("own") ?: signingConfigs.getByName("debug")
+        }
     }
 
     buildFeatures {

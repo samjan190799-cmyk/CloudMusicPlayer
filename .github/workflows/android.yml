@@ -38,7 +38,7 @@ jobs:
           LC_ALL: C.UTF-8
         run: |
           export JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}"
-          ./gradlew --console=plain :core:test :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --continue 2>&1 | grep -vE '^$|UP-TO-DATE|NO-SOURCE' | tail -80
+          ./gradlew --console=plain :core:test :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug :app:assembleRelease :smoke:assembleDebug --continue 2>&1 | grep -vE '^$|UP-TO-DATE|NO-SOURCE' | tail -80
           exit "${PIPESTATUS[0]}"
       - name: Замечания lint
         if: ${{ !cancelled() }}
@@ -47,7 +47,7 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: apk
-          path: android/app/build/outputs/apk/**/*.apk
+          path: android/*/build/outputs/apk/**/*.apk
           retention-days: 7
 
   walk:
@@ -97,6 +97,12 @@ jobs:
             timeout 420 adb shell am instrument -w -e class "com.samvel.cloudmusicplayer.WalkTest#$part" com.samvel.cloudmusicplayer.test/androidx.test.runner.AndroidJUnitRunner | grep -vE '^$|INSTRUMENTATION_STATUS' | head -30 || true
           done | tee instrument.txt
           adb pull /sdcard/Android/data/com.samvel.cloudmusicplayer/files/walk shots || true
+          echo "=== Готовая сборка"
+          adb uninstall com.samvel.cloudmusicplayer.test && adb uninstall com.samvel.cloudmusicplayer
+          adb install "$(find apk -name 'app-release.apk')"
+          adb install "$(find apk -name 'smoke-debug.apk')"
+          timeout 420 adb shell am instrument -w com.samvel.cloudmusicplayer.smoke/androidx.test.runner.AndroidJUnitRunner | grep -vE '^$|INSTRUMENTATION_STATUS' | head -30 | tee -a instrument.txt || true
+          adb pull /sdcard/Android/data/com.samvel.cloudmusicplayer.smoke/files/walk/. shots || true
       - name: Итог
         if: ${{ !cancelled() }}
         run: |

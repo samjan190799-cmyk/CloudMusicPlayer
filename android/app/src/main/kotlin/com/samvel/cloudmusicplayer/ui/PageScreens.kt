@@ -77,6 +77,7 @@ fun PageView(page: Page) = when (page) {
     Page.Equalizer -> EqualizerPage()
     Page.Region -> RegionPage()
     Page.Journal -> JournalPage()
+    Page.Licenses -> LicensesPage()
     Page.Shortcuts -> ShortcutsPage()
 }
 

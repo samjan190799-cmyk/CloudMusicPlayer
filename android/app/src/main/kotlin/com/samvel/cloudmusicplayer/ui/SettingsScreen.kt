@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -118,8 +119,9 @@ fun SettingsScreen() {
         }
         item { Storage() }
         item {
-            Group("Если что-то не так") {
-                MenuRow("Журнал", R.drawable.ic_info, "Если песни не играют — скопируйте его и пришлите", trailing = { Next() }) { Nav.open(Page.Journal) }
+            Group("О приложении") {
+                MenuRow("Журнал", R.drawable.ic_list, "Если песни не играют — скопируйте его и пришлите", trailing = { Next() }) { Nav.open(Page.Journal) }
+                MenuRow("Открытые программы", R.drawable.ic_info, "Из чего сделано приложение", trailing = { Next() }) { Nav.open(Page.Licenses) }
             }
         }
         item { Label("CloudPlayer для Android · версия ${BuildConfig.VERSION_NAME}", Type.caption, colors.third, Modifier.fillMaxWidth().padding(18.dp), align = TextAlign.Center) }
@@ -286,6 +288,14 @@ fun JournalPage() {
         item { Hint("Что происходило с музыкой с последнего запуска. Здесь нет ключей и паролей.") }
         item { SelectionContainer { Label(text.ifEmpty { "Пока пусто" }, Type.caption.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp), colors.second, Modifier.padding(horizontal = EDGE, vertical = 8.dp)) } }
     }
+}
+
+@Composable
+fun LicensesPage() {
+    val context = LocalContext.current
+    // Текст длинный: частями он открывается сразу и не тормозит
+    val parts = remember { runCatching { context.assets.open("licenses.txt").bufferedReader().readText().split("\n\n") }.getOrDefault(emptyList()) }
+    Frame("Открытые программы") { items(parts) { Label(it, Type.sub, colors.second, Modifier.padding(horizontal = EDGE, vertical = 6.dp)) } }
 }
 
 // MARK: Виджет и плитки

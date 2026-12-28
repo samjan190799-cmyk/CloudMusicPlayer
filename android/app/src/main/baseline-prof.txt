@@ -1,0 +1,3 @@
+# Свой код заранее собирается в машинный: без этого первые запуски после установки из файла идут рывками
+HSPLcom/samvel/cloudmusicplayer/**;->**(**)**
+Lcom/samvel/cloudmusicplayer/**;

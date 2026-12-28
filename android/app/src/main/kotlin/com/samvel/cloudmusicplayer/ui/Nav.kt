@@ -45,6 +45,7 @@ sealed interface Page {
     data object Region : Page
     data object Journal : Page
     data object Shortcuts : Page
+    data object Licenses : Page
 }
 
 /** Лист снизу */
@@ -57,6 +58,7 @@ sealed interface Sheet {
     data class Menu(val title: String, val rows: List<Row>) : Sheet
     data object Queue : Sheet
     data object Sleep : Sheet
+    data object Speed : Sheet
 
     class Row(val title: String, @param:DrawableRes val icon: Int, val isDanger: Boolean = false, val onClick: () -> Unit)
 }

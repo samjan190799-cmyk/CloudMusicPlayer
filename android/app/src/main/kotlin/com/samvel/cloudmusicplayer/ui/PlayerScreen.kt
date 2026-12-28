@@ -318,6 +318,9 @@ private fun BottomRow(state: Playing, palette: CoverPalette) = Row(
 ) {
     val sleep = sleepCaption()
     val song = state.song
+    if (!state.isLive) Box(Modifier.size(44.dp).press(CircleShape) { Nav.sheet = Sheet.Speed }.semantics { contentDescription = "Скорость" }, Alignment.Center) {
+        Label(speedTitle(state.speed), Type.chip, if (state.speed == 1f) White else palette.contrast, lines = 1)
+    }
     if (!state.isLive) RoundButton(R.drawable.ic_lyrics, "Текст песни", color = White) { Nav.isLyricsOpen = true }
     Row(Modifier.height(44.dp).press(CircleShape) { Nav.sheet = Sheet.Sleep }.padding(horizontal = 11.dp).semantics { contentDescription = "Таймер сна" }, verticalAlignment = Alignment.CenterVertically) {
         Icon(R.drawable.ic_moon, if (sleep != null) palette.contrast else White)

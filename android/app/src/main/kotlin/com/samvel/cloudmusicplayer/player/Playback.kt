@@ -78,6 +78,7 @@ data class Playing(
     val isEndless: Boolean = false,
     val isShuffled: Boolean = false,
     val repeat: Repeat = Repeat.Off,
+    val speed: Float = 1f,
     val station: LiveStation? = null,
     /** Что звучит в эфире станции */
     val air: String? = null,
@@ -209,6 +210,7 @@ object Playback : Deck {
         queue = entries
         // Станции эфира листаются по кругу, у радио повтора нет, а у обычного списка — тот, что выбрали
         player.repeatMode = if (stations.isNotEmpty()) Player.REPEAT_MODE_ALL else if (source != null) Player.REPEAT_MODE_OFF else ownRepeat
+        player.setPlaybackSpeed(if (stations.isNotEmpty()) 1f else ownSpeed)
         player.setMediaItems(items, start, 0)
         resume()
         changed()
@@ -216,7 +218,7 @@ object Playback : Deck {
 
     /** Служба держит музыку, когда приложение свернули, и показывает кнопки в шторке */
     private fun resume() {
-        runCatching { app.startService(Intent(app, PlaybackService::class.java)) }
+        runCatching { app.startService(Intent(app, PlaybackService::class.java)) }.onFailure { Core.log("Плеер: служба не запустилась — ${it.message}") }
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
     }
@@ -391,6 +393,17 @@ object Playback : Deck {
     }
 
     private var ownRepeat = Player.REPEAT_MODE_OFF
+
+    val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+    private var ownSpeed = 1f
+
+    /** Держится до перезапуска приложения. Прямой эфир всегда идёт как есть */
+    fun changeSpeed(speed: Float) {
+        if (stations.isNotEmpty()) return
+        ownSpeed = speed
+        player.setPlaybackSpeed(speed)
+        changed()
+    }
 
     fun changeRepeat() {
         if (endless != null || stations.isNotEmpty()) return
@@ -652,7 +665,7 @@ object Playback : Deck {
             isLoading = isWaiting || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING),
             waiting = waiting, context = context, title = title, isEndless = endless != null, isShuffled = original != null,
             repeat = when (player.repeatMode) { Player.REPEAT_MODE_ALL -> Repeat.All; Player.REPEAT_MODE_ONE -> Repeat.One; else -> Repeat.Off },
-            station = stations.getOrNull(at), air = air, problem = problem,
+            speed = player.playbackParameters.speed, station = stations.getOrNull(at), air = air, problem = problem,
         )
         val old = playing.value
         if (next == old) return

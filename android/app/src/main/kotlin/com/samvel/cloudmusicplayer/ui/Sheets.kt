@@ -23,7 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -68,7 +69,9 @@ fun SheetHost() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SheetView(sheet: Sheet) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = sheet !is Sheet.OfSong && sheet !is Sheet.Queue)
+    // Длинные листы сначала открываются наполовину, короткие — сразу целиком
+    val places = if (sheet is Sheet.OfSong || sheet is Sheet.Queue) setOf(SheetValue.Hidden, SheetValue.PartiallyExpanded, SheetValue.Expanded) else setOf(SheetValue.Hidden, SheetValue.Expanded)
+    val state = rememberBottomSheetState(SheetValue.Hidden, places)
     val scope = rememberCoroutineScope()
     val close: (() -> Unit) -> Unit = { then -> scope.launch { state.hide(); if (Nav.sheet === sheet) Nav.sheet = null; then() } }
     ModalBottomSheet(
@@ -86,6 +89,7 @@ private fun SheetView(sheet: Sheet) {
             }
             Sheet.Queue -> Queue()
             Sheet.Sleep -> Sleep(close)
+            Sheet.Speed -> Speed()
         }
     }
 }
@@ -205,6 +209,14 @@ private fun Sleep(close: (() -> Unit) -> Unit) = Column(Modifier.verticalScroll(
     for (minutes in listOf(5, 15, 30, 45, 60, 90)) MenuRow("$minutes минут", R.drawable.ic_moon) { close { SleepTimer.set(minutes); Messages.show("Музыка затихнет через $minutes минут", R.drawable.ic_moon) } }
     MenuRow("После этой песни", R.drawable.ic_note) { close { SleepTimer.setAfterSong(); Messages.show("Музыка остановится после этой песни", R.drawable.ic_moon) } }
 }
+
+@Composable
+private fun Speed() = Column(Modifier.navigationBarsPadding().padding(bottom = 22.dp)) {
+    Label("Скорость", Type.title, modifier = Modifier.padding(horizontal = EDGE, vertical = 8.dp))
+    Chips(Playback.speeds, Live.playing.speed, ::speedTitle, onClick = Playback::changeSpeed)
+}
+
+fun speedTitle(speed: Float): String = "%s×".format(speed.toString().removeSuffix(".0").replace('.', ','))
 
 // MARK: Очередь
 
