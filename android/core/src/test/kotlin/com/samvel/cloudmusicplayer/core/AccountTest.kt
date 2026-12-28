@@ -1,0 +1,439 @@
+package com.samvel.cloudmusicplayer.core
+
+import kotlin.random.Random
+import kotlinx.coroutines.runBlocking
+import org.junit.AfterClass
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.BeforeClass
+import org.junit.Test
+
+/**
+ * Вход и общая медиатека — с настоящим сервером из папки `server`, запущенным рядом. Приложение в проверке одно,
+ * поэтому телефоны включаются по очереди: у каждого свои файлы и настройки
+ */
+class AccountTest {
+    companion object {
+        private var server: LocalServer? = null
+        private val log = StringBuffer()
+
+        @BeforeClass @JvmStatic fun start() {
+            server = LocalServer.start()
+            assumeTrue(server != null)
+            Account.server = server!!.address
+            Account.isAutomatic = false
+            Core.logger = { log.append(it).append('\n') }
+        }
+
+        @AfterClass @JvmStatic fun stop() {
+            server?.stop()
+            Core.logger = { println(it) }
+            Core.files = MemoryFiles()
+            Core.prefs = MemoryPrefs()
+        }
+    }
+
+    /** Пока телефон меняют, отложенные записи списков никуда не попадают */
+    private object Disk : Files {
+        @Volatile var current = MemoryFiles()
+        @Volatile var isFrozen = false
+        override fun read(name: String, cache: Boolean) = current.read(name, cache)
+        override fun write(name: String, text: String, cache: Boolean) { if (!isFrozen) current.write(name, text, cache) }
+        override fun delete(name: String, cache: Boolean) { if (!isFrozen) current.delete(name, cache) }
+    }
+
+    private var held: Phone? = null
+    private val login = "проверка ${Random.nextInt(1_000_000_000)}"
+    private val password = "очень тайный пароль"
+
+    private inner class Phone(val name: String, val kind: String = "phone") {
+        val files = MemoryFiles()
+        val prefs = MemoryPrefs()
+        var downloaded: List<Pair<Song, Long>> = emptyList()
+
+        fun save() { Library.writeAll(); SoundFinder.write() }
+
+        /** Включить телефон: приложение открывается заново с его файлами */
+        fun open() {
+            Disk.isFrozen = true
+            Core.files = Disk
+            Disk.current = files
+            Core.prefs = prefs
+            with(Library) { listOf(favorites, dislikes, playlists, follows, albums, notes, history) }.forEach { list ->
+                @Suppress("UNCHECKED_CAST") (list as Library.Saved<Any>).update { emptyList() }
+            }
+            Library.load()
+            SoundFinder.load()
+            Account.me = { Account.Me(name, kind, "ключ $name") }
+            Account.downloads = { downloaded }
+            Account.load()
+            runBlocking { Account.ready() }
+            Disk.isFrozen = false
+            held = this
+        }
+
+        operator fun <T> invoke(work: suspend () -> T): T {
+            if (held !== this) { held?.save(); open() }
+            return runBlocking { work() }
+        }
+
+        fun sync() = this { assertTrue(Account.state.value.problem ?: "сверка не вышла", Account.sync()) }
+        fun signIn() = this { assertNull(Account.signIn(login, password)); assertTrue(Account.sync()) }
+    }
+
+    private val apple = Song("1450695739", "bad guy", "Billie Eilish", "WHEN WE ALL FALL ASLEEP", 194, "https://is1-ssl.mzstatic.com/a/100x100bb.jpg", true)
+    private val deezer = Song("dz:77", "Кукушка", "Кино", seconds = 398, cover = "https://cdn-images.dzcdn.net/a/250x250.jpg")
+    private val video = Song.youTube("dQw4w9WgXcQ", "Never Gonna Give You Up", "Rick Astley", 213)
+    private fun song(n: Int) = Song("${5000 + n}", "Песня $n", "Zivert", seconds = 180 + n)
+    private fun names(songs: List<Song>) = songs.map { it.title }
+
+    @Before fun clean() {
+        held = null
+        log.setLength(0)
+        Http.gate = null
+    }
+
+    /** Телефон с аккаунтом и второй, который вошёл в тот же */
+    private fun two(fill: suspend () -> Unit = {}): kotlin.Pair<Phone, Phone> {
+        val first = Phone("Телефон")
+        first { fill(); assertNull(Account.signUp(login, password)) }
+        first.sync()
+        return first to Phone("Магнитола", "car").apply { signIn() }
+    }
+
+    @Test fun `вход, ошибки и выход`() {
+        val phone = Phone("Телефон")
+        phone {
+            assertEquals("Пароль — не короче 8 символов", Account.signUp(login, "123"))
+            assertEquals("Логин или пароль не подходят", Account.signIn(login, password))
+            assertFalse(Account.isIn)
+            Library.addFavorites(listOf(apple))
+            assertNull(Account.signUp(login, password))
+            assertTrue(Account.isIn)
+            assertEquals("Такой логин уже занят. Если он ваш — нажмите «Войти»", Account.signUp(login.uppercase(), password))
+        }
+        phone.sync()
+        val other = Phone("Планшет", "tablet")
+        other.signIn()
+        other {
+            assertEquals(login, Account.state.value.login)
+            assertEquals(setOf("Телефон" to "phone", "Планшет" to "tablet"), Account.state.value.devices.map { it.name to it.kind }.toSet())
+            assertEquals("Планшет", Account.state.value.devices.single { it.isThis }.name)
+            assertNull(Account.rename(Account.state.value.devices.single { it.isThis }, "Кухня"))
+            assertEquals(listOf("bad guy"), names(Library.favorites.value))
+            Account.signOut(keeps = true)
+            assertFalse(Account.isIn)
+            assertEquals(1, Library.favorites.value.size)
+            assertNull(files().read("Shared.json"))
+        }
+        other.signIn()
+        other { Account.signOut(keeps = false); assertEquals(0, Library.favorites.value.size) }
+        // Ушёл с одного телефона — на другом всё на месте
+        phone.sync()
+        phone {
+            assertEquals(listOf("bad guy"), names(Library.favorites.value))
+            assertEquals(listOf("Телефон"), Account.state.value.devices.map { it.name })
+        }
+    }
+
+    private fun files() = held!!.files
+
+    @Test fun `пароль, отключение устройства и удаление аккаунта`() {
+        val (phone, car) = two { Library.addFavorites(listOf(apple)) }
+        phone.sync()
+        phone {
+            assertNull(Account.changePassword("совсем другой пароль"))
+            assertEquals("Такой пароль подберут первым. Придумайте другой", Account.changePassword("11111111"))
+            assertNull(Account.remove(Account.state.value.devices.single { it.name == "Магнитола" }))
+        }
+        car {
+            assertFalse(Account.sync())
+            assertFalse(Account.isIn)
+            assertEquals("Это устройство отключено от аккаунта. Войдите снова", Account.state.value.problem)
+            assertEquals("песни остаются", 1, Library.favorites.value.size)
+            assertEquals("Логин или пароль не подходят", Account.signIn(login, password))
+            assertNull(Account.signIn(login, "совсем другой пароль"))
+            assertNull(Account.delete(keeps = true))
+            assertFalse(Account.isIn)
+        }
+        phone { assertFalse(Account.sync()); assertFalse(Account.isIn); assertEquals(1, Library.favorites.value.size) }
+        // Ни пароля, ни ключа входа в журнале быть не должно
+        assertFalse(password in log || "Bearer" in log || "совсем другой" in log)
+    }
+
+    @Test fun `избранное одинаково на всех устройствах`() {
+        val (phone, car) = two { Library.addFavorites(listOf(video)); Library.addFavorites(listOf(deezer)); Library.addFavorites(listOf(apple)) }
+        car {
+            val songs = Library.favorites.value
+            assertEquals(listOf("bad guy", "Кукушка", "Never Gonna Give You Up"), names(songs))
+            assertEquals("у песен каталога номера общие", apple, songs[0])
+            assertEquals("yt:dQw4w9WgXcQ", songs[2].id)
+            assertEquals(video.cover, songs[2].cover)
+            // Без номера песня узнаётся по названию
+            assertTrue(songs[1].id.startsWith(Song.NAMED) && songs[1].seconds == 398 && songs[1].cover == deezer.cover)
+            Library.removeFavorite(songs[1])
+            Library.addFavorites(listOf(song(1)))
+        }
+        car.sync()
+        phone { Library.addFavorites(listOf(song(2))) }
+        phone.sync()
+        val expected = listOf("Песня 2", "Песня 1", "bad guy", "Never Gonna Give You Up")
+        phone { assertEquals(expected, names(Library.favorites.value)) }
+        car.sync()
+        car { assertEquals(expected, names(Library.favorites.value)) }
+        // Больше ничего не менялось — и отправлять нечего
+        car { assertTrue(Account.sync()); assertTrue(Account.changesForTests().isEmpty) }
+        // Перезапуск ничего не меняет
+        car.save(); car.open()
+        car { assertTrue(Account.changesForTests().isEmpty); assertEquals(expected, names(Library.favorites.value)) }
+    }
+
+    @Test fun `найденный звук переходит на другие устройства`() {
+        val (phone, car) = two { Library.addFavorites(listOf(deezer, apple)) }
+        phone { SoundFinder.remember(Library.favorites.value.single { it.title == "bad guy" }, "DyDfgMOUjCI", 195) }
+        phone.sync()
+        car.sync()
+        car {
+            val song = Library.favorites.value.single { it.title == "bad guy" }
+            assertEquals("DyDfgMOUjCI", SoundFinder.known(song)?.videoId)
+            // Здесь он не сыграл: берём другой, и прежний с сервера не возвращается
+            SoundFinder.forget(song, "DyDfgMOUjCI")
+            assertNull(SoundFinder.known(song))
+        }
+        phone { Library.addFavorites(listOf(song(3))) }
+        phone.sync()
+        car.sync()
+        car {
+            assertNull(SoundFinder.known(Library.favorites.value.single { it.title == "bad guy" }))
+            assertEquals(3, Library.favorites.value.size)
+        }
+    }
+
+    @Test fun `плейлисты меняют с двух сторон`() {
+        val (phone, car) = two { Library.createPlaylist("В дорогу", (1..4).map(::song)) }
+        phone { Library.playlists.value[0].let { list -> Library.addToPlaylist(list.id, listOf(song(5))); Library.removeFromPlaylist(list.id, song(1)) } }
+        car {
+            val list = Library.playlists.value.single()
+            assertEquals("В дорогу", list.name)
+            Library.moveInPlaylist(list.id, 3, 0)
+            Library.renamePlaylist(list.id, "Дальняя дорога")
+            Library.createPlaylist("Ночь", listOf(video, deezer))
+        }
+        phone.sync(); car.sync(); phone.sync()
+        val expected = listOf("Ночь" to listOf("Never Gonna Give You Up", "Кукушка"), "Дальняя дорога" to listOf("Песня 4", "Песня 5", "Песня 2", "Песня 3"))
+        for (one in listOf(phone, car)) one { assertEquals(expected, Library.playlists.value.map { it.name to names(it.songs) }) }
+        // Опустошили — не значит удалили; удалили — исчез везде
+        car { val list = Library.playlists.value[1]; list.songs.forEach { Library.removeFromPlaylist(list.id, it) }; Library.deletePlaylist(Library.playlists.value[0].id) }
+        car.sync(); phone.sync()
+        phone { assertEquals(listOf("Дальняя дорога" to emptyList<String>()), Library.playlists.value.map { it.name to names(it.songs) }) }
+    }
+
+    @Test fun `отметки, подписки, альбомы, память и история`() {
+        val artist = Item(Item.Kind.Artist, "42", "Кино", artist = "Кино", artistId = "42")
+        val nobody = Item(Item.Kind.Artist, "", "Молчат Дома", artist = "Молчат Дома")
+        val album = Item(Item.Kind.Album, "1450695723", "WHEN WE ALL FALL ASLEEP", "Billie Eilish", apple.cover, "Billie Eilish", year = 2019, count = 14)
+        val list = Item(Item.Kind.Playlist, "VLPL123", "Рок", "YouTube", count = 30)
+        val (phone, car) = two {
+            Library.toggleFollow(artist); Library.toggleFollow(nobody); Library.toggleAlbum(album); Library.toggleAlbum(list)
+            Library.remember(Note("Любит Кино", "Кино", null, Note.Opinion.Love)); Library.dislike(song(7)); Library.dislike(song(8))
+            repeat(3) { Library.played(apple); Thread.sleep(2) }
+            Library.played(video)
+        }
+        car {
+            assertEquals(listOf("Молчат Дома", "Кино"), Library.follows.value.map { it.title })
+            assertEquals("", Library.follows.value[0].id)
+            assertEquals(artist, Library.follows.value[1])
+            assertEquals(listOf("Рок", album.title), Library.albums.value.map { it.title })
+            assertEquals(listOf(album.year, album.count, album.artist, album.cover), Library.albums.value[1].let { listOf(it.year, it.count, it.artist, it.cover) })
+            assertEquals(listOf("Песня 7", "Песня 8"), Library.dislikes.value.map { it.song.title })
+            assertTrue(Library.isDisliked(song(7)) && "Кино" in Library.artists(Note.Opinion.Love))
+            assertEquals(listOf("Never Gonna Give You Up" to 1, "bad guy" to 3), Library.history.value.map { it.song.title to it.count })
+            Library.played(apple)
+            Library.addFavorites(listOf(song(7)))
+            Library.toggleFollow(nobody); Library.toggleAlbum(list); Library.forget(Library.notes.value)
+        }
+        phone { Library.played(apple) }
+        car.sync(); phone.sync(); car.sync()
+        for (one in listOf(phone, car)) one {
+            assertEquals(listOf("Кино"), Library.follows.value.map { it.title })
+            assertEquals(1 to 0, Library.albums.value.size to Library.notes.value.size)
+            assertEquals(listOf("Песня 8"), Library.dislikes.value.map { it.song.title })
+            assertTrue(Library.isFavorite(song(7)))
+            assertEquals(mapOf("bad guy" to 5, "Never Gonna Give You Up" to 1), Library.history.value.associate { it.song.title to it.count })
+        }
+        phone { Library.history.update { emptyList() } }
+        phone.sync(); car.sync()
+        car { assertEquals(0, Library.history.value.size) }
+    }
+
+    @Test fun `скачанное видно на других устройствах`() {
+        val (phone, car) = two()
+        phone.downloaded = listOf(apple to 2000L, video to 1000L)
+        phone.sync(); car.sync()
+        car {
+            val elsewhere = Account.state.value.elsewhere.single()
+            assertEquals("Телефон" to listOf("bad guy", "Never Gonna Give You Up"), elsewhere.device.name to names(elsewhere.songs))
+        }
+        phone.downloaded = emptyList()
+        phone { assertEquals(0, Account.state.value.elsewhere.size) }
+        phone.sync(); car.sync()
+        car { assertEquals(0, Account.state.value.elsewhere.size) }
+    }
+
+    @Test fun `пропавший файл не удаляет песни на других устройствах`() {
+        val (phone, car) = two { Library.addFavorites((1..12).map(::song)); Library.createPlaylist("Любимое", listOf(video)) }
+        for (damage in listOf("{ испорчен", null)) {
+            car { }
+            car.save()
+            held = null
+            if (damage == null) car.files.delete("Favorites.json") else car.files.write("Favorites.json", damage)
+            car.open()
+            car {
+                assertEquals(0, Library.favorites.value.size)
+                // Человек успел поставить ♥ до сверки, а плейлист удалил сам
+                Library.addFavorites(listOf(song(if (damage == null) 20 else 21)))
+            }
+            car.sync()
+            car { assertEquals(if (damage == null) 14 else 13, Library.favorites.value.size) }
+        }
+        phone.sync()
+        phone { assertEquals(14, Library.favorites.value.size); assertEquals(1, Library.playlists.value.size) }
+        // А убранное самим человеком убирается, сколько бы песен ни было
+        car { Library.favorites.value.forEach(Library::removeFavorite) }
+        car.sync(); phone.sync()
+        phone { assertEquals(0, Library.favorites.value.size) }
+    }
+
+    @Test fun `сервер потерял медиатеку — телефоны её восстанавливают`() {
+        val (phone, car) = two { Library.addFavorites((1..5).map(::song)); Library.createPlaylist("Любимое", listOf(video)) }
+        server!!.lose()
+        phone { Library.addFavorites(listOf(apple)) }
+        phone.sync(); car.sync()
+        for (one in listOf(phone, car)) one { assertEquals(6 to 1, Library.favorites.value.size to Library.playlists.value.size) }
+    }
+
+    @Test fun `изменения во время сверки не теряются`() {
+        val (phone, car) = two { Library.addFavorites((1..5).map(::song)); Library.createPlaylist("Любимое", listOf(video)) }
+        phone { Library.removeFavorite(song(1)); Library.addToPlaylist(Library.playlists.value[0].id, listOf(song(9))) }
+        phone.sync()
+        var requests = 0
+        car {
+            Http.gate = { if (requests++ == 0) { Library.addFavorites(listOf(apple)); Library.createPlaylist("Срочно", listOf(song(1))) } }
+            assertTrue(Account.sync())
+            Http.gate = null
+            assertEquals(2, requests)
+            assertEquals(listOf("bad guy", "Песня 2", "Песня 3", "Песня 4", "Песня 5"), names(Library.favorites.value))
+            assertEquals(listOf("Срочно" to 1, "Любимое" to 2), Library.playlists.value.map { it.name to it.songs.size })
+            assertTrue(Account.changesForTests().isEmpty)
+        }
+        phone.sync()
+        phone { assertEquals(5 to 2, Library.favorites.value.size to Library.playlists.value.size) }
+    }
+
+    @Test fun `машина входит по коду`() {
+        val phone = Phone("Телефон")
+        phone { Library.addFavorites(listOf(apple)); assertNull(Account.signUp(login, password)) }
+        phone.sync()
+        val car = Phone("Магнитола", "car")
+        val code = car { Account.askCode().code!! }
+        car { assertEquals(Account.Claim.Waiting, Account.claim(code)); assertFalse(Account.isIn) }
+        assertTrue(code.shown.matches(Regex("""\d{4}\u00A0\d{4}""")) && code.address.endsWith("/connect?code=${code.digits}"))
+        phone {
+            assertEquals("Код не подошёл или устарел. Посмотрите новый на том устройстве", Account.look("00000000").second)
+            assertEquals("Магнитола" to "car", Account.look(code.shown).first?.let { it.name to it.kind })
+            assertNull(Account.confirm(code.digits))
+        }
+        car { assertEquals(Account.Claim.Done, Account.claim(code)) }
+        car.sync()
+        car { assertEquals(login to listOf("bad guy"), Account.state.value.login to names(Library.favorites.value)) }
+    }
+
+    @Test fun `нет связи — всё остаётся и отправляется потом`() {
+        val (phone, car) = two { Library.addFavorites(listOf(apple)) }
+        val address = Account.server
+        car {
+            Account.server = "http://127.0.0.1:1"
+            Library.addFavorites(listOf(video))
+            assertFalse(Account.sync())
+            assertEquals("Нет связи с сервером. Проверьте интернет", Account.state.value.problem)
+            assertTrue(Account.isIn && Library.favorites.value.size == 2)
+            Account.server = address
+        }
+        car.sync(); phone.sync()
+        car { assertNull(Account.state.value.problem); assertTrue(Account.state.value.at > 0) }
+        phone { assertEquals(2, Library.favorites.value.size) }
+    }
+
+    @Test fun `большая медиатека`() {
+        val songs = (1..4000).map { Song("${100_000 + it}", "Песня номер $it", "Исполнитель ${it % 300}", "Альбом ${it % 700}", 200, "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/aa/bb/$it/100x100bb.jpg") }
+        val started = System.nanoTime()
+        val (phone, car) = two {
+            Library.addFavorites(songs)
+            repeat(30) { n -> Library.createPlaylist("Список $n", songs.drop(n * 100).take(100)) }
+        }
+        car { assertEquals(songs, Library.favorites.value); assertEquals(30, Library.playlists.value.size); Library.addFavorites(listOf(video)) }
+        car.sync(); phone.sync()
+        phone { assertEquals(4001, Library.favorites.value.size) }
+        println("Большая медиатека: 5 сверок за ${(System.nanoTime() - started) / 1_000_000} мс")
+    }
+
+    @Test fun `случайные правки с трёх телефонов приходят к одному и тому же`() {
+        val pool = (0 until 15).map { n ->
+            when (n % 3) { 0 -> song(n); 1 -> Song.youTube("video%06d".format(n), "Песня $n", "Zivert", 180 + n); else -> Song("dz:$n", "Песня $n", "Zivert", seconds = 180 + n) }
+        }
+        fun key(song: Song) = SongSet.identity(song)!!
+        val phones = (1..3).map { Phone("Телефон $it") }
+        phones[0] { assertNull(Account.signUp(login, password)) }
+        phones.drop(1).forEach { it.signIn() }
+        // Вход считается долго, поэтому аккаунт один, а медиатеку перед каждым вариантом теряем
+        val end = System.nanoTime() + 20_000_000_000
+        var seed = 0
+        while (seed < 60 && System.nanoTime() < end) {
+            seed += 1
+            val random = Random(seed)
+            val plays = HashMap<String, Int>()
+            server!!.lose()
+            phones.forEach { phone -> phone { Library.replace(Library.contents, Library.Contents()) } }
+            phones.forEach { it.sync() }
+            repeat(40) { step ->
+                phones.random(random).let { phone -> phone {
+                    val some = pool.random(random)
+                    val list = Library.playlists.value.randomOrNull(random)
+                    when (random.nextInt(12)) {
+                        0, 1 -> Library.toggleFavorite(some)
+                        2 -> Library.dislike(some)
+                        3 -> if (Library.playlists.value.size < 3) Library.createPlaylist("Список $step", listOf(some, pool.random(random)))
+                        4, 5 -> list?.let { Library.addToPlaylist(it.id, listOf(some)) }
+                        6 -> list?.songs?.randomOrNull(random)?.let { Library.removeFromPlaylist(list.id, it) }
+                        7 -> list?.let { Library.moveInPlaylist(it.id, 0, it.songs.size - 1) }
+                        8 -> { Library.played(some); plays.merge(key(some), 1, Int::plus); Thread.sleep(2) }
+                        9 -> if (SoundFinder.known(some) == null) SoundFinder.remember(some, "found%06d".format(random.nextInt(1000)), 200)
+                        10 -> list?.let { Library.renamePlaylist(it.id, "Имя $step") }
+                        else -> assertTrue(Account.sync())
+                    }
+                } }
+            }
+            repeat(2) { phones.forEach { it.sync() } }
+            fun state() = listOf(
+                Library.favorites.value.map(::key), Library.playlists.value.map { listOf(it.id, it.name) + it.songs.map(::key) },
+                Library.dislikes.value.map { key(it.song) }.toSet(), Library.history.value.associate { key(it.song) to it.count },
+            )
+            val states = phones.map { phone -> phone { assertTrue(Account.changesForTests().isEmpty); state() } }
+            for (state in states) assertEquals("вариант $seed", states[0], state)
+            assertEquals("прослушивания не теряются и не удваиваются, вариант $seed", plays, states[0][3])
+            phones[0] {
+                assertEquals(Library.favorites.value.size, Library.favorites.value.map(::key).toSet().size)
+                assertFalse(Library.favorites.value.any(Library::isDisliked))
+                for (list in Library.playlists.value) assertEquals(list.songs.size, list.songs.map(::key).toSet().size)
+            }
+        }
+        println("Случайных вариантов: $seed")
+        assertTrue(seed >= 10)
+        assertNotNull(held)
+    }
+}

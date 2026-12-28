@@ -45,8 +45,11 @@ object SoundFinder {
     @Volatile private var isSaving = false
 
     fun load() {
+        pairs.clear()
         Core.files.read(FILE)?.let { text -> runCatching { json.decodeFromString(serializer, text) }.getOrNull()?.let(pairs::putAll) }
     }
+
+    fun write() = Core.files.write(FILE, json.encodeToString(serializer, pairs.toMap()))
 
     private fun save() {
         if (isSaving) return
@@ -54,7 +57,7 @@ object SoundFinder {
         scope.launch {
             delay(3_000)
             isSaving = false
-            Core.files.write(FILE, json.encodeToString(serializer, pairs.toMap()))
+            write()
         }
     }
 
@@ -64,6 +67,11 @@ object SoundFinder {
     fun remember(song: Song, videoId: String, seconds: Int) {
         pairs[song.id] = Pair(videoId, seconds)
         save()
+    }
+
+    /** Звук этой песни нашли на другом устройстве. Своя пара важнее, а ролик, который здесь не сыграл, не берём */
+    fun suggest(song: Song, videoId: String, seconds: Int) {
+        if (known(song) == null && videoId !in bad[song.id].orEmpty() && pairs.putIfAbsent(song.id, Pair(videoId, seconds)) == null) save()
     }
 
     /** Ролик не сыграл: ищем другую запись той же песни */

@@ -24,6 +24,8 @@ android {
         versionName = "1.0.3"
         // День выпуска. Часы на устройстве показывают раньше — значит, сбились
         buildConfigField("long", "RELEASED", "${Instant.parse("2026-12-28T00:00:00Z").toEpochMilli()}L")
+        // Адрес сервера аккаунтов — тот же, что `Account.SERVER`: его ссылки открываются в приложении
+        manifestPlaceholders["server"] = "cloudplayer-sync.netlify.app"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -61,7 +63,7 @@ android {
     sourceSets {
         // Исполнитель JavaScript — один файл с проверками core, только библиотека здесь для Android
         named("main") { kotlin.directories.add("../core/src/engine/kotlin") }
-        named("test") { kotlin.directories.add("src/shared/kotlin") }
+        named("test") { kotlin.directories.add("src/shared/kotlin"); kotlin.directories.add("../core/src/stand/kotlin") }
         named("androidTest") { kotlin.directories.add("src/shared/kotlin") }
     }
 
@@ -99,6 +101,7 @@ dependencies {
     implementation(libs.media3.session)
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.quickjs.android)
+    implementation(libs.qrcode)
     implementation(libs.kotlinx.coroutines.guava)
     implementation(libs.coil.compose)
     implementation(libs.coil.okhttp)

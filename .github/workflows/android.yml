@@ -3,6 +3,7 @@ name: Android
 # Сборка приложения для Android и проверка на эмуляторах: самый старый Android, на который оно ставится, средний, новый
 # и магнитола — Android 10 с широким низким экраном.
 # Проверка (android/app/src/androidTest) обходит экраны, слушает музыку, радио, скачивает песни и снимает экран.
+# Сервер аккаунтов (server) проверяется отдельно, а для входа с эмулятора запускается рядом с ним.
 # Итог — строками «WALK» в шаге «Итог», снимки — артефактом и в base64 в шаге «Снимки» (между SHOT-BEGIN и SHOT-END)
 on:
   workflow_dispatch:
@@ -10,6 +11,7 @@ on:
     branches: [ "claude/**" ]
     paths:
       - "android/**"
+      - "server/**"
       - ".github/workflows/android.yml"
 
 concurrency:
@@ -20,6 +22,23 @@ permissions:
   contents: read
 
 jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - name: Типы
+        run: npm run check
+      - name: Проверки
+        run: npm test
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -34,6 +53,10 @@ jobs:
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+      # Проверки входа запускают рядом настоящий сервер
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Сборка и проверки без телефона
         env:
           LC_ALL: C.UTF-8
@@ -63,9 +86,15 @@ jobs:
           - { api: "26", image: "system-images;android-26;default;x86_64" }
           - { api: "34", image: "system-images;android-34;google_apis;x86_64" }
           - { api: "37", image: "system-images;android-37.2;google_apis;x86_64" }
-          - { api: "29-car", image: "system-images;android-29;default;x86_64", screen: "1024x600", parts: "a_screens b_music i_youtube j_memory k_check" }
+          - { api: "29-car", image: "system-images;android-29;default;x86_64", screen: "1024x600", parts: "a_screens b_music i_youtube j_memory k_check l_account" }
     name: Android ${{ matrix.api }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: server
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/download-artifact@v4
         with:
           name: apk
@@ -100,7 +129,7 @@ jobs:
           if [ -n "$SCREEN" ]; then adb shell wm size "$SCREEN" && adb shell wm density 160; sleep 5; fi
       - name: Проверка
         env:
-          PARTS: ${{ matrix.parts || 'a_screens b_music c_background d_radio e_downloads f_links g_shapes h_widget i_youtube j_memory k_check' }}
+          PARTS: ${{ matrix.parts || 'a_screens b_music c_background d_radio e_downloads f_links g_shapes h_widget i_youtube j_memory k_check l_account' }}
           IS_CAR: ${{ matrix.screen }}
         run: |
           adb install -g "$(find apk -name 'app-debug.apk')"
@@ -109,6 +138,8 @@ jobs:
           adb logcat -G 16M || true
           adb logcat -c || true
           adb logcat -v time > logcat.txt &
+          # С эмулятора этот компьютер виден как 10.0.2.2
+          (cd server && LOG=1 nohup node dev.mts 8790 > ../server.log 2>&1 &)
           for part in $PARTS; do
             echo "=== $part"
             timeout 420 adb shell am instrument -w -e class "com.samvel.cloudmusicplayer.WalkTest#$part" com.samvel.cloudmusicplayer.test/androidx.test.runner.AndroidJUnitRunner | grep -vE '^$|INSTRUMENTATION_STATUS' | head -60 || true
@@ -148,4 +179,5 @@ jobs:
             logcat.txt
             instrument.txt
             emulator.log
+            server.log
           retention-days: 7

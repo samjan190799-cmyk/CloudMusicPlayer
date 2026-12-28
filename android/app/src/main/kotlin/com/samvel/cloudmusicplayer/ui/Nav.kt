@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.samvel.cloudmusicplayer.R
+import com.samvel.cloudmusicplayer.core.Account
 import com.samvel.cloudmusicplayer.core.Item
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.LiveRadio
@@ -50,6 +51,12 @@ sealed interface Page {
     data object SoundCheck : Page
     data object Shortcuts : Page
     data object Licenses : Page
+    data object Account : Page
+    data object Connect : Page
+    /** Скачанное на другом устройстве */
+    data class Elsewhere(val id: String) : Page
+    /** Альбом или плейлист, который открывается только на iPhone: его песни лежат на сервере */
+    data class Shared(val item: Item) : Page
 }
 
 /** Лист снизу */
@@ -57,7 +64,7 @@ sealed interface Sheet {
     /** `playlist` — открыт из этого плейлиста: можно убрать песню из него */
     data class OfSong(val song: Song, val playlist: String? = null) : Sheet
     data class AddTo(val songs: List<Song>) : Sheet
-    data class Name(val title: String, val text: String, val button: String, val onDone: (String) -> Unit) : Sheet
+    data class Name(val title: String, val text: String, val button: String, val hint: String = "Название", val isSecret: Boolean = false, val onDone: (String) -> Unit) : Sheet
     data class Ask(val title: String, val text: String, val button: String, val onYes: () -> Unit) : Sheet
     data class Menu(val title: String, val rows: List<Row>) : Sheet
     data object Queue : Sheet
@@ -77,6 +84,8 @@ object Nav {
     var sheet by mutableStateOf<Sheet?>(null)
     /** Ссылка или слова, с которыми открыть поиск */
     var searchFor by mutableStateOf<String?>(null)
+    /** Код нового устройства, с которым открыли приложение */
+    var code by mutableStateOf<String?>(null)
     /** Сколько раз нажимали на открытую вкладку ещё раз: `OnTabAgain` */
     var tops by mutableIntStateOf(0)
         private set
@@ -98,13 +107,22 @@ object Nav {
     }
 
     fun open(item: Item) = open(
-        when (item.kind) {
+        if (Account.songs(item) != null) Page.Shared(item) else when (item.kind) {
             Item.Kind.Album -> Page.Album(item)
             Item.Kind.Artist -> Page.Artist(item)
             Item.Kind.Playlist -> Page.YouTubeList(item)
             Item.Kind.Channel -> Page.Channel(item)
         },
     )
+
+    /** Подключить новое устройство. Ещё не вошли — сначала вход, а код подождёт */
+    fun connect(code: String?) {
+        this.code = code?.filter(Char::isDigit)?.takeIf { it.length == 8 }
+        stacks.getValue(Tab.Settings).clear()
+        tab = Tab.Settings
+        open(Page.Account)
+        if (Account.isIn) open(Page.Connect)
+    }
 
     fun search(text: String) { searchFor = text; stacks.getValue(Tab.Search).clear(); tab = Tab.Search; isPlayerOpen = false }
 
@@ -151,6 +169,8 @@ object Live {
         private set
     var stations by mutableStateOf(LiveRadio.favorites.value)
         private set
+    var account by mutableStateOf(Account.State())
+        private set
 
     fun start() {
         fun <T> follow(flow: kotlinx.coroutines.flow.Flow<T>, keep: (T) -> Unit) { Playback.scope.launch { flow.collect { keep(it) } } }
@@ -165,5 +185,6 @@ object Live {
         follow(Downloads.done.flow) { downloaded = it }
         follow(Downloads.loading) { downloading = it }
         follow(LiveRadio.favorites.flow) { stations = it }
+        follow(Account.state) { account = it }
     }
 }

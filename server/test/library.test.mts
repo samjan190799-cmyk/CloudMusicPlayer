@@ -119,6 +119,23 @@ test("плейлист: чужие песни, удаления и порядо�
   assert.equal(iphone.playlist("p1").name, "В дорогу")
 })
 
+test("узнали ролик песни: удалённая не возвращается, а разные ролики её не раздваивают", async () => {
+  const { devices: [iphone, car] } = await start()
+  const [first, second] = [{ title: "Кукушка", artist: "Кино" }, { title: "Звезда", artist: "Кино" }]
+  const playlist = (songs: unknown[], more = {}) => ({ id: "p1", at: 1000, songs, ...more })
+  await connectChange(iphone, { favorites: { add: [first, second] }, playlists: { add: [playlist([first, second], { name: "Дорога" })] } })
+  await connectChange(car, { favorites: { remove: [first], fill: [{ ...second, video: "aaaaaaaaaaa" }] } })
+  const found = [{ ...first, video: "ccccccccccc" }, { ...second, video: "bbbbbbbbbbb" }]
+  const { library } = (await connectChange(iphone, {
+    favorites: { fill: found }, playlists: { edit: [playlist(found, { before: [first, second] })] },
+  })).body
+  assert.deepEqual(library.favorites.map(({ title, video }: Song) => [title, video]), [["Звезда", "aaaaaaaaaaa"]])
+  // Ролик на устройстве сменился, а потом песню убрали: она уходит, хоть на сервере у неё прежний ролик
+  const other = { ...second, video: "ddddddddddd" }
+  const after = (await connectChange(iphone, { playlists: { edit: [playlist([found[0]], { before: [found[0], other] })] } })).body.library.playlists[0]
+  assert.deepEqual([after.name, after.songs.map(({ title }: Song) => title)], ["Дорога", ["Кукушка"]])
+})
+
 test("удалённый плейлист не возвращается, даже если в него добавили песню", async () => {
   const { devices: [iphone, car] } = await start()
   iphone.now.playlists.push({ id: "P1", name: "Дорога", at: 1000, songs: [song(1)] })
@@ -203,6 +220,9 @@ test("ничего не изменилось — медиатека не пер�
   const answers = [await connectChange(car, {}, car.have), await connectChange(iphone, {}, iphone.have), await connectChange(car, {}, car.have)]
   assert.ok(answers.every(({ body }) => body.library === undefined && body.etag === iphone.have))
   assert.equal(store.text, before)
+  const all = await car.api("sync", { have: car.have, wantsAll: true }, car.token)
+  assert.equal(all.body.etag, car.have)
+  assert.ok(all.body.library, "список пропал — присылаем всё")
 })
 
 test("часы магнитолы отстают на годы: время песен поправляется, будущему не верим", async () => {
@@ -276,22 +296,24 @@ test("случайные правки с пяти устройств: все п�
     const api = connect(signed.store.copy())
     const devices = signed.devices.map(({ name, token }) => Object.assign(new Device(api, name), { token })) as typeof signed.devices
     let time = 1000
-    const touched = new Set<string>()
+    /** Какие имена давали каждому плейлисту */
+    const names = new Map<string, string[]>()
     for (let step = 0; step < 60; step++) {
       const device = devices[pick(5)]!
       const some = song(pick(12))
       const at = (time += 10)
       const list = device.now.playlists[pick(device.now.playlists.length)]
-      const act = pick(9)
+      const act = pick(10)
       if (act <= 1) device.like(some, at)
       else if (act === 2) device.unlike(some)
       else if (act === 3) device.dislike(some, at)
       else if (act === 4 && device.now.playlists.length < 3) {
         device.now.playlists.push({ id: `p${step}`, name: `Список ${step}`, at, songs: [song(pick(12))] })
-        touched.add(`p${step}`)
+        names.set(`p${step}`, [`Список ${step}`])
       } else if (act === 5 && list && !list.songs.some((other) => key(other) === key(some))) list.songs.splice(pick(list.songs.length + 1), 0, some)
       else if (act === 6 && list) list.songs.splice(pick(list.songs.length), 1)
       else if (act === 7 && list) list.songs.sort(() => random() - 0.5)
+      else if (act === 8 && list) names.get(list.id)!.push((list.name = `Имя ${step}`))
       else await device.sync(random() < 0.3 ? () => device.like(song(pick(12)), (time += 10)) : undefined)
     }
     for (let round = 0; round < 2; round++) for (const device of devices) await device.sync()
@@ -300,7 +322,10 @@ test("случайные правки с пяти устройств: все п�
     const hearts = favorites.map(key)
     assert.equal(new Set(hearts).size, hearts.length, "повторов нет")
     assert.ok(!dislikes.some((mark) => hearts.includes(key(mark))), "у песни не бывает и ♥, и 👎")
-    for (const { id, songs } of playlists) assert.ok(touched.has(id) && new Set(songs.map(key)).size === songs.length)
+    for (const { id, name, songs } of playlists) {
+      assert.ok(names.get(id)?.includes(name), `«${name}» — такого имени плейлисту не давали`)
+      assert.equal(new Set(songs.map(key)).size, songs.length)
+    }
   }
 })
 

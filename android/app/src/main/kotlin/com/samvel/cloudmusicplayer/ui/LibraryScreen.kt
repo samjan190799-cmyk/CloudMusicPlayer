@@ -84,7 +84,7 @@ fun LibraryScreen() {
                 LibraryState.Kind.Downloaded -> downloaded(downloaded)
                 LibraryState.Kind.Playlists -> playlists()
                 LibraryState.Kind.Artists -> artists()
-                LibraryState.Kind.Albums -> if (Live.albums.isEmpty()) item { Empty(R.drawable.ic_album, "Альбомов пока нет", "Найдите альбом или плейлист в поиске и нажмите «В медиатеку» — он появится здесь.", "Найти музыку") { Nav.search("") } } else rows(Live.albums)
+                LibraryState.Kind.Albums -> if (Live.albums.isEmpty()) item { SignInHint(); Empty(R.drawable.ic_album, "Альбомов пока нет", "Найдите альбом или плейлист в поиске и нажмите «В медиатеку» — он появится здесь.", "Найти музыку") { Nav.search("") } } else rows(Live.albums)
             }
         }
     }
@@ -95,7 +95,7 @@ private fun openOrder() {
 }
 
 fun LazyListScope.favorites(songs: List<Song>) {
-    if (Live.favorites.isEmpty()) { item { Empty(R.drawable.ic_heart, "В избранном пока пусто", "Ставьте ♥ песням, которые нравятся. По ним подстроятся «Моя волна» и радио.", "Найти музыку") { Nav.search("") } }; return }
+    if (Live.favorites.isEmpty()) { item { SignInHint(); Empty(R.drawable.ic_heart, "В избранном пока пусто", "Ставьте ♥ песням, которые нравятся. По ним подстроятся «Моя волна» и радио.", "Найти музыку") { Nav.search("") } }; return }
     item(key = "buttons") { PlayButtons(songs, "favorites", "Избранное", Modifier.padding(top = 6.dp, bottom = 10.dp)) }
     item(key = "download") { DownloadBar(Live.favorites) }
     filter()
@@ -132,18 +132,20 @@ fun LazyListScope.downloaded(songs: List<Song>) {
     }
     if (Live.downloaded.isEmpty()) {
         if (Live.downloading.isEmpty()) item { Empty(R.drawable.ic_download, "Скачанных песен нет", "Нажмите «Скачать» у песни, альбома или плейлиста — и они заиграют без интернета.") }
+        elsewhere()
         return
     }
     item(key = "buttons") { PlayButtons(songs, "downloaded", "Скачанное", Modifier.padding(top = 6.dp)) }
     item(key = "size") { Label("${songsCount(Live.downloaded.size)} · ${size(Downloads.bytes)} на телефоне", Type.sub, colors.second, Modifier.padding(start = EDGE, end = EDGE, top = 12.dp)) }
     filter()
     songs(songs, "downloaded", "Скачанное")
+    elsewhere()
 }
 
 fun size(bytes: Long): String = Formatter.formatShortFileSize(app, bytes)
 
 private fun LazyListScope.playlists() {
-    if (Live.playlists.isEmpty()) { item { Empty(R.drawable.ic_playlist_add, "Плейлистов пока нет", "Соберите свой или попросите ассистента: «Собери плейлист для дороги».", "Создать плейлист") { newPlaylist(open = true) } }; return }
+    if (Live.playlists.isEmpty()) { item { SignInHint(); Empty(R.drawable.ic_playlist_add, "Плейлистов пока нет", "Соберите свой или попросите ассистента: «Собери плейлист для дороги».", "Создать плейлист") { newPlaylist(open = true) } }; return }
     items(Live.playlists, key = { it.id }) { playlist ->
         Row(Modifier.fillMaxWidth().padding(horizontal = EDGE - 8.dp).press(RoundedCornerShape(20.dp), 0.98f) { Nav.open(Page.Mine(playlist.id)) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             PlaylistCover(playlist.songs, playlist.id, playlist.name, Modifier.size(64.dp))

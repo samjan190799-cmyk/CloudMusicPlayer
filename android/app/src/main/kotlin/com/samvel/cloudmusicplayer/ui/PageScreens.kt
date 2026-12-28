@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.samvel.cloudmusicplayer.R
+import com.samvel.cloudmusicplayer.core.Account
 import com.samvel.cloudmusicplayer.core.Apple
 import com.samvel.cloudmusicplayer.core.Catalog
 import com.samvel.cloudmusicplayer.core.Core
@@ -79,6 +80,10 @@ fun PageView(page: Page) = when (page) {
     Page.SoundCheck -> SoundCheckPage()
     Page.Licenses -> LicensesPage()
     Page.Shortcuts -> ShortcutsPage()
+    Page.Account -> AccountPage()
+    Page.Connect -> ConnectPage()
+    is Page.Elsewhere -> ElsewherePage(page.id)
+    is Page.Shared -> SharedPage(page.item)
 }
 
 // MARK: Общее
@@ -162,6 +167,24 @@ private fun AlbumPage(item: Item) {
         item(key = "buttons") { PlayButtons(songs, context, shown.title) }
         item(key = "download") { DownloadBar(songs, Modifier.padding(vertical = 10.dp)) }
         songs(songs, context, shown.title, isNumbered = true)
+    }
+}
+
+/** Альбом или плейлист, который сохранили на iPhone, а в каталогах для Android его нет: песни прислал сервер */
+@Composable
+private fun SharedPage(item: Item) {
+    val songs = remember(Live.account) { Account.songs(item).orEmpty() }
+    val context = "shared:${item.id}"
+    val isSaved = Live.albums.any { it.id == item.id }
+    Frame(item.title, true, buttons = {
+        RoundButton(if (isSaved) R.drawable.ic_check_circle else R.drawable.ic_add, if (isSaved) "Убрать из медиатеки" else "В медиатеку", color = if (isSaved) colors.accent else colors.text) { saveAlbum(item) }
+        if (songs.isNotEmpty()) RoundButton(R.drawable.ic_more, "Ещё") { Nav.sheet = listMenu(item.title, songs) }
+    }) {
+        item(key = "hero") { Hero(item.title, Names.primary(item.artist), if (songs.isEmpty()) "" else songsCount(songs.size)) { Cover(item.cover ?: songs.firstOrNull()?.cover, item.id, item.title, it, pixels = 600) } }
+        if (songs.isEmpty()) { item { Empty(R.drawable.ic_album, "Песен пока нет", "Они придут со следующей синхронизацией") }; return@Frame }
+        item(key = "buttons") { PlayButtons(songs, context, item.title) }
+        item(key = "download") { DownloadBar(songs, Modifier.padding(vertical = 10.dp)) }
+        songs(songs, context, item.title)
     }
 }
 

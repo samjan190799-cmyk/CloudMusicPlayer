@@ -27,16 +27,19 @@ data class Song(
 
     companion object {
         const val YT = "yt:"
+        /** Песня с другого устройства, у которой нет ни ролика, ни номера Apple: известны только название и исполнитель */
+        const val NAMED = "name:"
 
         fun youTube(videoId: String, title: String, channel: String, seconds: Int) = Song(
-            id = YT + videoId, title = title, artist = channel, seconds = seconds,
-            cover = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg", videoId = videoId,
+            id = YT + videoId, title = title, artist = channel, seconds = seconds, cover = Covers.ofVideo(videoId), videoId = videoId,
         )
     }
 }
 
 /** Обложка нужного размера: у Apple и Deezer размер стоит прямо в адресе */
 object Covers {
+    fun ofVideo(videoId: String) = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+
     private val appleSize = Regex("""/\d+x\d+(?:bb|cc|sr)?(?:-\d+)?\.(jpg|png|webp)$""")
     private val deezerSize = Regex("""/\d+x\d+-""")
     private val videoId = Regex("""/vi/([\w-]{11})/""")

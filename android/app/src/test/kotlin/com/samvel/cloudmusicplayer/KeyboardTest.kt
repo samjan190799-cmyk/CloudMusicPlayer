@@ -4,16 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.SystemClock
 import android.view.KeyEvent
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
 import androidx.compose.runtime.MutableState
-import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import com.samvel.cloudmusicplayer.core.Item
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.phone.Messages
@@ -32,28 +24,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.annotation.Config
 
-private fun all(view: View): Sequence<View> = sequence { yield(view); if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(all(view.getChildAt(index))) }
-
-/** Поле, которое ждёт текст: пока оно есть, система держит на экране клавиатуру */
-private fun field(view: View, info: EditorInfo = EditorInfo()): InputConnection? = all(view).firstNotNullOfOrNull { it.onCreateInputConnection(info) }
-
-/** Видимые части экрана с их надписями */
-private fun nodes(view: View): Sequence<SemanticsNode> {
-    fun inside(node: SemanticsNode): Sequence<SemanticsNode> = sequence { if (!node.boundsInWindow.isEmpty) yield(node); for (child in node.children) yieldAll(inside(child)) }
-    return all(view).filterIsInstance<RootForTest>().flatMap { inside(it.semanticsOwner.unmergedRootSemanticsNode) }
-}
-
-private val SemanticsNode.words get() = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-
 /** Поле поиска и клавиатура: «Найти» ищет и убирает клавиатуру, с экранной кнопки и с настоящего Enter */
 abstract class Keyboard : Shots() {
-    private val canvas by lazy { Canvas(Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)) }
     private fun field(info: EditorInfo = EditorInfo()) = field(view, info)
-    private fun tap(text: String) {
-        view.draw(canvas); live(200)
-        val place = nodes(view).first { text in it.words }.boundsInWindow.center
-        touch(MotionEvent.ACTION_DOWN, place.x, place.y); live(50); touch(MotionEvent.ACTION_UP, place.x, place.y)
-    }
 
     @Test
     fun search() {

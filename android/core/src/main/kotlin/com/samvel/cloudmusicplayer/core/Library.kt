@@ -85,11 +85,16 @@ object Library {
         val flow: StateFlow<List<T>> = values.asStateFlow()
         val value: List<T> get() = values.value
         @Volatile private var isWriting = false
+        /** Прочитался ли файл. Нет — список пуст не потому, что его очистили */
+        @Volatile var isRead = false
+            private set
 
         fun load() {
-            val text = Core.files.read(file) ?: return
+            val text = Core.files.read(file)
+            isRead = false
+            if (text == null) return
             runCatching { json.decodeFromString(ListSerializer(serializer), text) }
-                .onSuccess { values.value = it }
+                .onSuccess { values.value = it; isRead = true }
                 .onFailure {
                     // Файл испорчен — откладываем его в сторону, а не затираем новым
                     Core.files.write("$file.bad", text)
@@ -99,6 +104,17 @@ object Library {
 
         fun update(change: (List<T>) -> List<T>) {
             values.update(change)
+            writeSoon()
+        }
+
+        /** Заменить, только если с тех пор, как прочитали `old`, человек ничего не поменял. false — поменял */
+        fun replace(old: List<T>, new: List<T>): Boolean {
+            if (!values.compareAndSet(old, new)) return false
+            if (old != new) writeSoon()
+            return true
+        }
+
+        private fun writeSoon() {
             if (isWriting) return
             isWriting = true
             scope.launch {
@@ -133,6 +149,41 @@ object Library {
     }
 
     fun writeAll() = listOf(favorites, playlists, history, follows, albums, dislikes, notes).forEach { it.write() }
+
+    /** Всё сразу: то, что сравнивает и меняет синхронизация */
+    data class Contents(
+        val favorites: List<Song> = emptyList(),
+        val dislikes: List<Mark> = emptyList(),
+        val playlists: List<Playlist> = emptyList(),
+        val follows: List<Item> = emptyList(),
+        val albums: List<Item> = emptyList(),
+        val notes: List<Note> = emptyList(),
+        val history: List<Played> = emptyList(),
+    )
+
+    val contents get() = Contents(favorites.value, dislikes.value, playlists.value, follows.value, albums.value, notes.value, history.value)
+
+    /** Разделы, где `old` уже изменил человек, не трогаем — и возвращаем их */
+    fun replace(old: Contents, new: Contents): Set<Part> {
+        val busy = buildSet {
+            if (!favorites.replace(old.favorites, new.favorites)) add(Part.Favorites)
+            if (!dislikes.replace(old.dislikes, new.dislikes)) add(Part.Dislikes)
+            if (!playlists.replace(old.playlists, new.playlists)) add(Part.Playlists)
+            if (!follows.replace(old.follows, new.follows)) add(Part.Follows)
+            if (!albums.replace(old.albums, new.albums)) add(Part.Albums)
+            if (!notes.replace(old.notes, new.notes)) add(Part.Notes)
+            if (!history.replace(old.history, new.history)) add(Part.History)
+        }
+        rebuild()
+        if (old.dislikes != new.dislikes || old.follows != new.follows || old.notes != new.notes) onTasteChanged()
+        return busy
+    }
+
+    /** Разделы, чьи файлы не прочитались или пропали */
+    val unread: Set<Part> get() = listOf(
+        Part.Favorites to favorites, Part.Dislikes to dislikes, Part.Playlists to playlists, Part.Follows to follows,
+        Part.Albums to albums, Part.Notes to notes, Part.History to history,
+    ).filterNot { it.second.isRead }.map { it.first }.toSet()
 
     private fun rebuild() {
         liked = SongSet(favorites.value)

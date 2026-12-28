@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.samvel.cloudmusicplayer.BuildConfig
 import com.samvel.cloudmusicplayer.core.AIProvider
+import com.samvel.cloudmusicplayer.core.Account
 import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Files
 import com.samvel.cloudmusicplayer.core.Prefs
@@ -12,11 +13,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Настройки. Ключи ИИ лежат отдельно: этот файл не попадает в резервные копии (`backup.xml`) */
+/** Настройки. Ключи ИИ и вход в аккаунт лежат отдельно: этот файл не попадает в резервные копии (`backup.xml`) */
 class PhonePrefs(context: Context) : Prefs {
     private val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val keys = context.getSharedPreferences("keys", Context.MODE_PRIVATE)
-    private val secret = AIProvider.entries.map { it.keyName }.toSet()
+    private val secret = AIProvider.entries.map { it.keyName }.toSet() + Account.secrets
 
     private fun store(key: String) = if (key in secret) keys else settings
     override fun get(key: String): String? = store(key).getString(key, null)

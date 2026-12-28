@@ -13,8 +13,8 @@ kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
-    // Исполнитель JavaScript у проверок тот же, что у приложения
-    sourceSets.named("test") { kotlin.srcDir("src/engine/kotlin") }
+    // Исполнитель JavaScript у проверок тот же, что у приложения, а сервер аккаунтов нужен и проверкам экранов
+    sourceSets.named("test") { kotlin.srcDir("src/engine/kotlin"); kotlin.srcDir("src/stand/kotlin") }
 }
 
 dependencies {

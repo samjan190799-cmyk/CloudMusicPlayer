@@ -45,6 +45,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import com.samvel.cloudmusicplayer.R
@@ -194,11 +196,13 @@ fun newPlaylist(songs: List<Song> = emptyList(), open: Boolean = false) {
 private fun NameField(sheet: Sheet.Name, close: (() -> Unit) -> Unit) {
     var text by remember { mutableStateOf(sheet.text) }
     val focus = remember { FocusRequester() }
-    val done = { if (text.isNotBlank()) close { sheet.onDone(text.trim()) } }
+    // Пробел в пароле — тоже его часть
+    val done = { if (text.isNotBlank()) close { sheet.onDone(if (sheet.isSecret) text else text.trim()) } }
     LaunchedEffect(Unit) { delay(150); focus.requestFocus() }
     Column(Modifier.navigationBarsPadding().padding(horizontal = EDGE).padding(bottom = 18.dp), Arrangement.spacedBy(14.dp)) {
         Label(sheet.title, Type.title)
-        Field(text, { text = it }, "Название", Modifier.focusRequester(focus), onDone = done)
+        if (sheet.isSecret) Field(text, { text = it }, sheet.hint, Modifier.focusRequester(focus), isSecret = true, canShow = true, capitals = KeyboardCapitalization.None, keys = KeyboardType.Password, onDone = done)
+        else Field(text, { text = it }, sheet.hint, Modifier.focusRequester(focus), onDone = done)
         Capsule(sheet.button, isMain = true, modifier = Modifier.fillMaxWidth(), isEnabled = text.isNotBlank(), onClick = done)
     }
 }

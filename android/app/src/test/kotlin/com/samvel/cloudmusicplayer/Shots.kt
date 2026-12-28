@@ -18,10 +18,16 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.RemoteViews
 import android.widget.TextView
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.asImage
@@ -60,10 +66,24 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
+
+private fun all(view: View): Sequence<View> = sequence { yield(view); if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(all(view.getChildAt(index))) }
+
+/** Поле, которое ждёт текст: пока оно есть, система держит на экране клавиатуру */
+fun field(view: View, info: EditorInfo = EditorInfo()): InputConnection? = all(view).firstNotNullOfOrNull { it.onCreateInputConnection(info) }
+
+/** Видимые части экрана с их надписями */
+fun nodes(view: View): Sequence<SemanticsNode> {
+    fun inside(node: SemanticsNode): Sequence<SemanticsNode> = sequence { if (!node.boundsInWindow.isEmpty) yield(node); for (child in node.children) yieldAll(inside(child)) }
+    return all(view).filterIsInstance<RootForTest>().flatMap { inside(it.semanticsOwner.unmergedRootSemanticsNode) }
+}
+
+val SemanticsNode.words get() = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
 
 /**
  * Снимки экранов без эмулятора, за минуту: `./gradlew :app:testDebugUnitTest --tests '*PlayerShots'`, картинки — в app/build/screens.
@@ -76,6 +96,7 @@ import org.robolectric.shadows.ShadowDialog
 abstract class Shots {
     protected lateinit var view: View
     protected lateinit var activity: MainActivity
+    protected lateinit var screen: ActivityController<MainActivity>
     private val folder = File("build/screens").apply { mkdirs() }
     protected lateinit var songs: List<Song>
     protected lateinit var ready: List<Song>
@@ -84,6 +105,8 @@ abstract class Shots {
     protected fun live(ms: Long) { repeat((ms / 50).toInt()) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50)); Thread.sleep(12) } }
 
     protected fun shot(name: String, after: Long = 1_200) {
+        // Новый размер экран узнаёт, когда рисует: без этого анимация началась бы только на самом снимке
+        live(100); view.draw(paper)
         live(after)
         val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(picture)
@@ -122,11 +145,26 @@ abstract class Shots {
         Library.createPlaylist("В дорогу", songs.drop(10).take(12))
         Library.createPlaylist("Для вечера", songs.drop(3).take(8))
         for ((index, song) in songs.take(12).withIndex()) repeat(if (index < 4) 4 else 1) { Library.played(song) }
-        activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        screen = Robolectric.buildActivity(MainActivity::class.java).setup()
+        activity = screen.get()
         view = activity.window.decorView
         // Полоски часов и жестов — как на настоящем телефоне. Сначала экран раскладывает себя сам, иначе его полоски затёрли бы наши
         live(200)
         if (Build.VERSION.SDK_INT >= 30) view.dispatchApplyWindowInsets(WindowInsets.Builder().setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 52, 0, 0)).setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, 40)).build())
+    }
+
+    private val paper by lazy { Canvas(Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)) }
+
+    /** Что на экране можно прочитать. Списки раскладывают строки, только когда экран рисуют */
+    protected fun words(): List<String> { view.draw(paper); return nodes(view).flatMap { it.words }.toList() }
+
+    /** Нажать на надпись. Одинаковых две — `isLast` выбирает нижнюю */
+    protected fun tap(text: String, isLast: Boolean = false) {
+        view.draw(paper); live(200)
+        val found = nodes(view).filter { text in it.words }.toList()
+        val place = (if (isLast) found.last() else found.first()).boundsInWindow.center
+        touch(MotionEvent.ACTION_DOWN, place.x, place.y); live(50); touch(MotionEvent.ACTION_UP, place.x, place.y)
+        live(300)
     }
 
     /** Палец ведёт по экрану от одной высоты до другой (доли экрана) */

@@ -16,6 +16,8 @@ const pages: Record<string, [string, string]> = {
 
 const server = createServer(async (incoming, outgoing) => {
   const url = new URL(incoming.url ?? "/", "http://localhost")
+  // Проверка: сервер потерял медиатеки, а аккаунты остались
+  if (url.pathname === "/dev/lose") for (const key of await store.keys("library/")) await store.remove(key)
   if (!url.pathname.startsWith(PREFIX)) {
     const page = pages[url.pathname]
     outgoing.writeHead(page ? 200 : 404, { "content-type": `${page?.[1] ?? "text/plain"}; charset=utf-8` })

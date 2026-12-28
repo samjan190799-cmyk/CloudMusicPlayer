@@ -97,6 +97,7 @@ fun SettingsScreen() {
     OnTabAgain { list.animateScrollToItem(0) }
     LazyColumn(state = list, contentPadding = PaddingValues(bottom = LocalBottomSpace.current), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         item { TopBar("Настройки", isLarge = true) }
+        item { AccountRow() }
         item { Look() }
         item {
             Group("Звук") {
@@ -133,7 +134,7 @@ fun SettingsScreen() {
 }
 
 @Composable
-private fun Group(title: String, note: String? = null, top: Dp = 26.dp, content: @Composable ColumnScope.() -> Unit) = Column {
+fun Group(title: String, note: String? = null, top: Dp = 26.dp, content: @Composable ColumnScope.() -> Unit) = Column {
     Section(title, top = top)
     Column(Modifier.padding(horizontal = EDGE).clip(RoundedCornerShape(24.dp)).background(colors.card).padding(vertical = 6.dp), content = content)
     if (note != null) Label(note, Type.sub, colors.third, Modifier.padding(horizontal = EDGE + 6.dp, vertical = 8.dp))
@@ -151,7 +152,7 @@ private fun Background() {
 }
 
 @Composable
-private fun Next() = Icon(R.drawable.ic_right, colors.third, 18.dp)
+fun Next() = Icon(R.drawable.ic_right, colors.third, 18.dp)
 
 /** Переключатель, который помнит себя в настройках */
 @Composable
@@ -168,7 +169,7 @@ private fun ToggleRow(title: String, about: String?, isOn: Boolean, onChange: (B
 }) { onChange(!isOn) }
 
 @Composable
-private fun Look() = Group("Оформление", top = 6.dp) {
+private fun Look() = Group("Оформление") {
     Column(Modifier.padding(horizontal = EDGE - 4.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp)) {
         Label("Тема", Type.row)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (look in Appearance.entries) Chip(look.title, Appearance.current == look) { Appearance.current = look } }

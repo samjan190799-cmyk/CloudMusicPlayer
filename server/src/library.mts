@@ -80,16 +80,21 @@ interface Change<T> {
   remove: T[]
 }
 
+interface SongChange extends Change<Song> {
+  /** Эти песни устройство уже показывало, а теперь узнало о них больше: нашёлся ролик, номер Apple или обложка */
+  fill: Song[]
+}
+
 /** Что изменилось на устройстве с прошлой синхронизации */
 interface Changes {
-  favorites: Change<Song>
-  dislikes: Change<Song>
-  songs: Change<Song>
+  favorites: SongChange
+  dislikes: SongChange
+  songs: SongChange
   follows: Change<Artist>
   albums: Change<Album>
   notes: Change<Note>
   /** `count` — сколько раз слушали с прошлого раза */
-  history: Change<Song>
+  history: SongChange
   /** «Очистить историю» */
   clearsHistory: boolean
   /** `before` — каким плейлист видело устройство: без него не понять, песню удалили или она появилась позже */
@@ -115,7 +120,9 @@ export interface Answer {
 
 /**
  * Устройство присылает, что у него изменилось, и получает общую медиатеку целиком. Объединяет изменения сервер:
- * правила одни для iPhone и Android, и поправить их можно, не выпуская новых версий приложений
+ * правила одни для iPhone и Android, и поправить их можно, не выпуская новых версий приложений.
+ * В запросе: `have` — метка медиатеки, которую устройство уже видело (пусто — только вошло), `changes` — что изменилось,
+ * `now` — его часы, `wantsAll` — прислать всё, даже если нового нет: у устройства пропал его список
  */
 export async function sync(store: Store, account: string, device: string, request: unknown, now: number): Promise<Answer> {
   const source = record(request)
@@ -130,7 +137,8 @@ export async function sync(store: Store, account: string, device: string, reques
     const next = apply(library, changes, device, !have)
     const text = JSON.stringify(next)
     if (text === JSON.stringify(library)) {
-      return entry && entry.etag === have ? { etag: have } : { etag: entry?.etag ?? "", library: without(library, device) }
+      const isKnown = entry?.etag === have && source.wantsAll !== true
+      return isKnown ? { etag: have } : { etag: entry?.etag ?? "", library: without(library, device) }
     }
     if (Buffer.byteLength(text) > MAX_BYTES) throw new Refusal(413, "too_big", "Медиатека слишком большая для сервера")
     if (entry) next.day = await backUp(store, account, entry.value, now)
@@ -251,8 +259,8 @@ class Songs {
   }
 }
 
-function changeSongs(list: Song[], change: Change<Song>, sameness: Sameness): Song[] {
-  if (change.add.length + change.remove.length === 0) return list
+function changeSongs(list: Song[], change: SongChange, sameness: Sameness): Song[] {
+  if (change.add.length + change.remove.length + change.fill.length === 0) return list
   const old = new Songs(list.map((song) => ({ ...song })))
   const gone = new Set(change.remove.map((song) => old.findAny(song)))
   const songs = new Songs(old.list.filter((song) => !gone.has(song)))
@@ -267,6 +275,12 @@ function changeSongs(list: Song[], change: Change<Song>, sameness: Sameness): So
     } else {
       songs.add({ ...song })
     }
+  }
+  // Дополняем только то, что ещё в списке: на другом устройстве песню могли тем временем убрать.
+  // Ролики для неё тоже могли найти разные — песня от этого не раздваивается
+  for (const song of change.fill) {
+    const known = songs.findAny(song)
+    if (known) songs.fill(known, song)
   }
   return songs.list
 }
@@ -285,7 +299,7 @@ function settle(favorites: Song[], dislikes: Song[]): [Song[], Song[]] {
   return [liked, dislikes.filter((mark) => !lost.has(mark))]
 }
 
-function changeHistory(list: Song[], change: Change<Song>): Song[] {
+function changeHistory(list: Song[], change: SongChange): Song[] {
   const songs = new Songs(list.map((song) => ({ ...song })))
   for (const song of change.add) {
     const known = songs.findAny(song)
@@ -351,7 +365,9 @@ export function mergeSongs(current: Song[], before: Song[], after: Song[]): Song
   // Одну и ту же песню во всех трёх списках представляет один объект
   const songs = new Songs(current.map((song) => ({ ...song })))
   const shared = songs.list.slice()
-  const known = (song: Song) => songs.find(song) ?? songs.add({ ...song })
+  // Звук для песни на устройстве могли найти в другом ролике — узнаём её по названию, если это место никем не занято
+  const taken = new Set([...before, ...after].map((song) => songs.find(song)))
+  const known = (song: Song) => songs.find(song) ?? songs.named(song).find((other) => !taken.has(other)) ?? songs.add({ ...song })
   const was = unique(before.map(known))
   const now = unique(
     after.map((song) => {
@@ -427,13 +443,13 @@ type Clock = ReturnType<typeof clock>
 export function readChanges(source: Record<string, unknown>, time: Clock): Changes {
   const playlists = record(source.playlists)
   return {
-    favorites: change(source.favorites, LIMITS.favorites, (item) => readSong(item, time)),
-    dislikes: change(source.dislikes, LIMITS.dislikes, (item) => readSong(item, time)),
-    songs: change(source.songs, LIMITS.songs, (item) => readSong(item, time)),
+    favorites: songChange(source.favorites, LIMITS.favorites, time),
+    dislikes: songChange(source.dislikes, LIMITS.dislikes, time),
+    songs: songChange(source.songs, LIMITS.songs, time),
     follows: change(source.follows, LIMITS.follows, (item) => readArtist(item, time)),
     albums: change(source.albums, LIMITS.albums, (item) => readAlbum(item, time)),
     notes: change(source.notes, LIMITS.notes, (item) => readNote(item, time)),
-    history: change(source.history, LIMITS.history, (item) => readSong(item, time)),
+    history: songChange(source.history, LIMITS.history, time),
     clearsHistory: source.clearsHistory === true,
     playlists: {
       add: list(playlists.add, LIMITS.playlists, (item) => readPlaylist(item, time)),
@@ -443,7 +459,8 @@ export function readChanges(source: Record<string, unknown>, time: Clock): Chang
       }),
       edit: list(playlists.edit, LIMITS.playlists, (item) => {
         const playlist = readPlaylist(item, time)
-        return playlist && { ...playlist, before: readSongs(item.before) }
+        // Имени нет — его не меняли
+        return playlist && { ...playlist, name: string(item.name, 200), before: readSongs(item.before) }
       }),
     },
   }
@@ -452,6 +469,11 @@ export function readChanges(source: Record<string, unknown>, time: Clock): Chang
 function change<T>(source: unknown, limit: number, read: (item: Record<string, unknown>) => T | null): Change<T> {
   const { add, remove } = record(source)
   return { add: list(add, limit, read), remove: list(remove, limit, read) }
+}
+
+function songChange(source: unknown, limit: number, time: Clock): SongChange {
+  const read = (item: Record<string, unknown>) => readSong(item, time)
+  return { ...change(source, limit, read), fill: list(record(source).fill, limit, read) }
 }
 
 /** Песни плейлиста: порядок в нём свой, время не нужно */

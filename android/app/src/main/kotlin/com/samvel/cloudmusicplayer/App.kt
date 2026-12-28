@@ -17,6 +17,7 @@ import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import com.samvel.cloudmusicplayer.core.Account
 import com.samvel.cloudmusicplayer.core.Apple
 import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Http
@@ -25,9 +26,11 @@ import com.samvel.cloudmusicplayer.core.LiveRadio
 import com.samvel.cloudmusicplayer.core.OwnJs
 import com.samvel.cloudmusicplayer.core.SoundFinder
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
+import com.samvel.cloudmusicplayer.phone.Connection
 import com.samvel.cloudmusicplayer.phone.Journal
 import com.samvel.cloudmusicplayer.phone.PhoneFiles
 import com.samvel.cloudmusicplayer.phone.PhonePrefs
+import com.samvel.cloudmusicplayer.phone.ThisDevice
 import com.samvel.cloudmusicplayer.player.Downloads
 import com.samvel.cloudmusicplayer.player.Playback
 import com.samvel.cloudmusicplayer.ui.Live
@@ -55,6 +58,10 @@ class App : Application(), SingletonImageLoader.Factory {
         Downloads.load()
         Playback.restore()
         Library.onTasteChanged = { Playback.tasteChanged() }
+        Account.me = ThisDevice::describe
+        Account.downloads = { Downloads.done.value.map { it.song to it.at } }
+        Account.load()
+        Account.follow(Downloads.done.flow, Connection.isOnline) { Screens.isVisible || Playback.state.value.isPlaying }
         Live.start()
         registerActivityLifecycleCallbacks(Screens)
         // Программа плеера YouTube готовится несколько секунд — начинаем, как только приложение открылось
@@ -88,7 +95,7 @@ object Screens : Application.ActivityLifecycleCallbacks {
         private set
     val isVisible get() = visible > 0
 
-    override fun onActivityStarted(activity: Activity) { visible += 1 }
+    override fun onActivityStarted(activity: Activity) { visible += 1; if (visible == 1) Account.opened() }
     override fun onActivityStopped(activity: Activity) { visible -= 1 }
     override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
     override fun onActivityResumed(activity: Activity) = Unit

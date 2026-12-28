@@ -77,7 +77,11 @@ fun HomeScreen() {
     val recent = remember(Live.history) { Live.history.map { it.song }.distinctBy { it.id }.take(15) }
     val often = remember(Live.history) { Live.history.filter { it.count >= 3 }.sortedByDescending { it.count }.map { it.song }.take(5) }
     LazyColumn(state = list, contentPadding = PaddingValues(bottom = LocalBottomSpace.current)) {
-        item(key = "top") { TopBar(greeting(), isLarge = true) }
+        item(key = "top") {
+            TopBar(greeting(), isLarge = true) {
+                RoundButton(R.drawable.ic_person, if (Live.account.login == null) "Вход" else "Аккаунт", color = if (Live.account.login == null) colors.text else colors.accent) { Nav.open(Page.Account) }
+            }
+        }
         item(key = "search") {
             Row(Modifier.padding(horizontal = EDGE, vertical = 6.dp).fillMaxWidth().height(48.dp).press(CircleShape, 0.98f) { Nav.search("") }.background(colors.fill).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(R.drawable.ic_search, colors.second, 20.dp)
@@ -85,6 +89,7 @@ fun HomeScreen() {
                 Label("Треки, альбомы, исполнители", Type.body, colors.third, lines = 1)
             }
         }
+        if (Live.favorites.isEmpty() && Live.playlists.isEmpty()) item(key = "account") { SignInHint() }
         item(key = "wave") { WaveCard(Modifier.padding(top = 8.dp)) }
         item(key = "tiles") {
             Row(Modifier.padding(start = EDGE, end = EDGE, top = 16.dp), Arrangement.spacedBy(10.dp)) {

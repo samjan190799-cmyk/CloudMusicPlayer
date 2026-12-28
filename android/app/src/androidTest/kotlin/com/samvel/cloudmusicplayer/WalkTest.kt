@@ -36,9 +36,11 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.samvel.cloudmusicplayer.core.AI
 import com.samvel.cloudmusicplayer.core.AIProvider
+import com.samvel.cloudmusicplayer.core.Account
 import com.samvel.cloudmusicplayer.core.Apple
 import com.samvel.cloudmusicplayer.core.Catalog
 import com.samvel.cloudmusicplayer.core.Core
+import com.samvel.cloudmusicplayer.core.Http
 import com.samvel.cloudmusicplayer.core.Item
 import com.samvel.cloudmusicplayer.core.JsSession
 import com.samvel.cloudmusicplayer.core.Library
@@ -48,6 +50,8 @@ import com.samvel.cloudmusicplayer.core.RadioStations
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.StreamFinder
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
+import com.samvel.cloudmusicplayer.core.get
+import com.samvel.cloudmusicplayer.core.str
 import com.samvel.cloudmusicplayer.phone.Connection
 import com.samvel.cloudmusicplayer.phone.Journal
 import com.samvel.cloudmusicplayer.phone.Messages
@@ -66,6 +70,7 @@ import com.samvel.cloudmusicplayer.ui.Tab
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.regex.Pattern
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
@@ -672,6 +677,56 @@ class WalkTest {
         val report = SoundCheck.report.value
         val text = report.steps.joinToString("; ") { "${it.title}: ${it.state} ${it.about}" } + "; ${report.verdict}"
         if (isDone && !YouTubeLinks.isReady && isRefused(report.steps[2].about)) say("Проверка звука: YouTube программу не дал — $text") else check("Проверка звука дошла до конца", isDone && report.isGood, text)
+        home()
+    }
+
+    /** Вход и общие песни. Сервер запущен на компьютере с эмулятором, второе устройство — запросы прямо к нему */
+    @Test
+    fun l_account() {
+        val address = "http://10.0.2.2:8790"
+        if (runBlocking { Http.get("$address/") }.status != 200) return say("Сервер аккаунтов не запущен — вход не проверен")
+        fun ask(request: String, body: String = "{}", token: String? = null) =
+            runBlocking { Http.post("$address/api/v1/$request", body, if (token != null) mapOf("Authorization" to "Bearer $token") else emptyMap()) }.json
+        Account.server = address
+        val own = Library.favorites.value.size
+        main { Nav.select(Tab.Settings); Nav.open(Page.Account) }
+        shot("90-account")
+        press("Создать аккаунт")
+        pause(500)
+        device.findObjects(By.clazz("android.widget.EditText")).zip(listOf("walk ${SystemClock.elapsedRealtime()}", "очень тайный пароль")).forEach { (field, text) -> field.text = text }
+        pause(500)
+        check("Аккаунт создан", press("Создать аккаунт") && wait(20) { Account.isIn }, device.findObjects(By.clazz("android.widget.EditText")).size)
+        check("Первая сверка прошла", wait(20) { Account.state.value.at > 0 && !Account.state.value.isBusy }, "${Account.state.value.problem}")
+        shot("91-account-in")
+
+        val asked = ask("link/start", """{"device":{"name":"Другое устройство","kind":"car","key":"walk"}}""")
+        val claim = """{"code":"${asked["code"].str}","secret":"${asked["secret"].str}"}"""
+        shell("am start -a android.intent.action.VIEW -d cloudplayer://link?code=${asked["code"].str}")
+        check("Ссылка с кодом спрашивает, подключать ли", wait(20) { spot("Подключить") != null })
+        shot("92-account-ask", 500)
+        press("Подключить")
+        var token: String? = null
+        check("Другое устройство вошло", wait(20) { token = ask("link/claim", claim)["token"].str; token != null })
+        val change = """{"favorites":{"add":[{"video":"dQw4w9WgXcQ","title":"Песня с другого устройства","artist":"Проверка","seconds":213,"at":${System.currentTimeMillis()}}]}}"""
+        ask("sync", """{"have":"","now":${System.currentTimeMillis()},"changes":$change}""", token)
+        main { Nav.back(); Account.syncSoon() }
+        check("♥ с другого устройства пришёл", wait(20) { Library.favorites.value.size == own + 1 }, "было $own, стало ${Library.favorites.value.size}")
+        shot("93-account-devices")
+
+        runBlocking { Account.signOut(keeps = true) }
+        // На широком экране код виден сразу
+        if (device.displayWidth < device.displayHeight) press("Войти по коду")
+        val shown = Pattern.compile("\\d{4}\\u00A0\\d{4}")
+        check("Код для входа на экране", wait(20) { device.hasObject(By.text(shown)) })
+        shot("94-account-code", 500)
+        val digits = device.findObject(By.text(shown))?.text.orEmpty().filter(Char::isDigit)
+        ask("link/confirm", """{"code":"$digits"}""", token)
+        check("Вошли по коду", wait(20) { Account.isIn && Account.state.value.at > 0 })
+        check("Песни не раздвоились", Library.favorites.value.size == own + 1, Library.favorites.value.size)
+        val problem = runBlocking { Account.delete(keeps = true) }
+        check("Аккаунт удалён", problem == null && !Account.isIn, "$problem")
+        main { Library.favorites.value.firstOrNull { it.title == "Песня с другого устройства" }?.let(Library::toggleFavorite) }
+        Account.server = Account.SERVER
         home()
     }
 
