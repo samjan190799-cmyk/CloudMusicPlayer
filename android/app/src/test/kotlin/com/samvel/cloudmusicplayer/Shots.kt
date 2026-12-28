@@ -82,7 +82,7 @@ abstract class Shots {
     @Before
     fun start() {
         SingletonImageLoader.setUnsafe(ImageLoader.Builder(app).components { add(coil3.intercept.Interceptor { chain -> SuccessResult(drawn("${chain.request.data}").asImage(), chain.request, DataSource.MEMORY) }) }.build())
-        StreamFinder.stand = { null }
+        StreamFinder.stand = SoundStand()::stream
         Core.prefs.put("region", "ru")
         // YouTube Music с многих адресов на поиск молчит — не спрашиваем его зря
         Core.prefs.put("musicSearchUnavailableUntil", (Core.now() + 3600_000).toString())
@@ -140,6 +140,10 @@ class PageShots : Shots() {
         Finder.submit("Zivert"); Nav.select(Tab.Search); shot("results", 9_000)
         Finder.found.artists?.firstOrNull()?.let { Nav.open(it); shot("artist", 8_000); Nav.back() }
         Finder.found.albums?.firstOrNull()?.let { Nav.open(it); shot("album", 6_000); Nav.back() }
+        Nav.select(Tab.Library)
+        Finder.type("https://www.shazam.com/song/1450695739/bad-guy"); Nav.select(Tab.Search); shot("shazam", 5_000)
+        Finder.type("https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b"); shot("spotify", 1_000)
+        Finder.type(""); shot("search-start", 1_000)
         Nav.select(Tab.Library)
         for ((name, page) in listOf("mine" to Page.Mine(Library.playlists.value.last().id), "history" to Page.History, "memory" to Page.Memory, "shortcuts" to Page.Shortcuts, "region" to Page.Region, "licenses" to Page.Licenses)) { Nav.open(page); shot(name); Nav.back() }
     }

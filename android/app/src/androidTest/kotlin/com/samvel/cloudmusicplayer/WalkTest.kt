@@ -368,9 +368,13 @@ class WalkTest {
 
     @Test
     fun f_links() {
-        app.startActivity(Intent(Intent.ACTION_SEND).setClass(app, MainActivity::class.java).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Смотри https://youtu.be/dQw4w9WgXcQ?si=abc").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        fun share(text: String) = app.startActivity(Intent(Intent.ACTION_SEND).setClass(app, MainActivity::class.java).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        share("Смотри https://youtu.be/dQw4w9WgXcQ?si=abc")
         check("«Поделиться» из YouTube открывает песню", wait(20) { Finder.link is Finder.Link.OfSong }, (Finder.link as? Finder.Link.OfSong)?.song?.let { "${it.artist} — ${it.title}" } ?: "${Finder.link}")
         shot("60-link", 2_500)
+        share("I used Shazam to discover bad guy by Billie Eilish. https://www.shazam.com/song/1450695739/bad-guy")
+        check("«Поделиться» из Shazam открывает песню", wait(25) { (Finder.link as? Finder.Link.OfSong)?.song?.title == "bad guy" }, (Finder.link as? Finder.Link.OfSong)?.song?.let { "${it.artist} — ${it.title}" } ?: (Finder.link as? Finder.Link.Problem)?.text ?: "${Finder.link}")
+        shot("61-shazam", 2_000)
         main { Finder.type("") }
         home()
     }

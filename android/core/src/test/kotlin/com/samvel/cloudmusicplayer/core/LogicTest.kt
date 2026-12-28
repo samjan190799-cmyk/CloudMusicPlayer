@@ -50,6 +50,24 @@ class LogicTest {
         assertTrue(PastedLink.mentionsYouTube("https://www.youtube.com/feed/subscriptions"))
     }
 
+    @Test fun `ссылки из других приложений`() {
+        fun open(text: String) = MusicLink.find(text)
+        assertEquals(MusicLink.Target.Song("1450695739"), open("I used Shazam to discover bad guy by Billie Eilish. https://www.shazam.com/song/1450695739/bad-guy?referrer=share"))
+        assertEquals(MusicLink.Target.Song("1450695739"), open("https://music.apple.com/ru/album/bad-guy/1450695723?i=1450695739"))
+        assertEquals(MusicLink.Target.Song("1450695739"), open("https://music.apple.com/us/song/bad-guy/1450695739"))
+        assertEquals(MusicLink.Target.Album("1450695723"), open("https://music.apple.com/ru/album/when-we-all-fall-asleep/1450695723"))
+        assertEquals(MusicLink.Target.Artist("1065981054"), open("https://music.apple.com/ru/artist/billie-eilish/1065981054"))
+        assertEquals(MusicLink.Target.Song("dz:908604612"), open("https://www.deezer.com/ru/track/908604612?utm_source=deezer"))
+        assertEquals(MusicLink.Target.Words("ЯТЛ Zivert"), open("Я нашёл «ЯТЛ» (Zivert) с помощью Shazam. https://www.shazam.com/track/468848450/yatl"))
+        assertEquals(MusicLink.Target.Words("blinding lights"), open("https://www.shazam.com/track/468848450/blinding-lights"))
+        assertEquals(MusicLink.Target.Words("Blinding Lights The Weeknd"), open("I used Shazam to discover Blinding Lights by The Weeknd. https://www.shazam.com/track/468848450/blinding-lights"))
+        assertEquals(MusicLink.Target.Unknown("Spotify"), open("https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b?si=abc"))
+        assertEquals(MusicLink.Target.Unknown("Яндекс Музыки"), open("https://music.yandex.ru/album/123/track/456"))
+        assertNull(open("https://youtu.be/jNQXAC9IVRw"))
+        assertNull(open("просто слова"))
+        assertFalse(MusicLink.isIn("Zivert ЯТЛ"))
+    }
+
     @Test fun `одна и та же песня`() {
         assertTrue(SongSet.same(song("1", "На дне (feat. Егор Крид)", "Zivert"), song("yt:x", "На дне", "Zivert - Topic")))
         assertFalse(SongSet.same(song("1", "ЯТЛ", "Zivert"), song("2", "ЯТЛ (Remix)", "Zivert")))

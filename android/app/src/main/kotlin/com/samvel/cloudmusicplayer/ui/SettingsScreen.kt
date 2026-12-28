@@ -335,7 +335,7 @@ fun ShortcutsPage() {
                 Tile(context, "Поставить ♥", "Песне, которая сейчас играет", R.drawable.ic_heart, LikeTile::class.java)
             }
         }
-        item { Group("Ещё быстрее") { MenuRow("Зажмите значок приложения", R.drawable.ic_bolt, "Волна, избранное, поиск и ассистент — одним касанием"); MenuRow("«Поделиться» в YouTube", R.drawable.ic_share, "Выберите CloudPlayer — откроется именно эта песня") } }
+        item { Group("Ещё быстрее") { MenuRow("Зажмите значок приложения", R.drawable.ic_bolt, "Волна, избранное, поиск и ассистент — одним касанием"); MenuRow("«Поделиться» в YouTube и Shazam", R.drawable.ic_share, "Выберите CloudPlayer — откроется именно эта песня") } }
     }
 }
 

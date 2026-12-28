@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
         follow(intent)
     }
 
-    /** Виджет, плитка, уведомление, значок приложения и «Поделиться» из YouTube */
+    /** Виджет, плитка, уведомление, значок приложения и «Поделиться» из YouTube, Shazam и других */
     private fun follow(intent: Intent) {
         // Открыли из списка недавних: старое намерение уже исполнено
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return

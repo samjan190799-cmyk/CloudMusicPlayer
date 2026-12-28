@@ -98,7 +98,9 @@ jobs:
         run: |
           adb install -g "$(find apk -name 'app-debug.apk')"
           adb install "$(find apk -name '*androidTest.apk')"
-          adb logcat -G 16M && adb logcat -c
+          # Старый Android журнал сразу не очищает — не беда, он и так пустой
+          adb logcat -G 16M || true
+          adb logcat -c || true
           adb logcat -v time > logcat.txt &
           for part in a_screens b_music c_background d_radio e_downloads f_links g_shapes h_widget i_youtube; do
             echo "=== $part"

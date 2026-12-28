@@ -47,7 +47,6 @@ import com.samvel.cloudmusicplayer.core.ChatList
 import com.samvel.cloudmusicplayer.core.ChatMessage
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.Note
-import com.samvel.cloudmusicplayer.core.PastedLink
 import com.samvel.cloudmusicplayer.core.RadioStations
 import com.samvel.cloudmusicplayer.core.songsCount
 import com.samvel.cloudmusicplayer.player.Actions
@@ -66,7 +65,7 @@ fun AssistantScreen() {
     var draft by rememberSaveable { mutableStateOf("") }
     val send: (String) -> Unit = { text ->
         // Ссылка YouTube — не вопрос: её сразу открывает поиск
-        if (PastedLink.mentionsYouTube(text) && PastedLink.find(text) != null) Nav.search(text) else assistant.send(text)
+        if (Finder.opens(text)) Nav.search(text) else assistant.send(text)
         draft = ""
         keyboard.clearFocus()
     }

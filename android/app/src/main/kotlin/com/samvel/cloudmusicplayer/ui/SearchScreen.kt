@@ -41,6 +41,7 @@ import com.samvel.cloudmusicplayer.core.Catalog
 import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Item
 import com.samvel.cloudmusicplayer.core.Names
+import com.samvel.cloudmusicplayer.core.MusicLink
 import com.samvel.cloudmusicplayer.core.PastedLink
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.SoundFinder
@@ -57,7 +58,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Поиск: слова или ссылка YouTube. Результаты приходят по мере готовности и переживают уход на другую вкладку */
+/** Поиск: слова или ссылка из YouTube, Shazam и Apple Music. Результаты приходят по мере готовности и переживают уход на другую вкладку */
 object Finder {
     enum class Kind(val title: String) { All("Всё"), Songs("Песни"), Artists("Исполнители"), Albums("Альбомы"), Playlists("Плейлисты"), Videos("Видео"), Channels("Каналы") }
 
@@ -91,7 +92,7 @@ object Finder {
     fun type(value: String) {
         text = value
         job?.cancel()
-        if (PastedLink.mentionsYouTube(value)) { open(value); return }
+        if (isLink(value)) { open(value); return }
         link = null
         if (value.isBlank()) { query = ""; found = Found(); return }
         job = Playback.scope.launch { delay(650); search(value.trim()) }
@@ -143,18 +144,41 @@ object Finder {
         Playback.scope.launch { YouTube.searchVideos(value, next)?.let { answer -> if (value == query) found = found.copy(videos = (found.videos.orEmpty() + answer.videos).distinctBy { it.id }, more = answer.next) } }
     }
 
-    // MARK: Ссылка YouTube
+    // MARK: Ссылка
 
-    fun retryLink() = open(text)
+    fun isLink(value: String): Boolean = PastedLink.mentionsYouTube(value) || MusicLink.isIn(value)
+
+    /** По ссылке есть что открыть: песня, альбом, плейлист, исполнитель */
+    fun opens(value: String): Boolean = PastedLink.find(value) != null || MusicLink.find(value).let { it != null && it !is MusicLink.Target.Words && it !is MusicLink.Target.Unknown }
+
+    private var pasted = ""
+
+    fun retryLink() = open(pasted)
 
     private fun open(value: String) {
-        val pasted = PastedLink.find(value)
-        text = PastedLink.caption(value) ?: value
+        job?.cancel()
+        pasted = value
+        val video = PastedLink.find(value)
+        val music = MusicLink.find(value)
+        if (music is MusicLink.Target.Words) { link = null; submit(music.text); return }
+        text = PastedLink.caption(value) ?: MusicLink.caption(value) ?: value
         query = ""
         found = Found()
-        if (pasted == null) { link = Link.Problem(NOTHING, false); return }
+        if (video == null && music == null) { link = Link.Problem(NOTHING, false); return }
         link = Link.Loading
-        job = Playback.scope.launch { withDeadline(25_000) { follow(pasted); Unit } ?: run { link = Link.Problem(SILENCE, true) } }
+        job = Playback.scope.launch {
+            withDeadline(25_000) { if (video != null) follow(video) else follow(music!!); Unit } ?: run { link = Link.Problem(if (video != null) SILENCE else NO_CATALOG, true) }
+        }
+    }
+
+    private suspend fun follow(target: MusicLink.Target) {
+        when (target) {
+            is MusicLink.Target.Song -> Catalog.song(target.id)?.let { song -> link = Link.OfSong(song, null); SoundFinder.prepare(listOf(song)) } ?: run { link = Link.Problem(NO_CATALOG, true) }
+            is MusicLink.Target.Album -> show(Page.Album(Item(Item.Kind.Album, target.id, "Альбом", "По ссылке")))
+            is MusicLink.Target.Artist -> Catalog.artist(target.id)?.let { show(Page.Artist(it)) } ?: run { link = Link.Problem(NO_CATALOG, true) }
+            is MusicLink.Target.Unknown -> link = Link.Problem("Ссылку из ${target.app} открывает только само приложение. Напишите название песни словами", false)
+            is MusicLink.Target.Words -> submit(target.text)
+        }
     }
 
     private suspend fun follow(pasted: PastedLink) {
@@ -185,6 +209,7 @@ object Finder {
     private fun show(page: Page) { link = null; text = ""; Nav.open(page) }
 
     private const val SILENCE = "YouTube не ответил. Проверьте интернет"
+    private const val NO_CATALOG = "Каталог не ответил или такой песни в нём нет. Попробуйте ещё раз или напишите название словами"
     private const val NOTHING = "По этой ссылке открывать нечего. Подойдут видео, Shorts, плейлисты и каналы"
 }
 
@@ -197,7 +222,7 @@ fun SearchScreen() {
     LaunchedEffect(Nav.searchFor) {
         val asked = Nav.searchFor ?: return@LaunchedEffect
         Nav.searchFor = null
-        if (asked.isEmpty()) focus.requestFocus() else if (PastedLink.mentionsYouTube(asked)) Finder.type(asked) else Finder.submit(asked)
+        if (asked.isEmpty()) focus.requestFocus() else if (Finder.isLink(asked)) Finder.type(asked) else Finder.submit(asked)
     }
     LaunchedEffect(list.isScrollInProgress) { if (list.isScrollInProgress) keyboard.clearFocus() }
     LaunchedEffect(Finder.kind, Finder.query) { list.scrollToItem(0) }
@@ -239,14 +264,14 @@ private fun PasteButton() {
     val clipboard = remember { context.getSystemService(ClipboardManager::class.java) }
     Row(Modifier.padding(horizontal = EDGE, vertical = 8.dp).fillMaxWidth().press(RoundedCornerShape(20.dp), 0.98f) {
         val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString() ?: ""
-        if (PastedLink.mentionsYouTube(text)) Finder.type(text)
-        else com.samvel.cloudmusicplayer.phone.Messages.show(if (clipboard.primaryClipDescription?.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) == true) "В буфере нет ссылки на YouTube" else "Сначала скопируйте ссылку в YouTube", R.drawable.ic_link)
+        if (Finder.isLink(text)) Finder.type(text)
+        else com.samvel.cloudmusicplayer.phone.Messages.show(if (clipboard.primaryClipDescription?.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) == true) "В буфере нет ссылки" else "Сначала скопируйте ссылку в YouTube или Shazam", R.drawable.ic_link)
     }.then(Modifier.padding(vertical = 8.dp)), verticalAlignment = Alignment.CenterVertically) {
         Icon(R.drawable.ic_link, colors.accent, 22.dp, Modifier.padding(start = 4.dp))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Label("Вставить ссылку из YouTube", Type.row)
-            Label("Или нажмите «Поделиться» в YouTube и выберите CloudPlayer", Type.sub, colors.second)
+            Label("Вставить ссылку из YouTube или Shazam", Type.row)
+            Label("Или нажмите там «Поделиться» и выберите CloudPlayer", Type.sub, colors.second)
         }
     }
 }

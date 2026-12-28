@@ -57,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -116,6 +117,8 @@ fun Root() = CloudTheme {
                 androidx.compose.runtime.DisposableEffect(shown.key) { onDispose { if (shown.page != null && shown !in placesNow()) saved.removeState(shown.key) } }
             }
         }
+        // Под панелью вкладок список растворяется, а не выглядывает полоской
+        if (!isTyping) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(navigation + 70.dp).background(Brush.verticalGradient(0f to colors.background.copy(alpha = 0f), 0.55f to colors.background)))
         Column(Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (!Nav.isPlayerOpen) Toast()
             if (!isTyping) BoxWithConstraints(Modifier.onSizeChanged { bars = it.height }.padding(horizontal = 12.dp)) {

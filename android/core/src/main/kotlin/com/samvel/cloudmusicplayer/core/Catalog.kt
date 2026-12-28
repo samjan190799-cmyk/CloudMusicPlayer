@@ -69,7 +69,7 @@ object Apple {
     suspend fun artists(query: String, limit: Int = 15): List<Item>? = search(query, "musicArtist", limit)?.mapNotNull(::artist)
 
     /** Песня по номеру: длительность, альбом и жанр */
-    suspend fun song(id: String): Song? = ask("lookup?id=$id&country=$country")?.get("results")?.list?.firstNotNullOfOrNull(::song)
+    suspend fun song(id: String, country: String = this.country): Song? = ask("lookup?id=$id&country=$country")?.get("results")?.list?.firstNotNullOfOrNull(::song)
 
     suspend fun album(id: String): SongPage? {
         val results = ask("lookup?id=$id&entity=song&limit=200&country=$country")?.get("results")?.list ?: return null
@@ -172,6 +172,8 @@ object Deezer {
         return SongPage(item.copy(count = songs.size), songs, listOfNotNull(item.year?.toString(), root["genres"]["data"][0]["name"].str).joinToString(" • "))
     }
 
+    suspend fun song(id: String): Song? = ask("track/${id.removePrefix(PREFIX)}")?.let(::song)
+    suspend fun artist(id: String): Item? = ask("artist/${id.removePrefix(PREFIX)}")?.let(::artist)
     suspend fun top(artistId: String, limit: Int = 50): List<Song>? = ask("artist/${artistId.removePrefix(PREFIX)}/top?limit=$limit")?.get("data")?.list?.mapNotNull(::song)?.distinctBy { it.key }
     suspend fun related(artistId: String, limit: Int = 20): List<Item>? = ask("artist/${artistId.removePrefix(PREFIX)}/related?limit=$limit")?.get("data")?.list?.mapNotNull(::artist)
 
@@ -234,6 +236,12 @@ object Catalog {
     suspend fun artists(query: String): List<Item>? = Deezer.artists(query)?.takeIf { it.isNotEmpty() } ?: Apple.artists(query)
 
     suspend fun album(id: String): SongPage? = if (id.startsWith(Deezer.PREFIX)) Deezer.album(id) else Apple.album(id)
+
+    /** Песня по номеру из ссылки. В магазине своей страны её может не быть — тогда спрашиваем американский */
+    suspend fun song(id: String): Song? = if (id.startsWith(Deezer.PREFIX)) Deezer.song(id) else Apple.song(id) ?: if (Apple.isOpen && Apple.country != "us") Apple.song(id, "us") else null
+
+    /** Имя и фото исполнителя по номеру из ссылки */
+    suspend fun artist(id: String): Item? = if (id.startsWith(Deezer.PREFIX)) Deezer.artist(id) else Apple.artistSongs(id)?.first
 
     /** Страница исполнителя. Песни, альбомы и похожие приходят вместе; чего нет в одном каталоге, берём в другом */
     suspend fun artist(item: Item): ArtistPage? = coroutineScope {
