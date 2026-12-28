@@ -4,6 +4,7 @@ import UIKit
 /// Фототур для CI: приложение само обходит экраны в светлой и тёмной теме, а workflow
 /// (.github/workflows/app-screenshots.yml) снимает скриншот на каждой строке `TOUR SHOT <имя>`.
 /// Перед обходом — тестовые данные: 6 песен-тонов в медиатеке, история, избранное, мини-плеер на паузе.
+/// С аргументом `-accountServer http://127.0.0.1:8790` (server/dev.mts на том же Mac) — ещё вход и второе устройство.
 /// Запуск — аргумент `-ScreenshotTour YES`; в конце приложение завершается. `-ScreenshotTour seed` — только данные,
 /// дальше приложение живёт как обычно (так его берёт проверка кнопок и виджета, Tools/ControlCheck).
 @MainActor
@@ -31,11 +32,14 @@ enum ScreenshotTour {
         // Кадры имеют смысл, только если приложение на экране (а не в фоне за домашним экраном)
         let active = await waitFor(30) { UIApplication.shared.applicationState == .active }
         emit("TOUR STATE \(active ? "active" : "not-active")")
+        let isTour = UserDefaults.standard.string(forKey: "ScreenshotTour") != "seed"
+        if isTour { await visitEmpty() }
         await seed()
-        if UserDefaults.standard.string(forKey: "ScreenshotTour") == "seed" { return }
+        guard isTour else { return }
         for mode in [AppearanceMode.light, .dark] {
             UserDefaults.standard.set(mode.rawValue, forKey: AppearanceMode.storageKey)
             await visitScreens(suffix: mode.rawValue)
+            await visitAccount(suffix: mode.rawValue)
             if #available(iOS 17.0, *) { await pressQuickButtons(suffix: mode.rawValue) }
         }
         UserDefaults.standard.set(AppearanceMode.system.rawValue, forKey: AppearanceMode.storageKey)
@@ -88,6 +92,14 @@ enum ScreenshotTour {
     }
 
     // MARK: Экраны
+
+    /// Приложение только что установили: песен ещё нет
+    private static func visitEmpty() async {
+        AppRouter.shared.select(.library)
+        await shot("empty-library")
+        AppRouter.shared.select(.home)
+        await shot("empty-home")
+    }
 
     private static func visitScreens(suffix: String) async {
         let router = AppRouter.shared
@@ -144,6 +156,120 @@ enum ScreenshotTour {
             router.storyTrack = nil
             try? await Task.sleep(nanoseconds: 1_200_000_000)
         }
+    }
+
+    // MARK: Вход
+
+    private static let (login, password) = ("mira", "paper moon 77")
+
+    /// Магнитола с тем же логином — обычными запросами к тому же серверу
+    @MainActor
+    private struct Car {
+        private(set) var token = ""
+
+        @discardableResult
+        func ask(_ name: String, _ body: [String: Any]) async -> [String: Any] {
+            guard let url = URL(string: "\(AccountServer.address)/api/v1/\(name)") else { return [:] }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if !token.isEmpty { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            guard let (data, _) = try? await URLSession.shared.data(for: request) else { return [:] }
+            return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        }
+
+        mutating func enter() async {
+            let device = ["name": "Магнитола", "kind": "car", "key": "tour-car"]
+            token = await ask("signin", ["login": login, "password": password, "device": device])["token"] as? String ?? ""
+        }
+
+        func send(_ changes: [String: Any]) async -> [String: Any] {
+            await ask("sync", ["have": "", "now": Date().milliseconds, "changes": changes])
+        }
+
+        static func song(_ number: Int, _ title: String, _ artist: String) -> [String: Any] {
+            ["video": String(format: "tour%07d", number), "title": title, "artist": artist, "seconds": 180 + number, "at": Date().milliseconds - number * 60_000]
+        }
+    }
+
+    private static func visitAccount(suffix: String) async {
+        guard UserDefaults.standard.string(forKey: "accountServer") != nil else { return }
+        func check(_ isRight: Bool, _ what: String) { emit("TOUR ACCOUNT \(isRight ? "ok" : "FAILED"): \(what)") }
+        let (router, account) = (AppRouter.shared, Account.shared)
+        func close() async {
+            router.accountToOpen = nil
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        var hearts: Int { PlaylistManager.shared.playlists.first { $0.id == PlaylistManager.favoritesUUID }?.tracks.count ?? 0 }
+        let own = hearts
+
+        router.accountToOpen = .init()
+        await shot("account-out-\(suffix)")
+        await close()
+        router.accountToOpen = .init(showsCode: true)
+        await shot("account-code-\(suffix)")
+        let isNew = suffix == AppearanceMode.light.rawValue
+        let trouble = isNew ? await account.signUp(login: login, password: password) : await account.signIn(login: login, password: password)
+        check(trouble == nil && account.isIn && AccountVault.session() != nil, "вход \(trouble ?? "")")
+
+        // В машине поставили ♥, собрали плейлист и скачали песни — здесь это появляется само
+        var car = Car()
+        await car.enter()
+        let songs = [Car.song(1, "Late Train Home", "Blue Harbor"), Car.song(2, "Северное лето", "Северный ветер"), Car.song(3, "Огни трассы", "Тихие окна"),
+                     Car.song(4, "Glass Garden", "Mira Vale"), Car.song(5, "Рассвет над рекой", "Лето")]
+        if isNew {
+            _ = await car.send([
+                "favorites": ["add": Array(songs.prefix(2))], "songs": ["add": songs],
+                "playlists": ["add": [["id": "tour-road", "name": "В дорогу", "at": Date().milliseconds, "songs": Array(songs.suffix(3))]]]
+            ])
+        }
+        let isSynced = await account.sync()
+        check(isSynced && hearts == own + (isNew ? 2 : 0), "♥ из машины: было \(own), стало \(hearts)")
+        check(PlaylistManager.shared.playlists.contains { $0.name == "В дорогу" && $0.tracks.count == 3 }, "плейлист из машины")
+        check(account.devices.map { $0.kind }.sorted() == (isNew ? ["car", "iphone"] : ["car", "iphone", "tablet"])
+            && account.elsewhere.first?.songs.count == songs.count, "устройства \(account.devices.map { $0.name })")
+        let library = await car.send([:])["library"] as? [String: Any]
+        let shared = (library?["favorites"] as? [Any])?.count ?? -1
+        check(shared == hearts, "♥ с iPhone в машине: \(shared)")
+        await shot("account-in-\(suffix)")
+        if let list = topView().flatMap({ scrollView(in: $0) }) {
+            list.setContentOffset(CGPoint(x: 0, y: max(list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height, 0)), animated: false)
+            await shot("account-in-end-\(suffix)")
+        }
+        await close()
+
+        // Новое устройство показало код, и на него навели камеру: открывается вопрос
+        let tablet = Car()
+        let asked = await tablet.ask("link/start", ["device": ["name": "Планшет", "kind": "tablet", "key": "tour-tablet"]])
+        let (code, secret) = (asked["code"] as? String ?? "", asked["secret"] as? String ?? "")
+        if let link = URL(string: "cloudplayer-link://connect?code=\(code)") { _ = await UIApplication.shared.open(link) }
+        let isOpened = await waitFor(8) { router.accountToOpen?.code == code }
+        check(isOpened, "ссылка открыла вопрос")
+        await shot("account-connect-\(suffix)")
+        let isEarly = await tablet.ask("link/claim", ["code": code, "secret": secret])["token"] == nil
+        let refusal = await account.confirm(code)
+        let isLetIn = await tablet.ask("link/claim", ["code": code, "secret": secret])["token"] != nil
+        check(isEarly && refusal == nil && isLetIn, "новое устройство вошло только после разрешения \(refusal ?? "")")
+        await close()
+
+        if let other = account.elsewhere.first, let root = topView()?.window?.rootViewController {
+            let page = UIHostingController(rootView: NavigationStack { SharedSongsView(title: other.device.name, songs: other.songs, about: "Эти песни скачаны на «\(other.device.name)»") }.themed())
+            root.present(page, animated: false)
+            await shot("account-elsewhere-\(suffix)")
+            page.dismiss(animated: false)
+        }
+
+        let before = hearts
+        let problem = await account.signOut(keepsSongs: true)
+        check(problem == nil && !account.isIn && AccountVault.session() == nil && hearts == before, "вышли, а песни остались \(problem ?? "")")
+    }
+
+    /// Самое верхнее, что сейчас на экране
+    private static func topView() -> UIView? {
+        var top = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
+        while let next = top?.presentedViewController { top = next }
+        return top?.view
     }
 
     /// Быстрые кнопки, которые открывают приложение: те же команды, что iOS по нажатию

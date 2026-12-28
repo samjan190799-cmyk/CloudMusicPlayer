@@ -50,6 +50,19 @@
     <string>Микрофон нужен, чтобы Shazam узнал песню, которая играет рядом.</string>
     <key>NSSupportsLiveActivities</key>
     <true/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLName</key>
+            <string>com.samvel.cloudmusicplayer.connect</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>cloudplayer-link</string>
+            </array>
+        </dict>
+    </array>
     <key>NSAppleMusicUsageDescription</key>
     <string>Разрешите доступ к медиатеке устройств для прослушивания локальной музыки из Apple Music и Файлов.</string>
     <key>CADisableMinimumFrameDurationOnPhone</key>

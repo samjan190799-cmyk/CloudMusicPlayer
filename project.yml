@@ -54,6 +54,13 @@ targets:
         NSMicrophoneUsageDescription: "Микрофон нужен, чтобы Shazam узнал песню, которая играет рядом."
         # Карточка Shazam в Dynamic Island и на экране блокировки
         NSSupportsLiveActivities: true
+        # Кнопка на странице сервера аккаунтов: приложение спрашивает «Подключить это устройство?». Схему cloudplayer сюда
+        # не добавлять: чужие программы и сайты могли бы включать микрофон
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Viewer
+            CFBundleURLName: com.samvel.cloudmusicplayer.connect
+            CFBundleURLSchemes:
+              - cloudplayer-link
     # Общая с виджетом память — см. SharedStore. Включать для неё что-либо в аккаунте разработчика не надо
     entitlements:
       path: Sources/App.entitlements

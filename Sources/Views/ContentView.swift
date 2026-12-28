@@ -90,6 +90,11 @@ struct ContentView: View {
             .overlay { ToastOverlay() }
             .themed()
         }
+        .sheet(item: $router.accountToOpen) { request in
+            AccountSheet(request: request)
+                .overlay { ToastOverlay() }
+                .themed()
+        }
         .onChange(of: router.selectedTab) { tab in
             visitedTabs.insert(tab)
         }

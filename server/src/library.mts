@@ -99,6 +99,8 @@ interface Changes {
   clearsHistory: boolean
   /** `before` — каким плейлист видело устройство: без него не понять, песню удалили или она появилась позже */
   playlists: { add: Playlist[]; remove: { id: string }[]; edit: (Playlist & { before: Song[] })[] }
+  /** Устройство нашло ролики для песен, у которых их не было */
+  found: Song[]
 }
 
 const LIMITS = { favorites: 10_000, dislikes: 3000, songs: 5000, follows: 1000, albums: 1000, notes: 100, history: 300, playlists: 500, tracks: 3000 }
@@ -177,8 +179,9 @@ async function backUp(store: Store, account: string, library: Library, now: numb
 
 /** `isFirst` — устройство только вошло и приносит всё, что на нём было */
 export function apply(library: Library, changes: Changes, device: string, isFirst: boolean): Library {
-  const favorites = changeSongs(library.favorites, changes.favorites, isFirst ? "first" : "video")
-  const dislikes = changeSongs(library.dislikes, changes.dislikes, "name")
+  const complete = completion(changes.found)
+  const favorites = complete(changeSongs(library.favorites, changes.favorites, isFirst ? "first" : "video"))
+  const dislikes = complete(changeSongs(library.dislikes, changes.dislikes, "name"))
   const [liked, disliked] = settle(favorites, dislikes)
   const songs = { ...library.songs }
   const own = changeSongs(songs[device] ?? [], changes.songs, "video")
@@ -187,12 +190,15 @@ export function apply(library: Library, changes: Changes, device: string, isFirs
   return {
     format: 1,
     favorites: newest(liked, LIMITS.favorites),
-    playlists: changePlaylists(library.playlists, changes.playlists),
+    playlists: changePlaylists(library.playlists, changes.playlists).map((playlist) => {
+      const songs = complete(playlist.songs)
+      return songs === playlist.songs ? playlist : { ...playlist, songs }
+    }),
     dislikes: newest(disliked, LIMITS.dislikes),
     follows: newest(changeItems(library.follows, changes.follows, artistKeys), LIMITS.follows),
     albums: newest(changeItems(library.albums, changes.albums, albumKeys), LIMITS.albums),
     notes: newest(changeItems(library.notes, changes.notes, (note) => [plain(note.text)]), LIMITS.notes),
-    history: changeHistory(changes.clearsHistory ? [] : library.history, changes.history),
+    history: complete(changeHistory(changes.clearsHistory ? [] : library.history, changes.history)),
     songs,
     ...(library.day ? { day: library.day } : {}),
   }
@@ -283,6 +289,24 @@ function changeSongs(list: Song[], change: SongChange, sameness: Sameness): Song
     if (known) songs.fill(known, song)
   }
   return songs.list
+}
+
+/**
+ * Дополняет найденными роликами песни, у которых их нет, где бы они ни стояли. Сами песни не появляются
+ * и не пропадают: на iPhone песня без ролика не видна, и о её месте в списках он ничего сказать не может
+ */
+function completion(found: Song[]): (list: Song[]) => Song[] {
+  if (found.length === 0) return (list) => list
+  const known = new Songs(found)
+  return (list) => {
+    if (!list.some((song) => !song.video && known.findAny(song))) return list
+    const songs = new Songs(list.map((song) => ({ ...song })))
+    for (const song of songs.list) {
+      const same = song.video ? undefined : known.findAny(song)
+      if (same) songs.fill(song, same)
+    }
+    return songs.list
+  }
 }
 
 /** У песни и ♥, и 👎 (поставили на разных устройствах) — верим тому, что поставили позже */
@@ -463,6 +487,7 @@ export function readChanges(source: Record<string, unknown>, time: Clock): Chang
         return playlist && { ...playlist, name: string(item.name, 200), before: readSongs(item.before) }
       }),
     },
+    found: readSongs(source.found).filter((song) => song.video),
   }
 }
 

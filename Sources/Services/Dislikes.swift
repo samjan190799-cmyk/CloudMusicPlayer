@@ -41,6 +41,8 @@ final class Dislikes: ObservableObject {
     }
 
     @Published private(set) var marks: [Mark] = []
+    /// Файла нет или он не прочитался (см. `PlaylistManager.isUnread`)
+    private(set) var isUnread = false
 
     /// 👎 из «Моей волны», поставленные до общей кнопки: только id песен и счёт по исполнителям
     private var oldSongs: [String]
@@ -61,7 +63,7 @@ final class Dislikes: ObservableObject {
         }
 
         func contains(_ song: SongIdentity) -> Bool {
-            guard !ids.isEmpty else { return false }
+            guard !(ids.isEmpty && keys.isEmpty) else { return false }
             if ids.contains(Dislikes.plainID(song.id)) { return true }
             let shown = song.display
             // Исполнителя разбираем, только если совпало название: так дешевле
@@ -84,6 +86,8 @@ final class Dislikes: ObservableObject {
         if let data = try? Data(contentsOf: Self.fileURL),
            let saved = try? JSONDecoder().decode([Mark].self, from: data) {
             marks = saved
+        } else {
+            isUnread = true
         }
         rebuildLookup()
     }
@@ -205,6 +209,20 @@ final class Dislikes: ObservableObject {
         return !favorites.isEmpty
     }
 
+    /// Отметка с другого устройства. Номера у песни может и не быть — тогда её узнают по названию
+    static func mark(title: String, artist: String, ids: [String], date: Date) -> Mark {
+        let shown = TrackText.Display(title: title, artist: artist)
+        let key = key(shown)
+        return Mark(title: title, artist: artist, ids: ids.isEmpty ? ["name:" + (key ?? title)] : ids,
+                    keys: [key].compactMap { $0 }, artistKey: artistKey(artist), date: date)
+    }
+
+    /// Отметки, собранные со всех устройств. Песню, которая уже звучит, не прерываем
+    func replace(with next: [Mark]) {
+        marks = next
+        saveMarks()
+    }
+
     private func saveMarks() {
         rebuildLookup()
         guard let data = try? JSONEncoder().encode(marks) else { return }
@@ -234,13 +252,14 @@ final class Dislikes: ObservableObject {
     }
 
     /// Без исполнителя песню по названию не узнать: «Track 01» бывает в каждом альбоме
-    private static func key(_ shown: TrackText.Display) -> String? {
+    static func key(_ shown: TrackText.Display) -> String? {
         let artist = artistKey(shown.artist)
         let title = titleKey(shown.title)
         return artist.isEmpty || title.isEmpty ? nil : artist + "|" + title
     }
 
-    private static func artistKey(_ artist: String) -> String {
+    /// Пусто — вместо исполнителя название сервиса или «Неизвестный исполнитель»
+    static func artistKey(_ artist: String) -> String {
         let key = WaveBuilder.artistKey(artist)
         return WaveBuilder.placeholderArtists.contains(key) || TrackText.isPlaceholder(artist: artist) ? "" : key
     }

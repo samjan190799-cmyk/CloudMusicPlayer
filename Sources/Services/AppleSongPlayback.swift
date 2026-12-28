@@ -634,6 +634,14 @@ final class AppleSongPlayback: ObservableObject {
         scheduleSave()
     }
 
+    /// Пары, найденные на других устройствах. Свои не меняются
+    func preset(_ tracks: [String: YouTubeTrack]) {
+        let new = tracks.filter { resolved[$0.key] == nil }
+        guard !new.isEmpty else { return }
+        resolved.merge(new) { own, _ in own }
+        scheduleSave()
+    }
+
     /// id трека YouTube, которым играет песня (если пара уже найдена)
     func youTubeID(for song: AppleSong) -> String? {
         resolved[song.id]?.id

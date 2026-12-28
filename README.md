@@ -64,6 +64,10 @@ open CloudMusicPlayer.xcodeproj
 
 Выберите свою команду в **Signing & Capabilities** и запустите на устройстве или симуляторе (`Cmd + R`). Фоновое воспроизведение уже включено в `Info.plist` (`UIBackgroundModes: audio`).
 
+### Вход и общая медиатека
+
+Один логин на iPhone, Android и в машине. Сервер аккаунтов — папка `server/`, как его запустить — в [`server/README.md`](server/README.md).
+
 ### Android
 
 Отдельное приложение на Kotlin и Compose — в папке `android/` (Android 8 и новее). Нужны JDK 21 и Android SDK 37:

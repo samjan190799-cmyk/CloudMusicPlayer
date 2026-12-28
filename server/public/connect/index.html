@@ -21,7 +21,7 @@
   if (digits.length === 8) {
     const [code, open, hint] = ["code", "open", "hint"].map((id) => document.getElementById(id))
     code.textContent = digits.slice(0, 4) + "\u00A0" + digits.slice(4)
-    open.href = "cloudplayer://link?code=" + digits
+    open.href = "cloudplayer-link://connect?code=" + digits
     code.hidden = open.hidden = false
     hint.textContent = "Кнопка не сработала? Введите этот код в приложении: «Настройки → Вход → Подключить устройство»."
   }

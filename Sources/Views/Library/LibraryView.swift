@@ -247,6 +247,7 @@ struct LibraryView: View {
             ) {
                 showImporter = true
             }
+            SignInHint()
         } else {
             songList(tracks, placeholder: "Поиск в медиатеке")
         }
@@ -446,6 +447,9 @@ struct LibraryView: View {
         if !songs.isEmpty {
             songList(songs, placeholder: "Поиск в скачанном", showsSize: true)
         }
+
+        ElsewhereSongs()
+            .padding(.horizontal, Metrics.screenPadding)
     }
 
     // MARK: - Альбомы

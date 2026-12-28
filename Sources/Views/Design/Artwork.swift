@@ -104,7 +104,8 @@ struct ArtworkKey: Hashable {
     }
 }
 
-private func isYouTubeSource(_ sourceName: String) -> Bool {
+/// Трек с YouTube: его id — это номер ролика
+func isYouTubeSource(_ sourceName: String) -> Bool {
     sourceName.contains("YouTube") || sourceName == "Аудиокниги"
 }
 

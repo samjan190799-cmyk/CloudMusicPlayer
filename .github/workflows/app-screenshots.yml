@@ -166,11 +166,8 @@ jobs:
         if: steps.app.outputs.cache-hit != 'true'
         run: |
           set +e
-          # Для Пункта управления подписываем как Xcode при запуске в симуляторе («для этого компьютера», без аккаунта)
-          SIGNING=(CODE_SIGNING_ALLOWED=NO)
-          if [ "${{ inputs.what }}" = "controls" ]; then
-            SIGNING=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=)
-          fi
+          # Подписываем как Xcode при запуске в симуляторе («для этого компьютера», без аккаунта): без подписи нет
+          # ни общей памяти с виджетом, ни связки ключей, где лежит вход
           xcodebuild \
             -project CloudMusicPlayer.xcodeproj \
             -scheme CloudMusicPlayer \
@@ -179,7 +176,7 @@ jobs:
             -sdk iphonesimulator \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath build \
-            "${SIGNING[@]}" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
             build > build_log.txt 2>&1
           STATUS=$?
           grep -E "error:|BUILD (SUCCEEDED|FAILED)" build_log.txt | head -60
@@ -244,16 +241,26 @@ jobs:
           APP=$(find "build/Build/Products/$BUILD_KIND-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
           python3 Tools/ControlCheck/story.py "${{ steps.sim.outputs.udid }}" "$APP" shots/controls.txt
 
+      # Вход проверяется с настоящим сервером аккаунтов (папка server): он работает на этом же Mac и всё хранит в памяти
+      - uses: actions/setup-node@v4
+        if: inputs.what != 'controls'
+        with:
+          node-version: 22
+
       - name: Run screenshot tour
         if: inputs.what != 'controls'
         run: |
+          (cd server && LOG=1 nohup node dev.mts 8790 > ../server.log 2>&1 &)
+          for i in $(seq 50); do grep -q 8790 server.log && break; sleep 0.2; done
+          cat server.log
           UDID="${{ steps.sim.outputs.udid }}"
           APP=$(find "build/Build/Products/$BUILD_KIND-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
           BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
           ( sleep 600; echo "TOUR TIMEOUT"; xcrun simctl terminate "$UDID" "$BUNDLE_ID" ) &
           WATCHDOG=$!
           # Кадры снимает само приложение (в Documents/ScreenshotTour), здесь — только журнал
-          xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE_ID" -ScreenshotTour YES 2>&1 \
+          xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE_ID" \
+            -ScreenshotTour YES -accountServer http://127.0.0.1:8790 2>&1 \
             | tee tour.log | grep -a --line-buffered "TOUR " || true
           kill "$WATCHDOG" 2>/dev/null || true
           CONTAINER=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
@@ -262,6 +269,7 @@ jobs:
           echo "Скриншотов: $COUNT"
           echo "## Фототур: $COUNT скриншотов (артефакт screenshots)" >> "$GITHUB_STEP_SUMMARY"
           test "$COUNT" -gt 0
+          if grep -a "TOUR ACCOUNT FAILED" tour.log; then tail -40 server.log; exit 1; fi
 
       - name: Print screenshots
         if: always()
@@ -291,6 +299,7 @@ jobs:
           path: |
             shots/*
             tour.log
+            server.log
             controls_full.log
             build_log.txt
           if-no-files-found: ignore

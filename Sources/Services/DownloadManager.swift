@@ -142,6 +142,8 @@ class DownloadManager: NSObject, ObservableObject {
     static let shared = DownloadManager()
     
     @Published var localTracks: [LocalTrack] = []
+    /// Список скачанного прочитан: до этого он пустой, хотя песни на месте
+    private(set) var isLibraryLoaded = false
     @Published var activeDownloads: [String: Double] = [:] // ID трека -> Прогресс (0.0 ... 1.0)
     /// Неудачные загрузки (ID трека -> причина) — кнопка показывает «Повторить»
     @Published var failedDownloads: [String: String] = [:] {
@@ -377,6 +379,7 @@ class DownloadManager: NSObject, ObservableObject {
         guard FileManager.default.fileExists(atPath: libraryURL.path) else {
             DispatchQueue.main.async {
                 self.localTracks = []
+                self.isLibraryLoaded = true
             }
             return
         }
@@ -387,6 +390,7 @@ class DownloadManager: NSObject, ObservableObject {
             let migrated = fixMisnamedAudioFiles(in: &tracks)
             DispatchQueue.main.async {
                 self.localTracks = tracks
+                self.isLibraryLoaded = true
                 if migrated { self.saveLibrary() }
             }
         } catch {

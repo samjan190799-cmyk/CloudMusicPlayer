@@ -81,7 +81,7 @@ enum TrackActions {
     }
 
     private static func youTubeTrack(for track: PlayerTrack) -> YouTubeTrack? {
-        guard track.sourceName.contains("YouTube") || track.sourceName == "Аудиокниги" else { return nil }
+        guard isYouTubeSource(track.sourceName) else { return nil }
         return YouTubeTrack(
             id: track.id,
             title: track.title,

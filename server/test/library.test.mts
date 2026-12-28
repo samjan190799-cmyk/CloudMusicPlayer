@@ -136,6 +136,41 @@ test("узнали ролик песни: удалённая не возвращ
   assert.deepEqual([after.name, after.songs.map(({ title }: Song) => title)], ["Дорога", ["Кукушка"]])
 })
 
+test("iPhone находит ролики для песен без звука: они дополняются везде, а списки не меняются", async () => {
+  const { devices: [android, iphone] } = await start()
+  const star: Song = { apple: "123", title: "Звезда по имени Солнце", artist: "Кино" }
+  const own: Song = { title: "Кукушка", artist: "Кино", file: true }
+  android.like(star, 1000)
+  android.like(own, 2000)
+  android.like(song(1), 3000)
+  android.dislike({ title: "Спокойная ночь", artist: "Кино" }, 4000)
+  android.now.playlists = [{ id: "дорога", name: "Дорога", at: 1, songs: [song(2), own, star, song(3)] }]
+  await android.sync()
+  await iphone.sync()
+  const found = [
+    { apple: "123", video: "ddddddddddd", title: "Звезда по имени Солнце", artist: "Кино", seconds: 225 },
+    { video: "eeeeeeeeeee", title: "Кукушка", artist: "Кино" },
+    { video: "fffffffffff", title: "Спокойная ночь", artist: "Кино" },
+    // У этой ролик уже есть, а той в медиатеке вовсе нет
+    { video: "ggggggggggg", title: "Песня 1", artist: "Кино" },
+    { video: "hhhhhhhhhhh", title: "Чужая", artist: "Никто" },
+    { title: "Без ролика", artist: "Кино" },
+  ]
+  const answer = await iphone.api("sync", { have: iphone.have, now: Date.now(), wantsAll: true, changes: { found } }, iphone.token)
+  assert.equal(answer.status, 200)
+  const { favorites, playlists, dislikes } = answer.body.library
+  assert.deepEqual(favorites.map(key), ["video000001", "eeeeeeeeeee", "ddddddddddd"])
+  assert.deepEqual([favorites[2].seconds, favorites[2].at, favorites[1].file], [225, 1000, undefined])
+  assert.deepEqual(playlists[0].songs.map(key), ["video000002", "eeeeeeeeeee", "ddddddddddd", "video000003"])
+  assert.deepEqual(dislikes.map(key), ["fffffffffff"])
+  // Для Android это те же самые песни
+  await android.sync()
+  assert.deepEqual(android.now.favorites, favorites)
+  // Повтор ничего не меняет
+  const again = await iphone.api("sync", { have: answer.body.etag, now: Date.now(), changes: { found } }, iphone.token)
+  assert.deepEqual([again.body.etag, again.body.library], [answer.body.etag, undefined])
+})
+
 test("удалённый плейлист не возвращается, даже если в него добавили песню", async () => {
   const { devices: [iphone, car] } = await start()
   iphone.now.playlists.push({ id: "P1", name: "Дорога", at: 1000, songs: [song(1)] })

@@ -74,6 +74,8 @@ final class AppRouter: ObservableObject {
     @Published var similarSeed: SimilarSeed? = nil
     /// Релиз из уведомления «Новый релиз» — открывается листом
     @Published var releaseToOpen: AppleAlbumItem? = nil
+    /// «Вход» листом: по ссылке с экрана нового устройства или из пустой медиатеки
+    @Published var accountToOpen: AccountSheet.Request? = nil
     @Published var toast: Toast? = nil
     /// Меняется, когда поиск надо открыть чистым: экран строится заново
     @Published var searchNumber = 0
@@ -130,6 +132,7 @@ final class AppRouter: ObservableObject {
         storyTrack = nil
         similarSeed = nil
         releaseToOpen = nil
+        accountToOpen = nil
     }
 
     /// Листы показывает корень приложения, по одному: пока открыт лист с песнями (Shazam, «Похожие», релиз),

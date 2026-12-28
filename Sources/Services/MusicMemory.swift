@@ -27,6 +27,8 @@ final class MusicMemory: ObservableObject {
 
     /// Свежие в конце
     @Published private(set) var facts: [Fact] = []
+    /// Файла нет или он не прочитался (см. `PlaylistManager.isUnread`)
+    private(set) var isUnread = false
 
     /// Кого и что не включать (`key`). Подборки спрашивают об этом и в фоне
     private var bans: Set<String> = []
@@ -44,6 +46,8 @@ final class MusicMemory: ObservableObject {
     private init() {
         if let data = try? Data(contentsOf: Self.fileURL), let saved = try? JSONDecoder().decode([Fact].self, from: data) {
             facts = saved
+        } else {
+            isUnread = true
         }
         rebuildBans()
     }
@@ -117,6 +121,12 @@ final class MusicMemory: ObservableObject {
     func forget(_ ids: Set<UUID>) {
         guard facts.contains(where: { ids.contains($0.id) }) else { return }
         facts.removeAll { ids.contains($0.id) }
+        changed()
+    }
+
+    /// Записи, собранные со всех устройств
+    func replace(with next: [Fact]) {
+        facts = next
         changed()
     }
 

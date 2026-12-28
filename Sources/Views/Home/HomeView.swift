@@ -289,6 +289,7 @@ struct HomeView: View {
             OnboardingRow(icon: "square.and.arrow.down.fill", title: "Импортируйте файлы", subtitle: "MP3, M4A, FLAC и другие из приложения «Файлы»") {
                 showImporter = true
             }
+            SignInRow()
         }
         .padding(.horizontal, Metrics.screenPadding)
     }
@@ -528,6 +529,19 @@ private struct DownloadsQuickTile: View {
 }
 
 // MARK: - Строка онбординга
+
+/// Отдельный вид: аккаунт меняется при каждой сверке, и главная перерисовывалась бы вместе с ним целиком
+private struct SignInRow: View {
+    @ObservedObject private var account = Account.shared
+
+    var body: some View {
+        if !account.isIn {
+            OnboardingRow(icon: "laptopcomputer.and.iphone", title: "Войдите в аккаунт", subtitle: "Песни с другого вашего устройства появятся и здесь") {
+                AppRouter.shared.accountToOpen = .init()
+            }
+        }
+    }
+}
 
 private struct OnboardingRow: View {
     let icon: String

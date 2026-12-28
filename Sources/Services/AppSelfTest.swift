@@ -163,7 +163,7 @@ final class AppSelfTest: ObservableObject {
         if !full {
             // История записывается чуть позже смены трека — ждём и возвращаем как было
             await sleepFor(1)
-            ListeningHistory.shared.restore(savedHistory)
+            ListeningHistory.shared.replace(with: savedHistory)
             SongOfDay.shared.refresh()
         }
 

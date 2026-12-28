@@ -409,6 +409,14 @@ enum QuickActions {
         }
     }
 
+    /// Код с экрана нового устройства: спросить, подключить ли его
+    static func connectDevice(code: String) {
+        whenOpened {
+            await closeSheets()
+            if !Task.isCancelled { router.accountToOpen = .init(code: code) }
+        }
+    }
+
     /// Приложение вышло на экран. Если Shazam ещё слушает, показываем его: карточки поверх приложения не видно
     static func appOpened() {
         guard #available(iOS 17.0, *), ShazamCard.shared.appOpened() else { return }

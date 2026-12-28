@@ -19,6 +19,8 @@ final class ListeningHistory: ObservableObject {
 
     /// Отсортировано от последнего к самому давнему
     @Published private(set) var entries: [HistoryEntry] = []
+    /// Файла нет или он не прочитался (см. `PlaylistManager.isUnread`)
+    private(set) var isUnread = false
 
     private let fileName = "ListeningHistory.json"
     private let maxEntries = 300
@@ -75,9 +77,9 @@ final class ListeningHistory: ObservableObject {
         save()
     }
 
-    /// Вернуть историю как была: самопроверка на телефоне не оставляет в ней своих тестовых песен
-    func restore(_ saved: [HistoryEntry]) {
-        entries = saved
+    /// История со всех устройств или та, что была до самопроверки: своих тестовых песен она не оставляет
+    func replace(with next: [HistoryEntry]) {
+        entries = next
         save()
     }
 
@@ -104,6 +106,7 @@ final class ListeningHistory: ObservableObject {
     private func load() {
         guard let data = try? Data(contentsOf: fileURL),
               let decoded = try? JSONDecoder().decode([HistoryEntry].self, from: data) else {
+            isUnread = true
             return
         }
         entries = decoded

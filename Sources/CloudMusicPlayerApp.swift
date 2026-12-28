@@ -16,6 +16,8 @@ struct CloudMusicPlayerApp: App {
         // История и цвет обложки следят за текущим треком с самого старта
         _ = ListeningHistory.shared
         _ = NowPlayingArtwork.shared
+        // ♥ и 👎 с виджета ставят и в закрытом приложении — аккаунт должен это увидеть
+        _ = Account.shared
     }
     
     var body: some Scene {
@@ -23,7 +25,9 @@ struct CloudMusicPlayerApp: App {
             ContentView()
                 .themed()
                 .onOpenURL { url in
-                    if let link = AppLink(url) {
+                    if AccountServer.isLink(url) {
+                        if let code = AccountServer.code(in: url) { QuickActions.connectDevice(code: code) }
+                    } else if let link = AppLink(url) {
                         QuickActions.open(link)
                     } else {
                         TelegramShareManager.shared.handleIncomingAudioURL(url)
@@ -50,12 +54,14 @@ struct CloudMusicPlayerApp: App {
             switch phase {
             case .active:
                 QuickActions.appOpened()
+                Account.shared.opened()
                 ArtistFollows.shared.checkIfNeeded()
                 // Локальный прокси звука мог «уснуть» вместе с приложением
                 StreamProxy.shared.wake()
                 // Программа плеера YouTube — снова в памяти: на паузе в фоне её освобождают
                 Task.detached(priority: .utility) { await YouTubeLinks.shared.warmUp() }
             case .background:
+                Account.shared.closing()
                 ArtistFollows.scheduleBackgroundRefresh()
                 // Пока приложение было на экране, в настройках могли сменить акцент
                 WidgetFeed.shared.refresh()

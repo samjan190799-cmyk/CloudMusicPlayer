@@ -47,6 +47,9 @@ struct DownloadsView: View {
                         .padding(.horizontal, Metrics.screenPadding)
                     }
                 }
+
+                ElsewhereSongs()
+                    .padding(.horizontal, Metrics.screenPadding)
             }
             .padding(.top, 8)
             .padding(.bottom, 24)

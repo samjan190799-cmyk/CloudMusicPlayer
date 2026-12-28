@@ -51,6 +51,13 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                         .onTapGesture { secretTap() }
 
+                    NavigationLink {
+                        AccountView()
+                    } label: {
+                        AccountRow()
+                    }
+                    .buttonStyle(.plain)
+
                     appearanceSection
                     coversSection
                     playbackSection
@@ -607,9 +614,11 @@ struct SettingsLabel: View {
 
 struct SettingsNavigationRow: View {
     let title: String
-    let subtitle: String
+    var subtitle: String? = nil
     let icon: String
     var isConnected: Bool? = nil
+    /// Значок справа: стрелка — откроется страница, «…» — меню
+    var symbol: String? = "chevron.right"
 
     @Environment(\.accent) private var accent
 
@@ -627,9 +636,11 @@ struct SettingsNavigationRow: View {
                     .fill(isConnected ? Palette.success : Palette.textTertiary)
                     .frame(width: 8, height: 8)
             }
-            Image(systemName: "chevron.right")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(Palette.textTertiary)
+            if let symbol = symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Palette.textTertiary)
+            }
         }
         .contentShape(Rectangle())
     }

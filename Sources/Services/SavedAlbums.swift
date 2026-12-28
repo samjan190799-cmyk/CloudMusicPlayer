@@ -82,6 +82,8 @@ final class SavedAlbumsManager: ObservableObject {
     static let shared = SavedAlbumsManager()
 
     @Published private(set) var collections: [SavedCollection] = []
+    /// Файла нет или он не прочитался (см. `PlaylistManager.isUnread`)
+    private(set) var isUnread = false
 
     private let fileName = "SavedAlbums.json"
 
@@ -142,7 +144,7 @@ final class SavedAlbumsManager: ObservableObject {
             collections.insert(item, at: 0)
         }
         persist()
-        cacheCover(for: item)
+        cacheCovers(for: [item])
     }
 
     // MARK: - Apple Music
@@ -202,16 +204,27 @@ final class SavedAlbumsManager: ObservableObject {
             collections.insert(item, at: 0)
         }
         persist()
-        cacheCover(for: item)
+        cacheCovers(for: [item])
     }
 
     func remove(id: String) {
         guard let item = collection(id: id) else { return }
-        if let url = item.localCoverURL {
-            try? FileManager.default.removeItem(at: url)
-        }
+        Self.removeCover(of: item)
         collections.removeAll { $0.id == id }
         persist()
+    }
+
+    /// Альбомы, собранные со всех устройств
+    func replace(with next: [SavedCollection]) {
+        let (old, new) = (Set(collections.map { $0.id }), Set(next.map { $0.id }))
+        collections.filter { !new.contains($0.id) }.forEach(Self.removeCover)
+        collections = next
+        persist()
+        cacheCovers(for: next.filter { !old.contains($0.id) })
+    }
+
+    private static func removeCover(of item: SavedCollection) {
+        if let url = item.localCoverURL { try? FileManager.default.removeItem(at: url) }
     }
 
     // MARK: - Хранение
@@ -220,6 +233,7 @@ final class SavedAlbumsManager: ObservableObject {
         guard let data = try? Data(contentsOf: fileURL),
               let decoded = try? JSONDecoder().decode([SavedCollection].self, from: data) else {
             collections = []
+            isUnread = true
             return
         }
         collections = decoded.sorted { $0.savedAt > $1.savedAt }
@@ -234,32 +248,31 @@ final class SavedAlbumsManager: ObservableObject {
         }
     }
 
-    /// Сохраняет обложку на устройство, чтобы альбом выглядел как надо и без сети
-    private func cacheCover(for item: SavedCollection) {
-        guard item.localCoverURL == nil, let remote = item.coverURL else { return }
-        let id = item.id
+    /// Сохраняет обложки на устройство, чтобы альбомы выглядели как надо и без сети
+    private func cacheCovers(for items: [SavedCollection]) {
+        let missing = items.filter { $0.localCoverURL == nil && $0.coverURL != nil }
+        guard !missing.isEmpty else { return }
         Task { [weak self] in
-            guard let image = await ArtworkLoader.remoteImage(at: remote),
-                  let data = image.jpegData(compressionQuality: 0.88) else { return }
+            for item in missing { await self?.cacheCover(for: item) }
+        }
+    }
 
-            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            let folder = docs.appendingPathComponent("AlbumCovers", isDirectory: true)
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    private func cacheCover(for item: SavedCollection) async {
+        guard let remote = item.coverURL, let image = await ArtworkLoader.remoteImage(at: remote),
+              let data = image.jpegData(compressionQuality: 0.88) else { return }
 
-            let safe = String(id.map { $0.isLetter || $0.isNumber ? $0 : "_" })
-            let relative = "AlbumCovers/\(safe).jpg"
-            do {
-                try data.write(to: docs.appendingPathComponent(relative), options: .atomic)
-            } catch {
-                return
-            }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let folder = docs.appendingPathComponent("AlbumCovers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
-            await MainActor.run {
-                guard let self = self,
-                      let index = self.collections.firstIndex(where: { $0.id == id }) else { return }
-                self.collections[index].localCoverPath = relative
-                self.persist()
-            }
+        let safe = String(item.id.map { $0.isLetter || $0.isNumber ? $0 : "_" })
+        let relative = "AlbumCovers/\(safe).jpg"
+        guard (try? data.write(to: docs.appendingPathComponent(relative), options: .atomic)) != nil else { return }
+
+        await MainActor.run {
+            guard let index = self.collections.firstIndex(where: { $0.id == item.id }) else { return }
+            self.collections[index].localCoverPath = relative
+            self.persist()
         }
     }
 }

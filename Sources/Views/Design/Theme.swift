@@ -482,6 +482,19 @@ enum Formatters {
         return formatter.string(fromByteCount: bytes)
     }
 
+    /// «только что», «5 минут назад», «вчера»
+    static func ago(_ date: Date, now: Date = Date()) -> String {
+        guard now.timeIntervalSince(date) >= 60 else { return "только что" }
+        return relative.localizedString(for: date, relativeTo: now)
+    }
+
+    private static let relative: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.dateTimeStyle = .named
+        return formatter
+    }()
+
     /// «1 трек», «3 трека», «12 треков»
     static func tracks(_ count: Int) -> String {
         "\(count) \(plural(count, one: "трек", few: "трека", many: "треков"))"

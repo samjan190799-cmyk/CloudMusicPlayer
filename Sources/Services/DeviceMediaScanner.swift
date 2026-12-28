@@ -14,6 +14,11 @@ final class DeviceMediaScanner: ObservableObject {
     @Published var importedTracks: [LocalTrack] = []
     @Published var isAppleMusicAuthorized = false
     @Published var isScanning = false
+    /// Просмотрены ли после запуска файлы и «Музыка»: до этого списки пустые, хотя песни на месте
+    private(set) var hasScannedFiles = false
+    private(set) var hasScannedMusic = false
+    /// С него начинаются id песен из «Музыки»
+    static let musicPrefix = "applemusic_"
     
     // Постоянное хранилище списка импортированных треков
     private let importedTracksKey = "com.samvel.cloudmusicplayer.importedTracks"
@@ -90,6 +95,7 @@ final class DeviceMediaScanner: ObservableObject {
             }
             
             await MainActor.run {
+                self.hasScannedFiles = true
                 self.filesAppTracks = foundTracks
                 self.isScanning = false
             }
@@ -124,7 +130,7 @@ final class DeviceMediaScanner: ObservableObject {
                 let artist = item.artist ?? item.albumArtist ?? "Apple Music"
                 
                 let track = LocalTrack(
-                    id: "applemusic_\(item.persistentID)",
+                    id: Self.musicPrefix + "\(item.persistentID)",
                     title: title,
                     source: .device,
                     relativePath: assetURL.absoluteString,
@@ -139,6 +145,7 @@ final class DeviceMediaScanner: ObservableObject {
             
             await MainActor.run {
                 self.isAppleMusicAuthorized = true
+                self.hasScannedMusic = true
                 self.deviceTracks = tracks
                 self.isScanning = false
             }

@@ -48,6 +48,8 @@ final class ArtistFollows: ObservableObject {
     static let notificationsKey = "releaseNotifications"
 
     @Published private(set) var artists: [FollowedArtist] = []
+    /// Файла нет или он не прочитался (см. `PlaylistManager.isUnread`)
+    private(set) var isUnread = false
     @Published private(set) var isChecking = false
     @Published private(set) var lastCheck: Date? = nil
 
@@ -61,6 +63,8 @@ final class ArtistFollows: ObservableObject {
         if let data = try? Data(contentsOf: Self.fileURL),
            let saved = try? JSONDecoder().decode([FollowedArtist].self, from: data) {
             artists = saved
+        } else {
+            isUnread = true
         }
         lastCheck = UserDefaults.standard.object(forKey: Self.lastCheckKey) as? Date
     }
@@ -90,17 +94,28 @@ final class ArtistFollows: ObservableObject {
         HapticManager.shared.triggerNotification(type: .success)
         AppRouter.shared.showToast("Вы подписаны на \(artist.name)", icon: "bell.fill")
         requestNotificationPermission()
-        // Запоминаем текущий релиз как точку отсчёта — уведомим только о следующих
-        let id = artist.id
+        rememberReleases(of: [artist.id])
+    }
+
+    /// Подписки, собранные со всех устройств: ни сообщений, ни вопроса об уведомлениях — подписались не здесь
+    func replace(with next: [FollowedArtist]) {
+        let known = Set(artists.map { $0.id })
+        artists = next
+        save()
+        rememberReleases(of: next.map { $0.id }.filter { !known.contains($0) })
+    }
+
+    /// Запоминаем текущий релиз как точку отсчёта — уведомим только о следующих
+    private func rememberReleases(of ids: [String]) {
+        guard !ids.isEmpty else { return }
         Task {
-            guard let release = await Self.fetchLatestRelease(artistID: id) else { return }
-            await MainActor.run {
-                guard let index = self.artists.firstIndex(where: { $0.id == id }) else { return }
-                self.artists[index].latestRelease = release
-                if self.artists[index].artworkTemplate == nil {
-                    self.artists[index].artworkTemplate = artist.artworkTemplate
+            for id in ids {
+                guard let release = await Self.fetchLatestRelease(artistID: id) else { continue }
+                await MainActor.run {
+                    guard let index = self.artists.firstIndex(where: { $0.id == id }) else { return }
+                    self.artists[index].latestRelease = release
+                    self.save()
                 }
-                self.save()
             }
         }
     }

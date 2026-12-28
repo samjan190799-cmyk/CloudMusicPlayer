@@ -63,6 +63,8 @@ class PlaylistManager: ObservableObject {
     static let favoritesUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
     
     @Published var playlists: [Playlist] = []
+    /// Файла нет или он не прочитался. Песни вернёт аккаунт: пустой список он не примет за «всё удалили»
+    private(set) var isUnread = false
     
     private let playlistsFileName = "Playlists.json"
     
@@ -80,6 +82,7 @@ class PlaylistManager: ObservableObject {
     func loadPlaylists() {
         guard FileManager.default.fileExists(atPath: playlistsURL.path) else {
             self.playlists = []
+            isUnread = true
             return
         }
         
@@ -89,6 +92,7 @@ class PlaylistManager: ObservableObject {
         } catch {
             print("Ошибка загрузки базы данных плейлистов: \(error)")
             self.playlists = []
+            isUnread = true
         }
     }
     
@@ -96,12 +100,19 @@ class PlaylistManager: ObservableObject {
     func savePlaylists() {
         do {
             let data = try JSONEncoder().encode(playlists)
-            try data.write(to: playlistsURL)
+            try data.write(to: playlistsURL, options: .atomic)
         } catch {
             print("Ошибка сохранения базы данных плейлистов: \(error)")
         }
     }
     
+    /// Списки, собранные со всех устройств. ♥ поставили не здесь: ни сообщений, ни скачивания
+    func replace(with next: [Playlist]) {
+        playlists = next
+        ensureFavoritesPlaylistExists()
+        savePlaylists()
+    }
+
     /// Создание нового плейлиста; возвращает его id
     @discardableResult
     func createPlaylist(name: String) -> UUID? {
