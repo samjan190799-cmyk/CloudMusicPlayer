@@ -37,27 +37,28 @@ object Http {
     }
 
     suspend fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 12_000): Answer =
-        send(Request.Builder().url(url), headers, timeoutMs)
+        send(url, headers, timeoutMs) { this }
 
     suspend fun post(url: String, body: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 12_000): Answer =
-        send(Request.Builder().url(url).post(body.toByteArray().toRequestBody(jsonType)), headers, timeoutMs)
+        send(url, headers, timeoutMs) { post(body.toByteArray().toRequestBody(jsonType)) }
 
     /** Проверкам: придержать запрос к этому адресу, чтобы не засыпать сервис вопросами */
     var gate: (suspend (host: String) -> Unit)? = null
 
     private val jsonType = "application/json".toMediaType()
 
-    private suspend fun send(builder: Request.Builder, headers: Map<String, String>, timeoutMs: Long): Answer = withContext(Dispatchers.IO) {
-        for ((name, value) in headers) builder.header(name, value)
+    private suspend fun send(url: String, headers: Map<String, String>, timeoutMs: Long, fill: Request.Builder.() -> Request.Builder): Answer = withContext(Dispatchers.IO) {
         try {
-            gate?.invoke(builder.build().url.host)
-            val call = client.newCall(builder.build())
+            val request = Request.Builder().url(url).apply { for ((name, value) in headers) header(name, value) }.fill().build()
+            gate?.invoke(request.url.host)
+            val call = client.newCall(request)
             call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
             call.await().use { Answer(it.code, it.body.string()) }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: IOException) {
-            Core.log("Сеть: ${builder.build().url.host} — ${e.message ?: e.javaClass.simpleName}")
+        } catch (e: Exception) {
+            // Обрыв связи, а ещё — адрес или ключ с буквами, которые в запрос не вставить
+            Core.log("Сеть: ${url.substringAfter("//").substringBefore('/')} — ${if (e is IOException) e.message ?: e.javaClass.simpleName else e.javaClass.simpleName}")
             Answer(0, "")
         }
     }

@@ -29,6 +29,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.samvel.cloudmusicplayer.R
 import com.samvel.cloudmusicplayer.app
+import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Covers
 import com.samvel.cloudmusicplayer.core.Song
 import java.util.Locale
@@ -104,7 +105,7 @@ val Song.drawnCover: DrawnCover get() = DrawnCover(id, title)
 
 /** Обложка картинкой: для шторки, экрана блокировки, виджета и цвета плеера */
 object CoverArt : BitmapLoader {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + Core.safety)
 
     fun address(song: Song): Uri = Uri.Builder().scheme("cover").authority("song").appendQueryParameter("seed", song.id).appendQueryParameter("title", song.title)
         .apply { song.cover?.let { appendQueryParameter("url", it) } }.build()

@@ -100,7 +100,7 @@ fun SettingsScreen() {
         item { Look() }
         item {
             Group("Звук") {
-                Toggle("Одинаковая громкость", "Тихие песни чуть громче, громкие тише", "loudnessNormalization", true)
+                Toggle("Одинаковая громкость", "Громкие песни играют чуть тише", "loudnessNormalization", true)
                 MenuRow("Эквалайзер", R.drawable.ic_equalizer, Equalizer.title, trailing = { Next() }) { Nav.open(Page.Equalizer) }
                 val sleep = sleepCaption()
                 MenuRow("Таймер сна", R.drawable.ic_moon, if (SleepTimer.isAfterSong) "После этой песни" else sleep?.let { "Осталось: $it" } ?: "Выключен", trailing = { Next() }) { Nav.sheet = Sheet.Sleep }
@@ -161,6 +161,8 @@ private fun Toggle(title: String, about: String, key: String, isOnFirst: Boolean
 
 @Composable
 private fun ToggleRow(title: String, about: String?, isOn: Boolean, onChange: (Boolean) -> Unit) = MenuRow(title, null, about, trailing = {
+    // Длинная подпись не подходит к переключателю вплотную
+    Spacer(Modifier.width(10.dp))
     Switch(isOn, onChange, colors = SwitchDefaults.colors(checkedTrackColor = colors.accent, checkedThumbColor = Color.White, uncheckedTrackColor = colors.fill, uncheckedThumbColor = colors.third, uncheckedBorderColor = Color.Transparent))
 }) { onChange(!isOn) }
 

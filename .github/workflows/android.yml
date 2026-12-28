@@ -102,7 +102,7 @@ jobs:
           adb logcat -G 16M || true
           adb logcat -c || true
           adb logcat -v time > logcat.txt &
-          for part in a_screens b_music c_background d_radio e_downloads f_links g_shapes h_widget i_youtube; do
+          for part in a_screens b_music c_background d_radio e_downloads f_links g_shapes h_widget i_youtube j_memory; do
             echo "=== $part"
             timeout 420 adb shell am instrument -w -e class "com.samvel.cloudmusicplayer.WalkTest#$part" com.samvel.cloudmusicplayer.test/androidx.test.runner.AndroidJUnitRunner | grep -vE '^$|INSTRUMENTATION_STATUS' | head -60 || true
           done | tee instrument.txt

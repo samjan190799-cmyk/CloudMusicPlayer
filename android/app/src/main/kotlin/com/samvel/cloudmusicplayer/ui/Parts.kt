@@ -1,5 +1,6 @@
 package com.samvel.cloudmusicplayer.ui
 
+import android.os.Build
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -54,6 +56,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
@@ -92,6 +95,12 @@ fun Icon(@DrawableRes icon: Int, color: Color = colors.text, size: Dp = 22.dp, m
 fun Spinner(color: Color = colors.accent, size: Dp = 22.dp, modifier: Modifier = Modifier) = CircularProgressIndicator(modifier.size(size), color, strokeWidth = 2.5.dp, trackColor = Color.Transparent)
 
 // MARK: Нажатия
+
+/** Первая строка списка, который наполняется по частям. Список держится за верхнюю видимую строку: без этой всё, что встаёт выше остального, оказалось бы за краем экрана */
+fun LazyListScope.top() = item(key = "top") { Spacer(Modifier.height(1.dp)) }
+
+/** Мягкая тень. До Android 9 её цвет не настраивается: система рисует густую чёрную, поэтому там она в несколько раз ниже */
+fun Modifier.lifted(height: Dp, shape: Shape, color: Color): Modifier = shadow(if (Build.VERSION.SDK_INT < 28) height / 5 else height, shape, ambientColor = color, spotColor = color)
 
 /** Кнопка чуть сжимается под пальцем */
 @Composable
@@ -238,11 +247,16 @@ fun ItemCard(item: Item, width: Dp = 146.dp, onLong: (() -> Unit)? = null, onCli
     }
 }
 
+/** Имя карточки в списке. Двух одинаковых имён список не прощает — закрывает приложение, а каталоги повторы присылают: поэтому рядом всегда `distinctBy` */
+val Item.listKey: String get() = "$kind $id $title"
+
 @Composable
-fun ItemShelf(items: List<Item>, width: Dp = 146.dp, onClick: (Item) -> Unit) =
+fun ItemShelf(items: List<Item>, width: Dp = 146.dp, onClick: (Item) -> Unit) {
+    val shown = remember(items) { items.distinctBy { it.listKey } }
     LazyRow(contentPadding = PaddingValues(horizontal = EDGE), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        items(items, key = { "${it.kind} ${it.id}" }) { item -> ItemCard(item, width) { onClick(item) } }
+        items(shown, key = { it.listKey }) { item -> ItemCard(item, width) { onClick(item) } }
     }
+}
 
 /** Строка настройки или меню */
 @Composable

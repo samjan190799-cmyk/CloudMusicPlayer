@@ -1,5 +1,6 @@
 package com.samvel.cloudmusicplayer.ui
 
+import android.os.Build
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +29,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -40,8 +42,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
 import com.samvel.cloudmusicplayer.R
 import com.samvel.cloudmusicplayer.core.Item
 import com.samvel.cloudmusicplayer.core.Library
@@ -81,6 +86,7 @@ private fun SheetView(sheet: Sheet) {
         // Лист — отдельное окно: часы над ним остаются такими, какими были, а полоска внизу лежит уже на самом листе
         properties = ModalBottomSheetProperties(isAppearanceLightStatusBars = !colors.isNight && !Nav.isPlayerOpen, isAppearanceLightNavigationBars = !colors.isNight),
     ) {
+        ButtonsBacking()
         when (sheet) {
             is Sheet.OfSong -> SongMenu(sheet.song, sheet.playlist, close)
             is Sheet.AddTo -> PlaylistPicker(sheet.songs, close)
@@ -95,6 +101,15 @@ private fun SheetView(sheet: Sheet) {
             Sheet.Speed -> Speed()
         }
     }
+}
+
+/** Лист, открытый наполовину, уходит под кнопки «Назад» и «Домой»: без подложки они ложились бы прямо на строки. Там, где вместо кнопок жесты, система её не рисует */
+@Composable
+private fun ButtonsBacking() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    val color = colors.raised.copy(alpha = 0.92f).toArgb()
+    @Suppress("DEPRECATION")
+    SideEffect { if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = true else window.navigationBarColor = color }
 }
 
 // MARK: Песня

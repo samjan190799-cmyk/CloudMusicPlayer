@@ -47,6 +47,7 @@ import com.samvel.cloudmusicplayer.core.ChatList
 import com.samvel.cloudmusicplayer.core.ChatMessage
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.Note
+import com.samvel.cloudmusicplayer.core.RUSSIAN
 import com.samvel.cloudmusicplayer.core.RadioStations
 import com.samvel.cloudmusicplayer.core.songsCount
 import com.samvel.cloudmusicplayer.player.Actions
@@ -69,7 +70,8 @@ fun AssistantScreen() {
         draft = ""
         keyboard.clearFocus()
     }
-    LaunchedEffect(messages.size, status != null) { list.animateScrollToItem((list.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)) }
+    // К последнему сообщению. В пустом чате одно приветствие: его читают с начала
+    LaunchedEffect(messages.size, status != null) { if (messages.isEmpty()) list.scrollToItem(0) else list.animateScrollToItem(messages.size + if (status != null) 1 else 0) }
     Column {
         TopBar("Ассистент", isLarge = true) {
             RoundButton(R.drawable.ic_memory, "Память") { Nav.open(Page.Memory) }
@@ -184,7 +186,7 @@ fun MemoryPage() {
     val stations = remember(version, Live.playing.entry?.id) { AssistantPrompt.stations() }
     val all = remember { RadioStations.genres + RadioStations.moods }
     val out = remember(Live.dislikes, notes) { AssistantPrompt.artistsOut() }
-    val date = remember { DateFormat.getDateInstance(DateFormat.MEDIUM) }
+    val date = remember { DateFormat.getDateInstance(DateFormat.LONG, RUSSIAN) }
     Frame("Память") {
         item(key = "notes") { Section("Вы рассказали") }
         if (notes.isEmpty()) item(key = "none") { Hint("Пока ничего. Напишите в чат, например: «не включай этого исполнителя», «люблю Кино», «по вечерам слушаю джаз».") }

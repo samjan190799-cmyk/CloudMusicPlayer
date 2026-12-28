@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
     private fun follow(intent: Intent) {
         // Открыли из списка недавних: старое намерение уже исполнено
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        if (intent.action == Intent.ACTION_SEND) { intent.getStringExtra(Intent.EXTRA_TEXT)?.let(Nav::search); return }
+        if (intent.action == Intent.ACTION_SEND) { intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.let { Nav.search("$it") }; return }
         when (intent.data?.takeIf { it.scheme == "cloudplayer" }?.host) {
             "player" -> if (Playback.state.value.song != null) Nav.isPlayerOpen = true
             "downloads" -> { Nav.select(Tab.Library); Nav.open(Page.Downloaded) }

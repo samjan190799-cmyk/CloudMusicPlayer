@@ -140,6 +140,7 @@ private class ChunkSource(factory: DataSource.Factory, private val videoId: Stri
     private var position = 0L
     private var end = 0L
     private var chunkEnd = 0L
+    private var empty = 0
     private var isOpen = false
 
     override fun addTransferListener(listener: TransferListener) = http.addTransferListener(listener)
@@ -182,11 +183,13 @@ private class ChunkSource(factory: DataSource.Factory, private val videoId: Stri
         if (length == 0) return 0
         if (position >= end) return C.RESULT_END_OF_INPUT
         if (position >= chunkEnd) openChunk()
-        val count = http.read(buffer, offset, minOf(length.toLong(), chunkEnd - position).toInt())
-        if (count > 0) { position += count; return count }
-        // Кусок пришёл короче обещанного — просим остаток
-        chunkEnd = position
-        return read(buffer, offset, length)
+        while (true) {
+            val count = http.read(buffer, offset, minOf(length.toLong(), chunkEnd - position).toInt())
+            if (count > 0) { position += count; empty = 0; return count }
+            // Кусок пришёл короче обещанного — просим остаток. Пустых подряд — не больше трёх, иначе просили бы без конца
+            if (++empty > 3) throw IOException("YouTube присылает пустые куски")
+            openChunk()
+        }
     }
 
     override fun getUri(): Uri? = if (isOpen) spec.uri else null

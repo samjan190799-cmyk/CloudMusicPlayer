@@ -19,6 +19,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.metadata.icy.IcyInfo
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import com.samvel.cloudmusicplayer.R
 import com.samvel.cloudmusicplayer.app
 import com.samvel.cloudmusicplayer.core.Catalog
@@ -46,6 +47,7 @@ import com.samvel.cloudmusicplayer.core.withDeadline
 import com.samvel.cloudmusicplayer.phone.Connection
 import com.samvel.cloudmusicplayer.phone.CoverArt
 import com.samvel.cloudmusicplayer.phone.Messages
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -93,7 +95,7 @@ data class Playing(
 
 /** Плеер приложения: очередь, звук, радио и волна. Все обращения — на главном потоке */
 object Playback : Deck {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + Core.safety)
     private val playing = MutableStateFlow(Playing())
     val state: StateFlow<Playing> = playing.asStateFlow()
     private val starting = MutableStateFlow<String?>(null)
@@ -231,7 +233,11 @@ object Playback : Deck {
     /** Служба держит музыку, когда приложение свернули, и показывает кнопки в шторке */
     private fun resume() {
         runCatching { app.startService(Intent(app, PlaybackService::class.java)) }.onFailure { Core.log("Плеер: служба не запустилась — ${it.message}") }
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        if (player.playbackState == Player.STATE_IDLE) {
+            // Пока станция молчала, её эфир ушёл вперёд
+            if (stations.isNotEmpty()) player.seekToDefaultPosition()
+            player.prepare()
+        }
         player.play()
     }
 
@@ -272,11 +278,13 @@ object Playback : Deck {
         starting.value = context
         val number = generation
         scope.launch {
-            val (songs, title, source) = begin()
+            val found = try { begin() } catch (e: CancellationException) { throw e } catch (e: Exception) { Core.log("${Core.UNEXPECTED} $context не подобралась — $e"); null }
             // Пока подбирались песни, включили что-то другое
             if (starting.value != context || generation != number) return@launch
             starting.value = null
-            if (songs.isEmpty()) { PlaybackService.release(); return@launch }
+            if (found == null) Messages.show("Не получилось включить, попробуйте ещё раз", R.drawable.ic_warning)
+            if (found == null || found.first.isEmpty()) { PlaybackService.release(); return@launch }
+            val (songs, title, source) = found
             original = null
             begin(songs.map { entry(it) }, 0, context, title, source)
         }
@@ -455,6 +463,7 @@ object Playback : Deck {
         val place = queue.indexOfFirst { SongSet.same(it.song, song) }
         val wasCurrent = place >= 0 && place == index
         val at = if (wasCurrent) player.currentPosition else 0
+        val wasOn = player.playWhenReady
         // Радио и волна убирают из очереди и остальные песни этого исполнителя
         val artist = song.artistKey
         val leaving = queue.drop(index + 1).filter { SongSet.same(it.song, song) || (source != null && !it.isByHand && artist.isNotEmpty() && it.song.artistKey == artist) }.map { it.id }.toSet()
@@ -481,7 +490,7 @@ object Playback : Deck {
                 }
                 player.seekTo(target, at)
                 stopWaiting()
-                resume()
+                if (wasOn) resume()
                 changed()
             }
         }, undo != null)
@@ -508,9 +517,11 @@ object Playback : Deck {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) tick() else save()
         }
-        /** Название песни в эфире станция присылает вместе со звуком */
+        /** Название песни в эфире станция присылает вместе со звуком: сплошной поток — одной строкой, эфир кусками — метками ID3 */
         override fun onMetadata(metadata: Metadata) {
-            for (number in 0 until metadata.length()) (metadata[number] as? IcyInfo)?.title?.let(::heard)
+            val marks = (0 until metadata.length()).map { metadata[it] }
+            fun mark(id: String) = marks.filterIsInstance<TextInformationFrame>().firstOrNull { it.id == id }?.values?.firstOrNull()?.takeIf { it.isNotBlank() }
+            (marks.firstNotNullOfOrNull { (it as? IcyInfo)?.title } ?: mark("TIT2")?.let { listOfNotNull(mark("TPE1"), it).joinToString(" - ") })?.let(::heard)
         }
     }
 
@@ -570,6 +581,8 @@ object Playback : Deck {
     private fun failed(error: PlaybackException) {
         val entry = queue.getOrNull(index) ?: return
         val song = entry.song
+        // Поставили на паузу, пока песня грузилась, а связь оборвалась: ждём человека, сама музыка включиться не должна
+        if (!player.playWhenReady) { changed(); return }
         if (stations.isNotEmpty()) { reconnect(); return }
         val sound = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<SoundFailure>().firstOrNull()?.problem
         val isOffline = sound?.isOffline ?: (error.errorCode in 2000..2002)
@@ -595,7 +608,7 @@ object Playback : Deck {
                 val count = failures
                 scope.launch {
                     delay(count * 700L)
-                    if (generation != number || current?.id != song.id || waiting != null) return@launch
+                    if (generation != number || current?.id != song.id || waiting != null || !player.playWhenReady) return@launch
                     player.seekToNextMediaItem()
                     resume()
                 }

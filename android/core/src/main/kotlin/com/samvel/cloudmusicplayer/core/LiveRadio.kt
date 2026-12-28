@@ -15,7 +15,7 @@ data class LiveStation(
     /** «Россия · 128 кбит/с» */
     val subtitle: String
         get() = listOfNotNull(
-            (if (countryCode.isEmpty()) country else Locale.Builder().setRegion(countryCode).build().getDisplayCountry(Locale.forLanguageTag("ru"))).ifEmpty { null },
+            (if (countryCode.isEmpty()) country else Locale.Builder().setRegion(countryCode).build().getDisplayCountry(RUSSIAN)).ifEmpty { null },
             bitrate.takeIf { it > 0 }?.let { "$it кбит/с" },
         ).joinToString(" · ")
 
@@ -50,7 +50,7 @@ object LiveRadio {
     fun load() { favorites.load(); played.load() }
 
     fun genres(country: String): List<AirGenre> = listOf(
-        AirGenre("country-$country", "Популярное · " + Locale.Builder().setRegion(country).build().getDisplayCountry(Locale.forLanguageTag("ru")), country = country.uppercase()),
+        AirGenre("country-$country", "Популярное · " + Locale.Builder().setRegion(country).build().getDisplayCountry(RUSSIAN), country = country.uppercase()),
         AirGenre("ru", "Русское", country = "RU"),
         // Тега «кавказ» в каталоге нет — ищем по названию
         AirGenre("caucasus", "Кавказ", names = listOf("Кавказ", "Kavkaz", "Caucasus"),
@@ -79,7 +79,7 @@ object LiveRadio {
         val names = genre.builtIn.map { it.name.lower() }.toMutableSet()
         val all = found.filterNotNull().flatten().filter { names.add(it.name.lower()) }
         val (first, others) = all.partition { station -> genre.featured.any { it in station.name.lower() } }
-        return (genre.builtIn + first + others).take(40).also { if (it.isNotEmpty()) answers[genre.id] = Core.now() to it }
+        return (genre.builtIn + first + others).distinctBy { it.id }.take(40).also { if (it.isNotEmpty()) answers[genre.id] = Core.now() to it }
     }
 
     suspend fun search(text: String): List<LiveStation>? = request("/json/stations/search?order=clickcount&reverse=true&hidebroken=true&limit=40&name=${text.urlEncoded()}")

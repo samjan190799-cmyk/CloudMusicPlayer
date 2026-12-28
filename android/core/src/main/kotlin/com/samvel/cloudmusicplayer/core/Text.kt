@@ -11,6 +11,9 @@ fun isAlnum(code: Int): Boolean = when (Character.getType(code).toByte()) {
     else -> false
 }
 
+/** Приложение говорит по-русски на любом телефоне: названия стран, даты, порядок букв */
+val RUSSIAN: Locale = Locale.forLanguageTag("ru")
+
 fun String.lower(): String = lowercase(Locale.ROOT)
 fun String.composed(): String = Normalizer.normalize(this, Normalizer.Form.NFC)
 

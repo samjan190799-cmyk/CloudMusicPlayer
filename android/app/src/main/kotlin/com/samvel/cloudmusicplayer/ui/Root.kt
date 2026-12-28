@@ -57,7 +57,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
@@ -168,7 +167,7 @@ private fun AskNotifications() {
 
 @Composable
 private fun TabBar(modifier: Modifier) = Row(
-    modifier.height(64.dp).shadow(18.dp, CircleShape, ambientColor = colors.shadow, spotColor = colors.shadow).clip(CircleShape).background(colors.raised).padding(6.dp), verticalAlignment = Alignment.CenterVertically,
+    modifier.height(64.dp).lifted(18.dp, CircleShape, colors.shadow).clip(CircleShape).background(colors.raised).padding(6.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
     for (tab in Tab.entries) {
         val isSelected = Nav.tab == tab
@@ -192,7 +191,7 @@ private fun Toast() {
 
 @Composable
 private fun ToastRow(message: Message) = Row(
-    Modifier.padding(horizontal = 16.dp, vertical = 10.dp).widthIn(max = 520.dp).shadow(18.dp, RoundedCornerShape(22.dp), ambientColor = colors.shadow, spotColor = colors.shadow).clip(RoundedCornerShape(22.dp))
+    Modifier.padding(horizontal = 16.dp, vertical = 10.dp).widthIn(max = 520.dp).lifted(18.dp, RoundedCornerShape(22.dp), colors.shadow).clip(RoundedCornerShape(22.dp))
         .background(if (colors.isNight) Color(0xFF34343C) else Color(0xFF1E1E24)).padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
@@ -205,7 +204,7 @@ private fun ToastRow(message: Message) = Row(
 @Composable
 private fun Problem() {
     val problem = Live.playing.problem ?: return
-    Row(Modifier.fillMaxWidth().animateContentSize().shadow(10.dp, RoundedCornerShape(20.dp), ambientColor = colors.shadow, spotColor = colors.shadow).clip(RoundedCornerShape(20.dp)).background(colors.raised).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().animateContentSize().lifted(10.dp, RoundedCornerShape(20.dp), colors.shadow).clip(RoundedCornerShape(20.dp)).background(colors.raised).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(R.drawable.ic_warning, colors.danger, 20.dp)
         Label(problem, Type.sub, colors.text, Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 12.dp))
         RoundButton(R.drawable.ic_refresh, "Повторить", color = colors.accent) { Playback.closeProblem(); Playback.toggle() }
@@ -217,7 +216,7 @@ private fun Problem() {
 private fun Offline() {
     val isOnline by Connection.isOnline.collectAsState()
     AnimatedVisibility(!isOnline, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-        Row(Modifier.fillMaxWidth().shadow(8.dp, CircleShape, ambientColor = colors.shadow, spotColor = colors.shadow).press(CircleShape) { Nav.open(Page.Downloaded) }.background(colors.raised).padding(horizontal = 14.dp, vertical = 9.dp), Arrangement.Center, Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().lifted(8.dp, CircleShape, colors.shadow).press(CircleShape) { Nav.open(Page.Downloaded) }.background(colors.raised).padding(horizontal = 14.dp, vertical = 9.dp), Arrangement.Center, Alignment.CenterVertically) {
             Icon(R.drawable.ic_offline, colors.second, 16.dp)
             Label("Нет интернета — играет скачанное", Type.caption, colors.second, Modifier.padding(start = 8.dp), 1)
         }

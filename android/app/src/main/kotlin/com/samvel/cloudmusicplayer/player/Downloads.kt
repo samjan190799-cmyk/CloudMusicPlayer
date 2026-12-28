@@ -35,10 +35,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,7 +62,7 @@ object Downloads {
     private val tasks = MutableStateFlow<List<Loading>>(emptyList())
     val loading: StateFlow<List<Loading>> = tasks.asStateFlow()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + Core.safety)
     private val folder: File by lazy { File(app.filesDir, "songs").apply { mkdirs() } }
     private val byKey = ConcurrentHashMap<String, Downloaded>()
     private val running = ConcurrentHashMap<String, Job>()
@@ -142,7 +144,9 @@ object Downloads {
         while (running.size < 3) {
             val task = tasks.value.firstOrNull { it.problem == null && !it.isRunning && !running.containsKey(it.song.key) } ?: break
             change(task.song) { it.copy(isRunning = true) }
-            running[task.song.key] = scope.launch { work(task.song) }
+            val job = scope.launch(start = CoroutineStart.LAZY) { work(task.song) }
+            running[task.song.key] = job
+            job.start()
         }
         if (running.isEmpty()) finish()
     }
@@ -165,7 +169,8 @@ object Downloads {
             // YouTube просит подождать — остальные песни ответят так же, не мучаем его
             if ((e as? SoundException)?.isRefused == true) tasks.update { list -> list.map { if (it.isRunning) it else it.copy(problem = problem) } }
         } finally {
-            running.remove(song.key)
+            // Песню могли убрать и тут же поставить снова — новую загрузку не трогаем
+            currentCoroutineContext()[Job]?.let { running.remove(song.key, it) }
             remember()
             next()
         }
@@ -226,15 +231,22 @@ object Downloads {
         if (count > 0 || failed > 0) Messages.show(
             if (failed == 0) "Скачано: ${songsCount(count)}" else "Скачано: ${songsCount(count)}, не вышло: $failed", if (failed == 0) R.drawable.ic_downloaded else R.drawable.ic_warning,
         )
-        app.stopService(Intent(app, DownloadService::class.java))
     }
+
+    /** Скачивать больше нечего: служба заканчивает сама */
+    val isOver: Boolean get() = tasks.value.none { it.problem == null }
 
     val finishedCount: Int get() = finished.get()
 }
 
-/** Пока песни скачиваются, система не останавливает приложение, а человек видит, сколько осталось */
+/**
+ * Пока песни скачиваются, система не останавливает приложение, а человек видит, сколько осталось.
+ * Снаружи службу не останавливать: только что прозвучавшая песня берётся из временной памяти за миг, а если службу
+ * остановить раньше, чем она показала уведомление, Android закроет приложение как сломанное
+ */
 class DownloadService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + Core.safety)
+    private var lastStart = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -245,14 +257,20 @@ class DownloadService : Service() {
         scope.launch {
             while (true) {
                 delay(700)
-                runCatching { manager.notify(NOTIFICATION, notification()) }
+                if (Downloads.isOver) end() else runCatching { manager.notify(NOTIFICATION, notification()) }
             }
         }
     }
 
+    /** С номером последнего запуска: если уже попросили скачать ещё, система службу не остановит */
+    private fun end() = stopSelf(lastStart)
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ServiceCompat.startForeground(this, NOTIFICATION, notification(), if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
-        if (Downloads.loading.value.none { it.problem == null }) stopSelf()
+        // Шесть часов в сутки, отведённые системой на скачивание, могли кончиться — тогда качаем без уведомления
+        runCatching { ServiceCompat.startForeground(this, NOTIFICATION, notification(), if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0) }
+            .onFailure { Core.log("Скачивание: уведомление не показалось — ${it.message}") }
+        lastStart = startId
+        if (Downloads.isOver) end()
         return START_NOT_STICKY
     }
 

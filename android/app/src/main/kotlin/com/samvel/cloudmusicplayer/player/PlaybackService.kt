@@ -25,6 +25,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.samvel.cloudmusicplayer.MainActivity
 import com.samvel.cloudmusicplayer.R
+import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.RadioStations
 import com.samvel.cloudmusicplayer.phone.CoverArt
@@ -53,7 +54,8 @@ class PlaybackService : MediaSessionService() {
         val action = intent?.action
         if (action != null && action.startsWith(PREFIX)) {
             // Нажали в виджете или в шторке: система ждёт уведомление сразу, а песни ещё подбираются
-            ServiceCompat.startForeground(this, NOTIFICATION, starting(), if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0)
+            runCatching { ServiceCompat.startForeground(this, NOTIFICATION, starting(), if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0) }
+                .onFailure { Core.log("Плеер: уведомление не показалось — ${it.message}") }
             perform(action.removePrefix(PREFIX))
         }
         super.onStartCommand(intent, flags, startId)
@@ -132,6 +134,7 @@ class PlaybackService : MediaSessionService() {
         fun start(context: Context, command: String) = ContextCompat.startForegroundService(context, intent(context, command))
 
         private fun perform(command: String) {
+            Core.log("Кнопка: $command")
             val state = Playback.state.value
             when {
                 command == WAVE -> if (state.context != "wave" || !state.isPlaying) Playback.startWave()
@@ -159,6 +162,7 @@ class HeadsetButton : MediaButtonReceiver() {
 /** Кнопки виджета и шторки, которым музыку запускать не нужно: ♥, 👎 и пауза */
 class QuickReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        Core.log("Кнопка: ${intent.action}")
         when (intent.action) {
             LIKE -> Actions.toggleFavorite()
             DISLIKE -> Actions.dislike()
@@ -170,6 +174,7 @@ class QuickReceiver : BroadcastReceiver() {
         const val LIKE = "like"
         const val DISLIKE = "dislike"
         const val PAUSE = "pause"
-        fun intent(context: Context, action: String) = Intent(context, QuickReceiver::class.java).setAction(action)
+        /** Человек нажал и ждёт: без этой отметки система может придержать нажатие, пока приложение в фоне */
+        fun intent(context: Context, action: String) = Intent(context, QuickReceiver::class.java).setAction(action).addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
     }
 }

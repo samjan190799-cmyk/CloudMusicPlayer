@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,7 +32,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.samvel.cloudmusicplayer.R
@@ -45,6 +43,7 @@ import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.LiveRadio
 import com.samvel.cloudmusicplayer.core.Names
 import com.samvel.cloudmusicplayer.core.Playlist
+import com.samvel.cloudmusicplayer.core.RUSSIAN
 import com.samvel.cloudmusicplayer.core.Similar
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.Video
@@ -117,7 +116,7 @@ fun Frame(title: String, hasHero: Boolean = false, list: LazyListState = remembe
     val isTitleShown by remember(hasHero) { derivedStateOf { !hasHero || list.firstVisibleItemIndex > 0 } }
     Column(Modifier.fillMaxSize().background(colors.background)) {
         TopBar(if (isTitleShown) title else "", onBack = Nav::back, buttons = buttons)
-        LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = LocalBottomSpace.current), content = content)
+        LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = LocalBottomSpace.current)) { if (!hasHero) top(); content() }
     }
 }
 
@@ -125,7 +124,7 @@ fun Frame(title: String, hasHero: Boolean = false, list: LazyListState = remembe
 private fun Hero(title: String, subtitle: String, note: String = "", isRound: Boolean = false, onSubtitle: (() -> Unit)? = null, cover: @Composable (Modifier) -> Unit) = Column(
     Modifier.fillMaxWidth().padding(horizontal = EDGE).padding(bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally,
 ) {
-    Box(Modifier.size(if (isRound) 168.dp else 208.dp).shadow(22.dp, if (isRound) CircleShape else RoundedCornerShape(14.dp), ambientColor = colors.shadow, spotColor = colors.shadow)) { cover(Modifier.fillMaxSize()) }
+    Box(Modifier.size(if (isRound) 168.dp else 208.dp).lifted(22.dp, if (isRound) CircleShape else RoundedCornerShape(14.dp), colors.shadow)) { cover(Modifier.fillMaxSize()) }
     Spacer(Modifier.height(18.dp))
     Label(title, Type.hero, align = TextAlign.Center)
     if (subtitle.isNotEmpty()) Label(subtitle, Type.row, if (onSubtitle != null) colors.accent else colors.second, Modifier.padding(top = 3.dp).press(CircleShape, isEnabled = onSubtitle != null) { onSubtitle?.invoke() }.padding(horizontal = 8.dp, vertical = 2.dp), align = TextAlign.Center)
@@ -303,7 +302,7 @@ private fun MyPlaylistPage(id: String) {
         item(key = "hero") { Hero(playlist.name, if (songs.isEmpty()) "" else songsCount(songs.size)) { PlaylistCover(songs, id, playlist.name, it) } }
         if (songs.isEmpty()) { item(key = "empty") { Empty(R.drawable.ic_playlist_add, "Здесь пока пусто", "Зажмите песню в любом списке и нажмите «Добавить в плейлист»", "Найти музыку") { Nav.search("") } }; return@Frame }
         if (isEditing) {
-            itemsIndexed(songs, key = { _, song -> "edit ${song.id}" }) { _, song ->
+            items(songs.distinctBy { it.id }, key = { "edit ${it.id}" }) { song ->
                 val key = "edit ${song.id}"
                 Box((if (carrier.key == key) Modifier else Modifier.animateItem()).then(carrier.row(key)).background(colors.background)) {
                     SongRow(song, trailing = {
@@ -376,7 +375,7 @@ private fun ChartPage() {
 @Composable
 private fun DislikedPage() = Frame("Не нравится") {
     if (Live.dislikes.isEmpty()) item { Empty(R.drawable.ic_thumb_down, "Здесь пусто", "Песни с 👎 сами больше не включаются. Передумали — снимите отметку здесь.") }
-    items(Live.dislikes, key = { it.song.id }) { mark ->
+    items(Live.dislikes.distinctBy { it.song.id }, key = { it.song.id }) { mark ->
         SongRow(mark.song, trailing = { RoundButton(R.drawable.ic_refresh, "Снять отметку", color = colors.accent) { Actions.dislike(mark.song) } }) { Playback.play(listOf(mark.song)) }
     }
 }
@@ -385,7 +384,7 @@ private fun DislikedPage() = Frame("Не нравится") {
 @Composable
 private fun AirLogPage() {
     val played by produceState(LiveRadio.played.value) { LiveRadio.played.flow.collect { value = it } }
-    val time = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+    val time = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, RUSSIAN) }
     Frame("Что играло в эфире") {
         if (played.isEmpty()) item { Empty(R.drawable.ic_live, "Пока ничего", "Включите станцию на главной в разделе «Радио → Эфир» — здесь появятся песни, которые она называла.") }
         items(played, key = { "${it.at} ${it.text}" }) { song ->
@@ -398,13 +397,13 @@ private fun AirLogPage() {
 
 // MARK: Регион
 
-fun countryName(code: String): String = Locale.Builder().setRegion(code.uppercase(Locale.ROOT)).build().getDisplayCountry(Locale.forLanguageTag("ru")).ifEmpty { code.uppercase(Locale.ROOT) }
+fun countryName(code: String): String = Locale.Builder().setRegion(code.uppercase(Locale.ROOT)).build().getDisplayCountry(RUSSIAN).ifEmpty { code.uppercase(Locale.ROOT) }
 
 @Composable
 private fun RegionPage() {
     var filter by remember { mutableStateOf("") }
     val countries = remember {
-        val collator = Collator.getInstance(Locale.forLanguageTag("ru"))
+        val collator = Collator.getInstance(RUSSIAN)
         val near = listOf("am", "ru", "by", "kz", "ge", "ua", "us", "gb", "de", "fr")
         Locale.getISOCountries().map { it.lowercase(Locale.ROOT) }.map { it to countryName(it) }.sortedWith { first, second -> collator.compare(first.second, second.second) }
             .let { all -> near.mapNotNull { code -> all.firstOrNull { it.first == code } } + all.filter { it.first !in near } }

@@ -223,7 +223,7 @@ object Deezer {
         val id = PREFIX + (node["id"].str ?: return null)
         // У исполнителя без фото Deezer отдаёт серый кружок — его не показываем
         val picture = (node["picture_xl"].str ?: node["picture_big"].str)?.takeIf { "/artist//" !in it }
-        return Item(Item.Kind.Artist, id, name, node["nb_fan"].int?.takeIf { it > 0 }?.let { "слушателей: ${"%,d".format(java.util.Locale.ROOT, it).replace(',', '\u00A0')}" } ?: "", picture, name, id)
+        return Item(Item.Kind.Artist, id, name, node["nb_fan"].int?.takeIf { it > 0 }?.let { "слушателей: ${"%,d".format(java.util.Locale.US, it).replace(',', '\u00A0')}" } ?: "", picture, name, id)
     }
 }
 

@@ -1,21 +1,38 @@
 package com.samvel.cloudmusicplayer
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import androidx.compose.runtime.MutableState
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import com.samvel.cloudmusicplayer.core.Item
+import com.samvel.cloudmusicplayer.core.Library
+import com.samvel.cloudmusicplayer.phone.Messages
+import com.samvel.cloudmusicplayer.player.Playback
 import com.samvel.cloudmusicplayer.ui.Finder
+import com.samvel.cloudmusicplayer.ui.LibraryState
 import com.samvel.cloudmusicplayer.ui.Nav
+import com.samvel.cloudmusicplayer.ui.Page
 import com.samvel.cloudmusicplayer.ui.Tab
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private fun all(view: View): Sequence<View> = sequence { yield(view); if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(all(view.getChildAt(index))) }
 
 /** Поле поиска и клавиатура: «Найти» ищет и убирает клавиатуру, с экранной кнопки и с настоящего Enter */
 class KeyboardTest : Shots() {
-    private fun all(view: View): Sequence<View> = sequence { yield(view); if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(all(view.getChildAt(index))) }
     private fun field(info: EditorInfo = EditorInfo()): InputConnection? = all(view).firstNotNullOfOrNull { it.onCreateInputConnection(info) }
 
     @Test
@@ -39,5 +56,86 @@ class KeyboardTest : Shots() {
         live(600)
         assertEquals("Вернулись к поиску — дописываем в конец", "Zivert life", Finder.query)
         assertNull("После Enter клавиатура тоже ушла", field())
+    }
+}
+
+/** Кнопка «Назад», подсказки внизу экрана, повторы в списках и списки, которые наполняются по частям */
+class BackTest : Shots() {
+    private val canvas by lazy { Canvas(Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)) }
+    /** Списки раскладывают строки, только когда экран рисуют: без этого повторы и места строк остались бы непроверенными */
+    private fun look(ms: Long) = repeat(2) { live(ms / 2); view.draw(canvas) }
+    private fun press() { activity.onBackPressedDispatcher.onBackPressed(); look(500) }
+
+    /** Приложение в проверке одно на весь класс, поэтому и проверка одна */
+    @Test
+    fun habits() {
+        val began = System.currentTimeMillis()
+        for ((name, part) in listOf("назад" to ::back, "подсказки" to ::messages, "повторы" to ::repeats, "по частям" to ::parts)) { part(); println("$name: ${System.currentTimeMillis() - began} мс") }
+    }
+
+    private fun back() {
+        Nav.select(Tab.Settings); Nav.open(Page.Equalizer); look(500); Nav.open(Page.Shortcuts); look(500)
+        press()
+        assertEquals("«Назад» закрывает одну страницу", listOf<Page>(Page.Equalizer), Nav.pages.toList())
+        press()
+        assertEquals("Потом — вторую", emptyList<Page>(), Nav.pages.toList())
+        assertEquals(Tab.Settings, Nav.tab)
+        Playback.play(ready, 0); Nav.isPlayerOpen = true; Nav.isLyricsOpen = true; look(800)
+        press()
+        assertTrue("Из текста песни — в плеер", Nav.isPlayerOpen && !Nav.isLyricsOpen)
+        press()
+        assertTrue("Из плеера — туда, где были", !Nav.isPlayerOpen && Nav.tab == Tab.Settings)
+        press()
+        assertEquals("С другой вкладки — на главную", Tab.Home, Nav.tab)
+        assertFalse("С главной «Назад» закрывает приложение: ловить его больше нечему", activity.onBackPressedDispatcher.hasEnabledCallbacks())
+    }
+
+    /** Сколько подсказка пробыла на экране */
+    private fun lifetime(message: () -> Unit): Long {
+        message()
+        val shown = Messages.current.value
+        val began = SystemClock.uptimeMillis()
+        while (shown != null && Messages.current.value === shown && SystemClock.uptimeMillis() - began < 30_000) live(50)
+        return SystemClock.uptimeMillis() - began
+    }
+
+    private fun messages() {
+        val usual = lifetime { Messages.show("Добавлено в избранное") }
+        assertTrue("Подсказка исчезает сама: $usual мс", usual in 2_500..5_000 && Messages.current.value == null)
+        Messages.show("Первая"); live(1_000)
+        val withButton = lifetime { Messages.show("Вторая", button = "Вернуть") }
+        assertTrue("У новой подсказки отсчёт свой, а с кнопкой она дольше: $withButton мс", withButton in 5_900..8_000 && Messages.current.value == null)
+    }
+
+    /** Повторов в медиатеке быть не должно, но если они попадут туда из каталога или старой версии, экран обязан открыться */
+    private fun repeats() {
+        Library.dislike(songs[20])
+        Library.history.update { it + it }
+        Library.dislikes.update { it + it }
+        Library.playlists.update { list -> list.map { it.copy(songs = it.songs + it.songs) } }
+        Library.follows.update { List(2) { Item(Item.Kind.Artist, "1", "Zivert") } }
+        val playlist = Library.playlists.value.first().id
+        Nav.select(Tab.Home); look(1_500)
+        for (page in listOf(Page.Mine(playlist), Page.Disliked, Page.History, Page.Favorites)) { Nav.open(page); look(500); Nav.back() }
+        Nav.select(Tab.Library)
+        for (kind in LibraryState.Kind.entries) { LibraryState.kind = kind; look(400) }
+    }
+
+    /** Всё, что написано на экране и видно */
+    private fun texts(): String {
+        fun read(node: SemanticsNode): List<String> = (if (node.boundsInWindow.isEmpty) emptyList() else node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }) + node.children.flatMap(::read)
+        return all(view).filterIsInstance<RootForTest>().flatMap { read(it.semanticsOwner.unmergedRootSemanticsNode) }.joinToString("; ")
+    }
+
+    /** Песни нашлись раньше исполнителя: его карточка встаёт выше них, и её должно быть видно */
+    private fun parts() {
+        @Suppress("UNCHECKED_CAST")
+        fun put(name: String, value: Any) { (Finder::class.java.getDeclaredField("$name\$delegate").apply { isAccessible = true }.get(null) as MutableState<Any>).value = value }
+        Nav.select(Tab.Search)
+        put("query", "Zivert"); look(500)
+        put("found", Finder.Found(songs = songs.take(8), albums = List(8) { Item(Item.Kind.Album, "$it", "Альбом $it") })); look(800)
+        assertTrue("Песни видны: ${texts()}", songs[0].title in texts())
+        put("found", Finder.found.copy(artists = listOf(Item(Item.Kind.Artist, "1", "Zivert", "слушателей: 12")))); look(800)
+        assertTrue("Карточка исполнителя на виду, хотя пришла второй: ${texts()}", "слушателей: 12" in texts())
     }
 }

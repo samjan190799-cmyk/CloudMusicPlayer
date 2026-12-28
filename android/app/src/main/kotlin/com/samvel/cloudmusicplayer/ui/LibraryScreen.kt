@@ -35,11 +35,11 @@ import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Item
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.Names
+import com.samvel.cloudmusicplayer.core.RUSSIAN
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.songsCount
 import com.samvel.cloudmusicplayer.player.Downloads
 import java.text.Collator
-import java.util.Locale
 
 object LibraryState {
     enum class Kind(val title: String) { Favorites("Избранное"), Downloaded("Скачанное"), Playlists("Плейлисты"), Artists("Исполнители"), Albums("Альбомы") }
@@ -56,7 +56,7 @@ object LibraryState {
     fun arranged(songs: List<Song>): List<Song> {
         val words = filter.lowercase().split(' ').filter { it.isNotEmpty() }
         val chosen = if (words.isEmpty()) songs else songs.filter { song -> "${song.title} ${song.artist} ${song.album ?: ""}".lowercase().let { text -> words.all { it in text } } }
-        val collator = Collator.getInstance(Locale.forLanguageTag("ru")).apply { strength = Collator.PRIMARY }
+        val collator = Collator.getInstance(RUSSIAN).apply { strength = Collator.PRIMARY }
         return when (order) {
             Order.Fresh -> chosen
             Order.Title -> chosen.sortedWith { first, second -> collator.compare(first.title, second.title) }
@@ -79,6 +79,7 @@ fun LibraryScreen() {
         val favorites = remember(Live.favorites, LibraryState.order, LibraryState.filter) { LibraryState.arranged(Live.favorites) }
         val downloaded = remember(Live.downloaded, LibraryState.order, LibraryState.filter) { LibraryState.arranged(Live.downloaded.map { it.song }) }
         LazyColumn(state = list, contentPadding = PaddingValues(bottom = LocalBottomSpace.current)) {
+            top()
             when (kind) {
                 LibraryState.Kind.Favorites -> favorites(favorites)
                 LibraryState.Kind.Downloaded -> downloaded(downloaded)

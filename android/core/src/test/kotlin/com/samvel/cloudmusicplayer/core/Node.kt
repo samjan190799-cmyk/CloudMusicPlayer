@@ -1,6 +1,7 @@
 package com.samvel.cloudmusicplayer.core
 
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -16,8 +17,15 @@ class Node : JsEngine {
             writeText(Node::class.java.getResource("/engine.js")!!.readText())
             deleteOnExit()
         }
-        Session(ProcessBuilder("node", "--max-old-space-size=1500", script.path).redirectError(ProcessBuilder.Redirect.INHERIT).start())
+        val process = ProcessBuilder("node", "--max-old-space-size=1500", script.path).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        processes += process
+        Session(process)
     }
+
+    private val processes = CopyOnWriteArrayList<Process>()
+
+    /** Так система закрывает V8, когда телефону не хватает памяти: открытые исполнители перестают отвечать */
+    fun kill() { for (process in processes) process.destroyForcibly().waitFor(); processes.clear() }
 
     private class Session(private val process: Process) : JsSession {
         private val input = process.outputStream.bufferedWriter()

@@ -77,7 +77,7 @@ class SongSet(songs: Collection<Song>) {
 
 /** Всё своё: ♥, плейлисты, история, 👎, подписки и память ассистента. Хранится только на телефоне */
 object Library {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + Core.safety)
 
     /** Список, который сам сохраняется в файл. Пишем не чаще раза в полсекунды */
     class Saved<T>(private val file: String, private val serializer: KSerializer<T>) {
@@ -156,7 +156,7 @@ object Library {
         var added = 0
         favorites.update { list ->
             val known = SongSet(list)
-            val fresh = songs.filter { it !in known }.distinctBy { SongSet.identity(it) ?: it.id }
+            val fresh = unique(songs).filter { it !in known }
             added = fresh.size
             fresh + list
         }
@@ -255,8 +255,9 @@ object Library {
 
     fun played(song: Song) {
         history.update { list ->
-            val old = list.firstOrNull { SongSet.same(it.song, song) }
-            (listOf(Played(song, (old?.count ?: 0) + 1, Core.now())) + list.filterNot { it === old }).take(500)
+            // Подпись ролика могла смениться, и песня узнаётся сразу в двух прежних строках — остаётся одна
+            val (same, others) = list.partition { SongSet.same(it.song, song) }
+            (listOf(Played(song, same.sumOf { it.count } + 1, Core.now())) + others).take(500)
         }
     }
 
@@ -304,7 +305,7 @@ object Library {
     }
 
     private fun change(id: String, edit: (Playlist) -> Playlist) = playlists.update { list -> list.map { if (it.id == id) edit(it) else it } }
-    private fun unique(songs: List<Song>) = songs.distinctBy { SongSet.identity(it) ?: it.id }
+    private fun unique(songs: List<Song>) = songs.distinctBy { it.id }.distinctBy { SongSet.identity(it) ?: it.id }
 }
 
 /** Что человек думает об исполнителях: ♥, подписки, 👎 и просьбы ассистенту (ключ — `Names.artistKey`) */

@@ -120,6 +120,8 @@ object AI {
     }
 
     private suspend fun send(url: String, headers: Map<String, String>, timeoutMs: Long, body: JsonElement): JsonElement? {
+        // Ключ — латиница, цифры и знаки. Вставили что-то другое — такой запрос даже не отправить
+        if (headers.values.any { value -> value.any { it !in ' '..'~' } }) throw Failure("в ключе посторонние буквы", 401)
         val answer = Http.post(url, body.toString(), headers, timeoutMs)
         if (answer.isOk) return answer.json
         throw Failure(if (answer.status == 0) OFFLINE else answer.json["error"]["message"].str ?: "ошибка HTTP ${answer.status}", answer.status)

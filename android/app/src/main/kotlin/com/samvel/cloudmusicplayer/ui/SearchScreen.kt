@@ -85,7 +85,7 @@ object Finder {
         private set
     var link by mutableStateOf<Link?>(null)
         private set
-    var recent by mutableStateOf(Core.prefs.get("recentSearches")?.lines()?.filter { it.isNotEmpty() }.orEmpty())
+    var recent by mutableStateOf(Core.prefs.get("recentSearches")?.lines()?.filter { it.isNotEmpty() }?.distinct().orEmpty())
         private set
     private var job: Job? = null
 
@@ -232,8 +232,10 @@ fun SearchScreen() {
         }
         if (Finder.query.isNotEmpty()) Chips(Finder.Kind.entries, Finder.kind, { it.title }, Modifier.padding(bottom = 6.dp), onClick = Finder::select)
         LazyColumn(state = list, contentPadding = PaddingValues(bottom = LocalBottomSpace.current)) {
+            top()
+            val link = Finder.link
             when {
-                Finder.link != null -> item(key = "link") { LinkCard(Finder.link!!) }
+                link != null -> item(key = "link") { LinkCard(link) }
                 Finder.query.isEmpty() -> start()
                 else -> results(Finder.found, Finder.kind, Finder.query)
             }
@@ -355,7 +357,7 @@ private fun LazyListScope.shelf(key: String, title: String, items: List<Item>, w
     item(key = key) { Section(title, action = if (items.size > 4) "Все" else null) { Finder.select(kind) }; ItemShelf(items.take(15), width) { Nav.open(it) } }
 }
 
-fun LazyListScope.rows(items: List<Item>) = items(items, key = { "${it.kind} ${it.id}" }) { ItemRow(it) }
+fun LazyListScope.rows(items: List<Item>) = items(items.distinctBy { it.listKey }, key = { it.listKey }) { ItemRow(it) }
 
 @Composable
 fun ItemRow(item: Item, isLarge: Boolean = false, trailing: @Composable () -> Unit = { Icon(R.drawable.ic_right, colors.third, 20.dp) }) = Row(

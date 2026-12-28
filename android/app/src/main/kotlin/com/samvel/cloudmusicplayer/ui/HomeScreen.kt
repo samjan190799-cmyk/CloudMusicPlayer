@@ -74,7 +74,7 @@ fun HomeScreen() {
     val list = rememberLazyListState()
     LaunchedEffect(Nav.tops) { if (Nav.tops > 0) list.animateScrollToItem(0) }
     LaunchedEffect(Unit) { Charts.load() }
-    val recent = remember(Live.history) { Live.history.map { it.song }.take(15) }
+    val recent = remember(Live.history) { Live.history.map { it.song }.distinctBy { it.id }.take(15) }
     val often = remember(Live.history) { Live.history.filter { it.count >= 3 }.sortedByDescending { it.count }.map { it.song }.take(5) }
     LazyColumn(state = list, contentPadding = PaddingValues(bottom = LocalBottomSpace.current)) {
         item(key = "top") { TopBar(greeting(), isLarge = true) }

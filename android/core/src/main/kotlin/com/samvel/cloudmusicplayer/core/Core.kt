@@ -1,6 +1,7 @@
 package com.samvel.cloudmusicplayer.core
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineExceptionHandler
 
 /** Мелкие значения между запусками: на телефоне — SharedPreferences, в проверках — память */
 interface Prefs {
@@ -42,6 +43,12 @@ object Core {
 
     fun log(text: String) = logger(text)
     fun now(): Long = System.currentTimeMillis()
+
+    /** Неожиданная ошибка в фоновой работе — строка в журнале, а не закрытое приложение. Нужна каждому `CoroutineScope` */
+    val safety = CoroutineExceptionHandler { _, e ->
+        log("$UNEXPECTED $e — ${e.stackTrace.firstOrNull { "cloudmusicplayer" in it.className } ?: e.stackTrace.firstOrNull()}")
+    }
+    const val UNEXPECTED = "Неожиданно:"
 }
 
 class MemoryPrefs : Prefs {

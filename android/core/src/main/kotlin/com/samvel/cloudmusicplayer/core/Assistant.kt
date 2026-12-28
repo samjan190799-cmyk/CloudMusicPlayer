@@ -685,7 +685,7 @@ object WaveAI {
         if (exclude.isNotEmpty()) lines += "\nУже было в волне, не повторять:\n" + exclude.takeLast(80).joinToString("\n")
 
         val raw = try { AI.complete(RULES, listOf(Line(true, lines.joinToString("\n")))) } catch (e: AI.Failure) { Core.log("Волна: ИИ не ответил — ${e.message}"); return emptyList() }
-        val wanted = parseJson(raw.substring(raw.indexOf('{').coerceAtLeast(0), raw.lastIndexOf('}') + 1))["songs"].list
+        val wanted = parseJson("{" + raw.substringAfter('{', "").substringBeforeLast('}', "") + "}")["songs"].list
             .mapNotNull { node -> node["title"].str?.trim()?.ifEmpty { null }?.let { it to (node["artist"].str?.trim() ?: "") } }
         val found = wanted.chunked(6).flatMap { batch -> coroutineScope { batch.map { (title, artist) -> async(Dispatchers.Default) { Catalog.find(title, artist) } }.awaitAll() } }
         val perArtist = HashMap<String, Int>()

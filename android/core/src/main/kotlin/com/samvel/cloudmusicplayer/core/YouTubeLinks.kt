@@ -1,6 +1,7 @@
 package com.samvel.cloudmusicplayer.core
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +45,7 @@ data class Stream(
  * (Meriyah + astring), те же, что в версии для iPhone.
  */
 object YouTubeLinks {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + Core.safety)
 
     private class Program(val timestamp: Int, val visitorData: String, val preparedAt: Long, val session: JsSession)
 
@@ -53,6 +54,7 @@ object YouTubeLinks {
 
     @Volatile private var program: Program? = null
     private val loading = Mutex()
+    private var loader: Deferred<Program>? = null
     private var refresh: Deferred<Unit>? = null
     /** Подготовка не удалась — до этого времени не пробуем снова */
     private var retryAfter = 0L
@@ -60,6 +62,10 @@ object YouTubeLinks {
     private val failures = ArrayDeque<String>()
     /** Почему ссылка не получена: номер ролика → причина */
     val reasons = ConcurrentHashMap<String, String>()
+    /** Так начинается причина, в которой ролик не виноват */
+    const val NOT_READY = "Программа плеера не готова:"
+    const val OFFLINE = "нет связи"
+    private class Offline : Exception(OFFLINE)
 
     private const val STALE = 12 * 3600_000L
     private const val KEEP = 14 * 24 * 3600_000L
@@ -105,7 +111,7 @@ object YouTubeLinks {
                 refresh = scope.async {
                     delay(15_000)
                     runCatching { prepareFresh() }
-                        .onSuccess { fresh -> program = fresh; synchronized(failures) { failures.clear() } }
+                        .onSuccess { fresh -> releaseMemory(); program = fresh; synchronized(failures) { failures.clear() } }
                         .onFailure { retryAfter = Core.now() + 600_000 }
                     Unit
                 }
@@ -113,36 +119,47 @@ object YouTubeLinks {
             return ready
         }
         return loading.withLock {
-            program?.let { return@withLock it }
+            program?.let { return it }
             if (Core.now() < retryAfter) error("подготовка недавно не удалась, пробуем позже")
-            try {
-                (readDisk() ?: prepareFresh()).also { program = it }
-            } catch (e: Exception) {
-                retryAfter = Core.now() + 60_000
-                throw e
-            }
-        }
+            // Готовится сама по себе: на медленном телефоне песня устанет ждать раньше, а сделанное пропасть не должно
+            loader?.takeIf { it.isActive } ?: scope.async {
+                try {
+                    program ?: (readDisk() ?: prepareFresh()).also { program = it }
+                } catch (e: Exception) {
+                    // Нет связи — не наша неудача: появится, и попробуем сразу
+                    if (e !is Offline) retryAfter = Core.now() + 60_000
+                    throw e
+                }
+            }.also { loader = it }
+        }.await()
     }
 
     // MARK: Вход
 
     /** Ссылка на звук за один короткий запрос; null — не вышло, причина в `reasons` */
     suspend fun stream(videoId: String, timeoutMs: Long = 25_000): Stream? = withTimeoutOrNull(timeoutMs) {
-        val ready = try {
-            ensureLoaded()
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Core.log("Ссылки YouTube: ${e.message}")
-            reasons[videoId] = e.message ?: "программа плеера не готова"
-            return@withTimeoutOrNull null
+        // Второй заход — если система закрыла исполнителя JavaScript: телефону не хватило памяти. Новый открывается за доли секунды
+        for (attempt in 0 until 2) {
+            var ready: Program? = null
+            val answer = try {
+                ready = ensureLoaded()
+                bestAnswer(videoId, ready) ?: return@withTimeoutOrNull null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Core.log("Ссылки YouTube: ${e.message}")
+                reasons[videoId] = if (e is Offline) OFFLINE else "$NOT_READY ${e.message}"
+                if (ready == null) return@withTimeoutOrNull null
+                if (program === ready) releaseMemory()
+                continue
+            }
+            val wait = answer.availableAt - Core.now()
+            if (wait > 12_000) { reasons[videoId] = "YouTube отдаёт звук только после рекламы"; return@withTimeoutOrNull null }
+            if (wait > 0) delay(wait)
+            reasons.remove(videoId)
+            return@withTimeoutOrNull answer.stream
         }
-        val answer = bestAnswer(videoId, ready) ?: return@withTimeoutOrNull null
-        val wait = answer.availableAt - Core.now()
-        if (wait > 12_000) { reasons[videoId] = "YouTube отдаёт звук только после рекламы"; return@withTimeoutOrNull null }
-        if (wait > 0) delay(wait)
-        reasons.remove(videoId)
-        answer.stream
+        null
     }
 
     // MARK: Запрос и выбор дорожки
@@ -199,7 +216,7 @@ object YouTubeLinks {
         )
         val root = answer.json.takeIf { answer.status == 200 }
         if (root == null) {
-            reasons[videoId] = if (answer.status == 0) "нет связи" else "HTTP ${answer.status}"
+            reasons[videoId] = if (answer.status == 0) OFFLINE else "HTTP ${answer.status}"
             return null
         }
         val status = root["playabilityStatus"]["status"].str
@@ -320,6 +337,7 @@ object YouTubeLinks {
             "https://www.youtube.com/watch?v=jNQXAC9IVRw&bpctr=9999999999&has_verified=1",
             mapOf("User-Agent" to "Mozilla/5.0", "Accept-Language" to "en-US,en"), 20_000,
         )
+        if (page.status == 0) throw Offline()
         if (!page.isOk) error("страница YouTube не открылась (${page.status})")
         val html = page.body
         val visitorData = first(""""VISITOR_DATA":"([^"]+)"""", html) ?: ""
@@ -330,6 +348,7 @@ object YouTubeLinks {
         val variant = playerVariant(playerId, path.substringAfter("/s/player/$playerId"), html)
 
         val script = Http.get("https://www.youtube.com/s/player/$playerId$variant", timeoutMs = 45_000)
+        if (script.status == 0) throw Offline()
         if (!script.isOk) error("программа плеера не скачалась (${script.status})")
         // Номер версии программы: без него YouTube выдаст ссылки под другую программу, и подписи не подойдут
         val timestamp = first("""(?:signatureTimestamp|sts)\s*:\s*([0-9]{5,8})""", script.body)?.toIntOrNull() ?: error("не нашли версию программы плеера")

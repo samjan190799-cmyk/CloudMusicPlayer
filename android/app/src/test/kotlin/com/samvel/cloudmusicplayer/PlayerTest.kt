@@ -1,5 +1,6 @@
 package com.samvel.cloudmusicplayer
 
+import android.app.Application
 import android.net.ConnectivityManager
 import android.os.Looper
 import com.samvel.cloudmusicplayer.core.Core
@@ -12,7 +13,10 @@ import com.samvel.cloudmusicplayer.core.StreamFinder
 import com.samvel.cloudmusicplayer.core.YouTube
 import com.samvel.cloudmusicplayer.core.key
 import com.samvel.cloudmusicplayer.phone.Connection
+import com.samvel.cloudmusicplayer.phone.Journal
 import com.samvel.cloudmusicplayer.player.Actions
+import com.samvel.cloudmusicplayer.player.DownloadService
+import com.samvel.cloudmusicplayer.player.Downloads
 import com.samvel.cloudmusicplayer.player.Playback
 import com.samvel.cloudmusicplayer.player.Repeat
 import com.samvel.cloudmusicplayer.player.SleepTimer
@@ -22,6 +26,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -39,7 +44,15 @@ abstract class PlayerTest {
     protected val state get() = Playback.state.value
     protected val now get() = "${state.song?.title}, ${Playback.position / 1000} с, ${if (state.isPlaying) "играет" else "стоит"}${if (state.isLoading) ", грузится" else ""}${state.waiting?.let { ", ждёт $it" } ?: ""}${state.problem?.let { ", $it" } ?: ""}"
 
-    protected fun check(name: String, isGood: Boolean, detail: Any = now) { if (!isGood) failed += 1; println((if (isGood) "OK    " else "НЕТ   ") + name + " — $detail") }
+    /** Песни, которых в памяти телефона ещё нет: их надо загружать. `word` — четыре буквы */
+    protected fun fresh(word: String) = List(4) { Song.youTube("$word%07d".format(it), "$word ${it + 1}", "Исполнитель", SoundStand.SECONDS) }
+
+    protected fun check(name: String, isGood: Boolean, detail: Any = now) {
+        println((if (isGood) "OK    " else "НЕТ   ") + name + " — $detail")
+        if (isGood) return
+        failed += 1
+        println(Journal.text.lines().takeLast(8).joinToString("\n") { "         $it" })
+    }
 
     /** Время в приложении идёт, пока мы его двигаем; `rest` — сколько каждые 50 мс даём поработать звуку и сети: с настоящими каталогами нужно больше */
     protected fun live(seconds: Double, rest: Long = 4, isReady: () -> Boolean = { false }): Boolean {
@@ -69,7 +82,11 @@ abstract class PlayerTest {
         online(true)
     }
 
-    protected fun end() = assertEquals("Не прошло проверок", 0, failed)
+    protected fun end() {
+        val surprises = Journal.text.lines().filter { Core.UNEXPECTED in it }
+        check("Неожиданных ошибок в журнале нет", surprises.isEmpty(), surprises.joinToString("; "))
+        assertEquals("Не прошло проверок", 0, failed)
+    }
 }
 
 class QueueTest : PlayerTest() {
@@ -101,16 +118,32 @@ class QueueTest : PlayerTest() {
         Library.undoDislike(songs[0])
 
         // Обрыв посреди песни: продолжаем её же, а не следующую
+        val road = fresh("road")
+        stand.limit = SoundStand.SIZE / 2
+        Playback.play(road, 0)
+        check("Связь пропала посреди песни — ждём на ней же", live(60.0) { state.waiting == Waiting.Network } && state.song == road[0] && Playback.position > 10_000)
+        val place = Playback.position
+        stand.limit = Long.MAX_VALUE
+        check("Связь вернулась — та же песня с того же места", live(30.0) { state.song == road[0] && state.isPlaying && !state.isLoading && Playback.position > place + 500 })
+
+        // Въехали в тоннель, песня не догрузилась, нажали паузу и убрали телефон. Связь вернулась — молчим, пока не нажмут «Играть»
+        val tunnel = fresh("dark")
+        stand.isBroken = true
+        Playback.play(tunnel, 1)
+        live(0.3)
+        Playback.pause()
+        live(25.0)
+        stand.isBroken = false
+        check("Пауза, пока песня грузилась, — сама музыка не включится", !live(40.0) { state.isPlaying } && state.problem == null && state.song == tunnel[1])
+        Playback.toggle()
+        check("«Играть» — та же песня", isSounding() && state.song == tunnel[1])
+        Playback.pause()
+        val (undo, _) = Playback.dislike(tunnel[1])
+        val isNext = state.song == tunnel[2]
+        undo()
+        check("👎 и «Вернуть» на паузе — песня на месте, музыка молчит", isNext && !live(3.0) { state.isPlaying } && state.song == tunnel[1])
         Playback.play(songs.drop(3), 0)
         isSounding()
-        Playback.seek(20_000)
-        isSounding()
-        stand.isBroken = true
-        Playback.seek(70_000)
-        live(14.0)
-        println("обрыв: $now")
-        stand.isBroken = false
-        check("После обрыва — та же песня с того же места", live(25.0) { state.isPlaying && !state.isLoading && Playback.position > 70_500 } && state.song == songs[3])
 
         // Очередь переживает перезапуск
         live(3.0)
@@ -199,6 +232,33 @@ class AirTest : PlayerTest() {
         check("Приложение открыли заново — тот же эфир", live(15.0, rest = 20) { stand.asked.any { it.endsWith(".aac") } } && state.isLive, stand.asked.toList())
         Playback.playLive(LiveStation("5", "Незнакомый вид потока", stand.live + ".mpd"))
         check("Незнакомый вид потока приложение не закрывает", isSounding() && state.isLive)
+        end()
+    }
+}
+
+/** Скачивание и его служба: её создаёт система, поэтому здесь за систему — мы */
+class DownloadTest : PlayerTest() {
+    @Test
+    fun download() {
+        Core.prefs.put(Actions.AUTO_DOWNLOAD, "true")
+        Playback.play(songs, 0)
+        check("Песня прозвучала — она целиком в памяти", isSounding() && live(20.0, rest = 20) { Downloads.isReady(songs[0]) })
+        Actions.toggleFavorite(songs[0])
+        check("♥ — песня скачалась сразу", live(5.0, rest = 20) { Downloads.find(songs[0]) != null }, "${Downloads.find(songs[0])?.bytes} байт")
+        check("Службу снаружи никто не останавливал", shadowOf(app as Application).nextStoppedService == null, "")
+        val late = Robolectric.buildService(DownloadService::class.java).create().startCommand(0, 7).get()
+        check("Служба опоздала: показала уведомление и закончила сама", shadowOf(late).lastForegroundNotification != null && shadowOf(late).stopSelfId == 7, "")
+
+        val more = songs.drop(3).take(4)
+        Downloads.add(more)
+        val service = Robolectric.buildService(DownloadService::class.java).create().startCommand(0, 8).get()
+        check("Песни качаются — служба работает", !shadowOf(service).isStoppedBySelf, "${Downloads.loading.value.size} в очереди")
+        check("Четыре песни скачались", live(60.0, rest = 20) { more.all { Downloads.find(it)?.bytes == SoundStand.SIZE } }, "ошибки: ${Downloads.loading.value.mapNotNull { it.problem }}")
+        check("Служба закончила", live(2.0) { shadowOf(service).stopSelfId == 8 }, "")
+        Actions.toggleFavorite(songs[0])
+        check("♥ снят — скачанное остаётся", Downloads.find(songs[0]) != null && !Library.isFavorite(songs[0]), "")
+        Downloads.delete(more)
+        check("Удаление", more.all { Downloads.find(it) == null })
         end()
     }
 }

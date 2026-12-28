@@ -92,6 +92,12 @@ class LiveTest {
         YouTubeLinks.warmUp()
         println("с диска за ${System.currentTimeMillis() - started} мс")
         assertTrue(YouTubeLinks.isReady)
+        // Телефону не хватило памяти, и система закрыла исполнителя JavaScript: следующая ссылка всё равно должна получиться
+        (Core.js as Node).kill()
+        val at = System.currentTimeMillis()
+        val next = YouTubeLinks.stream("dQw4w9WgXcQ")
+        println("исполнитель закрылся, ссылка: ${next?.mime} ${next?.length} за ${System.currentTimeMillis() - at} мс; причина: ${YouTubeLinks.reasons["dQw4w9WgXcQ"]}")
+        if (stream != null) assertTrue("после закрытия исполнителя ссылка есть", next != null)
     }
 
     @Test fun radio() = runBlocking {

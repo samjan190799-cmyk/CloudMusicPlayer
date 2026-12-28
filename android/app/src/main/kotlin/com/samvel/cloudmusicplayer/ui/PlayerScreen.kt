@@ -345,7 +345,7 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(24.dp)
     val isFavorite = remember(song, Live.favorites) { Library.isFavorite(song) }
     Box(
-        modifier.fillMaxWidth().height(66.dp).shadow(16.dp, shape, ambientColor = colors.shadow, spotColor = colors.shadow).clip(shape).background(colors.raised)
+        modifier.fillMaxWidth().height(66.dp).lifted(16.dp, shape, colors.shadow).clip(shape).background(colors.raised)
             .draggable(rememberDraggableState { scope.launch { shift.snapTo(shift.value + it * 0.6f) } }, Orientation.Horizontal, onDragStopped = {
                 if (shift.value < -90) Playback.next() else if (shift.value > 90) Playback.previous()
                 shift.animateTo(0f)

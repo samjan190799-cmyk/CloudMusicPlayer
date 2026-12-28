@@ -57,6 +57,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
 
 /**
@@ -69,6 +70,7 @@ import org.robolectric.shadows.ShadowDialog
 @Config(sdk = [36], qualifiers = "ru-rRU-w411dp-h891dp-xhdpi")
 abstract class Shots {
     protected lateinit var view: View
+    protected lateinit var activity: MainActivity
     private val folder = File("build/screens").apply { mkdirs() }
     protected lateinit var songs: List<Song>
     protected lateinit var ready: List<Song>
@@ -97,6 +99,9 @@ abstract class Shots {
 
     @Before
     fun start() {
+        // Кадры идут по часам, которые двигаем мы. Иначе каждый кадр подгонял бы часы сам и бесконечная анимация не кончилась бы никогда
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         SingletonImageLoader.setUnsafe(ImageLoader.Builder(app).components { add(coil3.intercept.Interceptor { chain -> SuccessResult(drawn("${chain.request.data}").asImage(), chain.request, DataSource.MEMORY) }) }.build())
         StreamFinder.stand = SoundStand()::stream
         Core.prefs.put("region", "ru")
@@ -112,8 +117,10 @@ abstract class Shots {
         Library.createPlaylist("В дорогу", songs.drop(10).take(12))
         Library.createPlaylist("Для вечера", songs.drop(3).take(8))
         for ((index, song) in songs.take(12).withIndex()) repeat(if (index < 4) 4 else 1) { Library.played(song) }
-        view = Robolectric.buildActivity(MainActivity::class.java).setup().get().window.decorView
-        // Полоски часов и жестов — как на настоящем телефоне
+        activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        view = activity.window.decorView
+        // Полоски часов и жестов — как на настоящем телефоне. Сначала экран раскладывает себя сам, иначе его полоски затёрли бы наши
+        live(200)
         view.dispatchApplyWindowInsets(WindowInsets.Builder().setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 52, 0, 0)).setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, 40)).build())
     }
 

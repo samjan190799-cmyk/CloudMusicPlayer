@@ -2,6 +2,7 @@ package com.samvel.cloudmusicplayer.core
 
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,7 @@ object SoundFinder {
 
     private const val FILE = "Pairs.json"
     private val serializer = MapSerializer(String.serializer(), Pair.serializer())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + Core.safety)
     private val pairs = ConcurrentHashMap<String, Pair>()
     private val searches = ConcurrentHashMap<String, Deferred<Result>>()
     /** Ролики, которые не сыграли: для этой песни их больше не берём */
@@ -224,7 +225,7 @@ object SoundFinder {
 object StreamFinder {
     private class Kept(val stream: Stream, val at: Long)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + Core.safety)
     private val kept = ConcurrentHashMap<String, Kept>()
     private val requests = ConcurrentHashMap<String, Deferred<Stream?>>()
     private const val KEEP = 3600_000L
@@ -243,6 +244,11 @@ object StreamFinder {
             scope.async {
                 try {
                     (YouTubeLinks.stream(videoId) ?: fallback(videoId))?.also { kept[videoId] = Kept(it, Core.now()) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Core.log("Звук $videoId: $e")
+                    null
                 } finally {
                     requests.remove(videoId)
                 }
@@ -263,9 +269,11 @@ object StreamFinder {
             }
             stream(pair.videoId)?.let { return kotlin.Result.success(Sound(pair.videoId, it.seconds ?: pair.seconds, it)) }
             val reason = YouTubeLinks.reasons[pair.videoId] ?: ""
-            if (reason == "нет связи") return kotlin.Result.failure(SoundException("Нет связи с YouTube", isOffline = true))
+            if (reason == YouTubeLinks.OFFLINE) return kotlin.Result.failure(SoundException("Нет связи с YouTube", isOffline = true))
             // «Подтвердите, что вы не бот» — отказ всему адресу: другие ролики ответят так же, искать их незачем
             if (reason.startsWith("LOGIN_REQUIRED")) return kotlin.Result.failure(SoundException("YouTube просит подождать: слишком много запросов с этого адреса", isOffline = false, isRefused = true))
+            // Не готова программа плеера — ролик ни при чём: другой ответит так же, а этот ещё пригодится
+            if (reason.startsWith(YouTubeLinks.NOT_READY)) return kotlin.Result.failure(SoundException("Не получилось открыть звук, попробуйте чуть позже", isOffline = false))
             problem = explain(reason)
             SoundFinder.forget(song, pair.videoId)
         }

@@ -30,6 +30,7 @@ import com.samvel.cloudmusicplayer.core.Apple
 import com.samvel.cloudmusicplayer.core.Catalog
 import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Item
+import com.samvel.cloudmusicplayer.core.JsSession
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.LiveRadio
 import com.samvel.cloudmusicplayer.core.LiveStation
@@ -39,6 +40,7 @@ import com.samvel.cloudmusicplayer.core.StreamFinder
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
 import com.samvel.cloudmusicplayer.phone.Connection
 import com.samvel.cloudmusicplayer.phone.Journal
+import com.samvel.cloudmusicplayer.phone.Messages
 import com.samvel.cloudmusicplayer.player.Actions
 import com.samvel.cloudmusicplayer.player.Downloads
 import com.samvel.cloudmusicplayer.player.Playback
@@ -53,6 +55,7 @@ import com.samvel.cloudmusicplayer.ui.Tab
 import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -73,7 +76,12 @@ class WalkTest {
     private var failed = 0
 
     private fun say(text: String) { Log.i("WALK", text) }
-    private fun check(name: String, isGood: Boolean, detail: Any = "") { if (!isGood) failed += 1; say((if (isGood) "OK    " else "НЕТ   ") + name + if ("$detail".isEmpty()) "" else " — $detail") }
+    private fun check(name: String, isGood: Boolean, detail: Any = "") {
+        say((if (isGood) "OK    " else "НЕТ   ") + name + if ("$detail".isEmpty()) "" else " — $detail")
+        if (isGood) return
+        failed += 1
+        say("       журнал: " + Journal.text.lines().takeLast(6).joinToString(" | "))
+    }
     /** В главном потоке; если мы уже в нём — сразу */
     private fun <T> main(work: () -> T): T {
         if (Looper.myLooper() == Looper.getMainLooper()) return work()
@@ -100,10 +108,13 @@ class WalkTest {
         File(folder, "$name.jpg").outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 80, it) }
     }
 
-    private fun tap(what: BySelector, seconds: Int = 5): Boolean {
-        val found = device.wait(Until.findObject(what), seconds * 1000L) ?: return false
-        runCatching { found.click() }.onFailure { return false }
-        return true
+    /** Между «нашли» и «нажали» экран мог смениться — тогда ищем заново */
+    private fun tap(what: BySelector, seconds: Int = 5): Boolean = wait(seconds) { runCatching { device.findObject(what)?.click() }.getOrNull() != null }
+
+    /** Интернет телефона целиком. До Android 9 оболочке это не позволено, а суперпользователю — можно */
+    private fun internet(isOn: Boolean) {
+        val word = if (isOn) "enable" else "disable"
+        for (part in listOf("wifi", "data")) shell((if (Build.VERSION.SDK_INT < 28) "su 0 " else "") + "svc $part $word")
     }
 
     private fun open() {
@@ -135,7 +146,11 @@ class WalkTest {
     }
 
     @After
-    fun end() { assertEquals("Не прошло проверок", 0, failed) }
+    fun end() {
+        val surprises = Journal.text.lines().filter { Core.UNEXPECTED in it }
+        check("Неожиданных ошибок в журнале нет", surprises.isEmpty(), surprises.joinToString("; "))
+        assertEquals("Не прошло проверок", 0, failed)
+    }
 
     /** Медиатека с настоящими песнями из чарта */
     private fun seed() {
@@ -191,7 +206,9 @@ class WalkTest {
         shot("11-equalizer", 800)
         main { Nav.open(Page.Shortcuts) }
         shot("12-shortcuts", 800)
-        check("«Назад» закрывает страницу", device.pressBack() && wait(3) { Nav.pages.lastOrNull() == Page.Equalizer })
+        // Ответ самого `pressBack` не важен: он говорит лишь, успел ли экран за секунду перерисоваться
+        device.pressBack()
+        check("«Назад» закрывает страницу", wait(6) { Nav.pages.toList() == listOf(Page.Equalizer) }, "${Nav.tab} ${Nav.pages.toList()}")
         main { Nav.select(Tab.Assistant) }
         shot("13-assistant", 1_000)
         assistant()
@@ -239,6 +256,7 @@ class WalkTest {
         check("На паузе время стоит", abs(position - stopped) < 150)
         check("Дальше кнопкой", tap(By.desc("Играть")) && isSounding())
         check("♥ в плеере", main { val was = Library.isFavorite(state.song!!); Actions.toggleFavorite(); val now = Library.isFavorite(state.song!!); Actions.toggleFavorite(); was != now })
+        check("Подсказка появилась и исчезла сама", Messages.current.value != null && wait(8) { Messages.current.value == null }, Messages.current.value?.text ?: "")
         val order = state.queue.map { it.id }
         main { Playback.toggleShuffle() }
         check("Перемешать: играет та же песня, порядок другой", state.song != null && state.queue.map { it.id } != order && state.isShuffled && state.queue.size == order.size)
@@ -255,10 +273,12 @@ class WalkTest {
         main { Nav.sheet = null; Nav.isLyricsOpen = true }
         shot("23-lyrics", 6_000)
         main { Nav.isLyricsOpen = false; Nav.isPlayerOpen = false }
+        // Плеер ещё уезжает вниз, а на нём такая же кнопка
+        pause(1_500)
         val bad = state.song!!
-        check("👎 в мини-плеере: играет следующая", tap(By.desc("Не нравится")) && wait(4) { state.song != bad } && Library.isDisliked(bad) && state.queue.none { it.song.id == bad.id }, state.song?.title ?: "")
+        check("👎 в мини-плеере: играет следующая", tap(By.desc("Не нравится")) && wait(8) { state.song != bad && Library.isDisliked(bad) } && state.queue.none { it.song.id == bad.id }, state.song?.title ?: "")
         shot("24-disliked", 500)
-        check("«Вернуть» снимает 👎", tap(By.text("Вернуть")) && wait(3) { !Library.isDisliked(bad) })
+        check("«Вернуть» снимает 👎", tap(By.text("Вернуть")) && wait(5) { !Library.isDisliked(bad) })
         main { Playback.playNext(listOf(songs[30 % songs.size])) }
         check("«Играть следующей»", state.upcoming.firstOrNull()?.song?.id == songs[30 % songs.size].id)
         main { Appearance.current = Appearance.Dark; home() }
@@ -368,7 +388,7 @@ class WalkTest {
         shot("51-downloaded")
         val file = Downloads.find(chosen[0])
         check("Файл целый", file?.bytes == SoundStand.SIZE, "${file?.bytes} из ${SoundStand.SIZE}")
-        shell("svc wifi disable"); shell("svc data disable")
+        internet(false)
         stand.isOffline = true
         check("Приложение видит, что сети нет", wait(15) { !Connection.isOnline.value })
         main { Playback.play(chosen, 0, "downloaded", "Скачанное") }
@@ -377,10 +397,25 @@ class WalkTest {
         main { Playback.play(songs.drop(32).take(3), 0, "favorites", "Избранное") }
         check("Песни нет на телефоне — ждёт сеть", wait(20) { state.waiting != null || state.problem != null }, "${state.waiting} ${state.problem}")
         stand.isOffline = false
-        shell("svc wifi enable"); shell("svc data enable")
+        internet(true)
         check("Сеть вернулась — заиграло само", isSounding(60), "${state.waiting} ${state.problem} ${state.song?.title}")
         main { Playback.pause(); Downloads.delete(chosen) }
         check("Удаление", wait(5) { chosen.all { Downloads.find(it) == null } })
+        // ♥ песне, которая только что прозвучала: она берётся из памяти за миг, и служба скачивания не успевает даже начаться
+        Core.prefs.put(Actions.AUTO_DOWNLOAD, "true")
+        val heard = songs.last()
+        main { Playback.play(listOf(heard), 0, "favorites", "Избранное") }
+        check("Прозвучавшая песня целиком в памяти", isSounding(30) && wait(30) { Downloads.isReady(heard) }, state.problem ?: "")
+        var quick = 0
+        repeat(6) {
+            main { Actions.toggleFavorite(heard) }
+            if (wait(10) { Downloads.find(heard) != null }) quick += 1
+            main { Actions.toggleFavorite(heard); Downloads.delete(listOf(heard)) }
+            pause(1_500)
+        }
+        Core.prefs.put(Actions.AUTO_DOWNLOAD, "false")
+        main { Playback.pause() }
+        check("♥ шесть раз подряд — каждый раз скачалась, приложение живо", quick == 6, quick)
     }
 
     // MARK: Ссылки, поворот, крупный текст, виджет
@@ -447,8 +482,10 @@ class WalkTest {
         shot("80-widget", 4_000)
         check("Виджет показывает песню", device.hasObject(By.text(state.song!!.title)), "видов ${main { views.childCount }}")
         val current = state.song
-        check("«Следующая» на виджете", tap(By.res(app.packageName, "next")) && wait(6) { state.song != current }, state.song?.title ?: "")
-        check("Пауза на виджете", tap(By.res(app.packageName, "toggle")) && wait(5) { !state.isPlaying })
+        check("«Следующая» на виджете", tap(By.res(app.packageName, "next")) && wait(8) { state.song != current } && isSounding(20), state.song?.title ?: "")
+        // Новая песня и её обложка перерисовывают виджет: нажатие в тот же миг эмулятор теряет
+        pause(1_500)
+        check("Пауза на виджете", tap(By.res(app.packageName, "toggle")) && wait(8) { !state.isPlaying })
         shot("81-widget-paused", 1_500)
         check("Играть на виджете", tap(By.res(app.packageName, "toggle")) && wait(8) { state.isPlaying })
         main { host.stopListening(); host.deleteHost(); (views.parent as ViewGroup).removeView(views); Playback.pause() }
@@ -472,11 +509,35 @@ class WalkTest {
             if (stream != null) {
                 main { Playback.play(listOf(Song.youTube(id, "Проверка", "YouTube", stream.seconds ?: 0))) }
                 check("Настоящий звук YouTube играет", isSounding(20), "${state.problem}")
+                val closed = killJavaScript()
+                val next = runBlocking { StreamFinder.stream("fJ9rUzIMcZQ") }
+                check("Система закрыла JavaScript — ссылка на следующую песню есть", next != null, "закрыто процессов: $closed, ${YouTubeLinks.reasons["fJ9rUzIMcZQ"]}")
                 break
             }
         }
         main { Playback.pause() }
         say("Журнал приложения:\n" + Journal.text.lines().takeLast(120).joinToString("\n"))
+    }
+
+    /** Так система освобождает память: закрывает процессы, где работает JavaScript. На эмуляторе это можно повторить из оболочки. Сколько закрыто */
+    private fun killJavaScript(): Int {
+        val found = shell("ps -A").lines().filter { "sandboxed_process" in it || "js_sandbox" in it }
+        for (line in found) shell("su 0 kill -9 ${line.trim().split(Regex("\\s+"))[1]}")
+        pause(1_000)
+        return found.size
+    }
+
+    /** Телефону не хватило памяти, и он закрыл процесс с JavaScript: приложение живо, а следующий запуск работает */
+    @Test
+    fun j_memory() {
+        if (WebView.getCurrentWebViewPackage() == null) return say("В этом образе Android нет WebView — JavaScript проверять не на чем")
+        fun ask(session: JsSession): String? = runBlocking { withTimeoutOrNull(15_000) { runCatching { session.eval("String(40 + 2)") }.getOrNull() } }
+        val first = runBlocking { Core.js!!.open() }
+        check("JavaScript отвечает", ask(first) == "42")
+        val closed = killJavaScript()
+        if (closed == 0) return say("JavaScript работает в самом приложении — закрывать нечего")
+        check("Закрытый системой JavaScript молчит", ask(first) == null, "закрыто процессов: $closed")
+        check("Открылся заново", ask(runBlocking { Core.js!!.open() }) == "42")
     }
 
     private companion object {

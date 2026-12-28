@@ -23,6 +23,8 @@ class SoundStand {
     @Volatile var isOffline = false
     /** Связь рвётся: на запрос нет ответа */
     @Volatile var isBroken = false
+    /** Связь рвётся посреди песни: до этого байта отдаём, дальше — молчим */
+    @Volatile var limit = Long.MAX_VALUE
     /** Адрес «прямого эфира»: то же самое, но без перемотки и размера */
     val live = "http://127.0.0.1:${server.localPort}/live"
     /** Эфир кусками по списку (HLS): тишина, но настоящая — в AAC, как у радиостанций */
@@ -50,6 +52,7 @@ class SoundStand {
         if (isBroken) return
         if (id.startsWith("pieces/")) { piece(socket, id); return }
         if (id.startsWith("live")) { air(socket); return }
+        if (to >= limit) return
         val bytes = bytes(id, from, to)
         BufferedOutputStream(socket.getOutputStream()).run {
             write("HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nContent-Length: ${bytes.size}\r\nContent-Range: bytes $from-$to/$SIZE\r\nConnection: close\r\n\r\n".toByteArray())

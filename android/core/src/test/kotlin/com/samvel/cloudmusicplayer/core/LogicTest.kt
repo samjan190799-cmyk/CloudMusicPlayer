@@ -3,6 +3,7 @@ package com.samvel.cloudmusicplayer.core
 import java.util.Calendar
 import java.util.GregorianCalendar
 import kotlin.random.Random
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -19,6 +20,7 @@ class LogicTest {
         Library.notes.update { emptyList() }
         Library.follows.update { emptyList() }
         Library.load()
+        AI.stand = null
     }
 
     private fun song(id: String, title: String, artist: String, seconds: Int = 200) = Song(id, title, artist, seconds = seconds)
@@ -68,6 +70,16 @@ class LogicTest {
         assertFalse(MusicLink.isIn("Zivert ЯТЛ"))
     }
 
+    @Test fun `плохой адрес или ключ приложение не закрывают`() = runBlocking {
+        assertEquals(0, Http.get("не адрес").status)
+        assertEquals(0, Http.get("https://localhost/", mapOf("x-api-key" to "ключ")).status)
+        for (provider in AIProvider.entries) {
+            Core.prefs.put(provider.keyName, "мой ключ")
+            val (isGood, text) = AI.check(provider)
+            assertTrue(text, !isGood && "не подошёл" in text)
+        }
+    }
+
     @Test fun `одна и та же песня`() {
         assertTrue(SongSet.same(song("1", "На дне (feat. Егор Крид)", "Zivert"), song("yt:x", "На дне", "Zivert - Topic")))
         assertFalse(SongSet.same(song("1", "ЯТЛ", "Zivert"), song("2", "ЯТЛ (Remix)", "Zivert")))
@@ -84,6 +96,15 @@ class LogicTest {
         assertTrue(Library.undoDislike(song))
         assertTrue(Library.isFavorite(song))
         assertEquals(1, Library.addFavorites(listOf(song, song("2", "Life", "Zivert"), song("3", "Life", "Zivert"))))
+    }
+
+    @Test fun `повторы в медиатеке и истории`() {
+        // Каталог прислал одну песню дважды: второй раз — с другой подписью
+        assertEquals(1, Library.addFavorites(listOf(song("7", "Life", "Zivert"), song("7", "Life (клип)", "Zivert Official"))))
+        // Два ролика оказались одной песней: в истории остаётся одна строка с общим счётом
+        Library.played(song("yt:1", "премьера клипа", "Канал")); Library.played(song("yt:2", "Life", "Zivert"))
+        Library.played(song("yt:1", "Life", "Zivert"))
+        assertEquals(listOf(3), Library.history.value.map { it.count })
     }
 
     @Test fun `не включай исполнителя`() {
