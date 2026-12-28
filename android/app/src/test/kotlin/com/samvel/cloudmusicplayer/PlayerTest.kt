@@ -357,6 +357,8 @@ class ButtonTest : PlayerTest() {
 
         // Плеер смахнули из шторки. Так же его закрывает и сама система, поэтому в журнале должно быть видно, почему музыка встала
         val last = state.song
+        // Время здесь бежит быстрее настоящего: с середины песня успела бы кончиться
+        Playback.seek(1_000)
         dismiss()
         check("Плеер смахнули из шторки — музыка остановилась, в журнале видно кто", !live(2.0) { state.isPlaying } && Journal.text.lines().last { it.isNotEmpty() }.contains("Стоп: "), look)
         press(PlaybackService.PLAY)

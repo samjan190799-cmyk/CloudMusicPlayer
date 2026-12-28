@@ -48,8 +48,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="cloudplayer-link" android:host="connect" />
             </intent-filter>
-            <!-- Камеру навели на QR-код с экрана машины: страница сервера открывается сразу в приложении -->
-            <intent-filter android:autoVerify="true">
+            <!--
+                Камеру навели на QR-код с экрана машины: страница сервера открывается сразу в приложении. Проверять, что сервер
+                и правда наш, просим только с Android 12: на Android 8 без служб Google системная проверка падает, и человек
+                видит «Intent Filter Verification Service has stopped»
+            -->
+            <intent-filter android:autoVerify="@bool/verifies_links">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />

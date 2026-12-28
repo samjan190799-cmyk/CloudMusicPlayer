@@ -123,7 +123,7 @@ class SmokeTest {
         device.pressBack()
 
         for (tab in listOf("Ассистент", "Медиатека", "Настройки")) check("Вкладка «$tab»", tap(By.desc(tab)) && wait(6) { device.hasObject(By.text(tab)) || tab == "Ассистент" })
-        repeat(4) { if (!device.hasObject(By.text("Журнал"))) swipeUp() }
+        repeat(8) { if (!device.hasObject(By.text("Журнал"))) swipeUp() }
         val hasJournal = tap(By.text("Журнал")) && sees(By.desc("Скопировать"))
         check("Журнал открылся", hasJournal)
         if (hasJournal) say("Журнал готовой сборки:\n" + device.findObjects(By.pkg(APP)).mapNotNull(::words).filter { it.length > 60 }.joinToString("\n"))

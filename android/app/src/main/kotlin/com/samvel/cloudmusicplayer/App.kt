@@ -32,8 +32,13 @@ import com.samvel.cloudmusicplayer.phone.PhoneFiles
 import com.samvel.cloudmusicplayer.phone.PhonePrefs
 import com.samvel.cloudmusicplayer.phone.ThisDevice
 import com.samvel.cloudmusicplayer.player.Downloads
+import com.samvel.cloudmusicplayer.player.Equalizer
 import com.samvel.cloudmusicplayer.player.Playback
+import com.samvel.cloudmusicplayer.ui.Charts
+import com.samvel.cloudmusicplayer.ui.Finder
+import com.samvel.cloudmusicplayer.ui.LibraryState
 import com.samvel.cloudmusicplayer.ui.Live
+import com.samvel.cloudmusicplayer.ui.Nav
 import java.util.Locale
 
 @SuppressLint("StaticFieldLeak") // контекст всего приложения, а не экрана
@@ -62,6 +67,8 @@ class App : Application(), SingletonImageLoader.Factory {
         Account.downloads = { Downloads.done.value.map { it.song to it.at } }
         Account.load()
         Account.follow(Downloads.done.flow, Connection.isOnline) { Screens.isVisible || Playback.state.value.isPlaying }
+        // Состояние экранов создаём здесь: появись оно в другом потоке, пока экран рисуется, — приложение упадёт
+        listOf(Nav, Finder, LibraryState, Charts, Equalizer)
         Live.start()
         registerActivityLifecycleCallbacks(Screens)
         // Программа плеера YouTube готовится несколько секунд — начинаем, как только приложение открылось
