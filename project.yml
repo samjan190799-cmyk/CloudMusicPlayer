@@ -61,10 +61,13 @@ targets:
             CFBundleURLName: com.samvel.cloudmusicplayer.connect
             CFBundleURLSchemes:
               - cloudplayer-link
-    # Общая с виджетом память — см. SharedStore. Включать для неё что-либо в аккаунте разработчика не надо
+    # keychain-access-groups — общая с виджетом память (SharedStore), включать для неё что-либо в аккаунте разработчика не надо.
+    # applesignin — «Вход с Apple»: эту возможность приложению включает Xcode, когда сам готовит подпись
     entitlements:
       path: Sources/App.entitlements
       properties:
+        com.apple.developer.applesignin:
+          - Default
         keychain-access-groups:
           - $(AppIdentifierPrefix)com.samvel.cloudmusicplayer.shared
     settings:

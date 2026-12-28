@@ -11,6 +11,11 @@ struct MyAccount: View {
     @State private var isRenaming = false
     @State private var isRemoving = false
     @State private var isChangingPassword = false
+    /// У вошедших через Apple логина нет: его задают вместе с паролем
+    @State private var isSettingLogin = false
+    @State private var login = ""
+    /// Почему Apple не подключилась
+    @State private var trouble: String? = nil
     @State private var isAskingToLeave = false
     @State private var isDeleting = false
     /// Уже выходим: связь бывает медленной, и кнопку нажали бы ещё раз
@@ -31,7 +36,7 @@ struct MyAccount: View {
             HStack(spacing: 14) {
                 AccountIcon(name: "person.fill")
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(account.login ?? "")
+                    Text(account.title)
                         .font(.appHeadline)
                         .foregroundColor(Palette.textPrimary)
                         .lineLimit(1)
@@ -146,12 +151,28 @@ struct MyAccount: View {
             footer: "Общие ♥, плейлисты, «Не нравится», подписки, альбомы, история и память ассистента. "
                 + "Ключи ИИ и сами файлы остаются на своём устройстве."
         ) {
-            Button {
-                (text, isChangingPassword) = ("", true)
-            } label: {
-                SettingsNavigationRow(title: "Сменить пароль", icon: "key.fill", symbol: nil)
+            if account.hasApple == false {
+                Button(action: addApple) {
+                    SettingsNavigationRow(title: "Подключить вход с Apple", subtitle: "В следующий раз пароль не понадобится", icon: "applelogo", symbol: nil)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+
+            if account.login?.isEmpty == true {
+                Button {
+                    (login, text, isSettingLogin) = ("", "", true)
+                } label: {
+                    SettingsNavigationRow(title: "Задать логин и пароль", subtitle: "Чтобы войти и там, где iPhone нет под рукой", icon: "key.fill", symbol: nil)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    (text, isChangingPassword) = ("", true)
+                } label: {
+                    SettingsNavigationRow(title: "Сменить пароль", icon: "key.fill", symbol: nil)
+                }
+                .buttonStyle(.plain)
+            }
 
             Button {
                 isAskingToLeave = true
@@ -184,6 +205,23 @@ struct MyAccount: View {
         } message: {
             Text("На других устройствах входить заново не нужно.")
         }
+        .alert("Логин и пароль", isPresented: $isSettingLogin) {
+            TextField("Логин: любое имя или почта", text: $login)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            SecureField("Пароль, от 8 символов", text: $text)
+            Button("Отмена", role: .cancel) {}
+            Button("Сохранить") {
+                ask("Теперь можно входить и с логином") { [login, text] in await account.setLogin(login, password: text) }
+            }
+        } message: {
+            Text("Вход с Apple останется. Запомните пароль: прислать новый некуда.")
+        }
+        .alert("Apple не подключилась", isPresented: Binding(get: { trouble != nil }, set: { if !$0 { trouble = nil } }), presenting: trouble) { _ in
+            Button("Понятно", role: .cancel) {}
+        } message: { trouble in
+            Text(trouble)
+        }
         .confirmationDialog("Выйти из аккаунта?", isPresented: $isAskingToLeave, titleVisibility: .visible) {
             Button("Выйти, а песни оставить здесь") { leave(keepsSongs: true) }
             Button("Выйти и убрать песни с этого iPhone", role: .destructive) { leave(keepsSongs: false) }
@@ -198,7 +236,22 @@ struct MyAccount: View {
                 ask("Аккаунт удалён") { await account.delete() }
             }
         } message: {
-            Text("Логин и общая медиатека исчезнут с сервера, вернуть их нельзя. На самих устройствах песни останутся.")
+            Text("Аккаунт и общая медиатека исчезнут с сервера, вернуть их нельзя. На самих устройствах песни останутся.")
+        }
+    }
+
+    /// Отказ здесь бывает длинным — объяснение, что сделать: в короткую подсказку внизу он не поместится
+    private func addApple() {
+        Task { @MainActor in
+            switch await AppleSignIn.ask() {
+            case .done(let apple):
+                trouble = await account.add(apple)
+                if trouble == nil { AppRouter.shared.showToast("Вход с Apple подключён") }
+            case .cancelled:
+                break
+            case .failed(let problem):
+                trouble = problem
+            }
         }
     }
 

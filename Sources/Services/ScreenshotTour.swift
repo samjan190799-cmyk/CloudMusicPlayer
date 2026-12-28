@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -193,6 +194,15 @@ enum ScreenshotTour {
         }
     }
 
+    /// Ответ «своей Apple» с того же сервера: настоящую в симуляторе не спросить, там нет аккаунта Apple
+    private static func appleProof(of person: String) async -> AppleProof? {
+        let nonce = UUID().uuidString
+        let mark = SHA256.hash(data: Data(nonce.utf8)).map { String(format: "%02x", $0) }.joined()
+        guard let url = URL(string: "\(AccountServer.address)/dev/apple?who=\(person)&nonce=\(mark)"),
+              let (data, _) = try? await URLSession.shared.data(from: url), let token = String(data: data, encoding: .utf8) else { return nil }
+        return AppleProof(token: token, nonce: nonce)
+    }
+
     private static func visitAccount(suffix: String) async {
         guard UserDefaults.standard.string(forKey: "accountServer") != nil else { return }
         func check(_ isRight: Bool, _ what: String) { emit("TOUR ACCOUNT \(isRight ? "ok" : "FAILED"): \(what)") }
@@ -265,6 +275,26 @@ enum ScreenshotTour {
         let before = hearts
         let problem = await account.signOut(keepsSongs: true)
         check(problem == nil && !account.isIn && AccountVault.session() == nil && hearts == before, "вышли, а песни остались \(problem ?? "")")
+
+        // Без логина: через Apple
+        guard let apple = await appleProof(of: "tour-\(suffix)") else { return check(false, "ответ Apple") }
+        let first = await account.enter(with: apple)
+        check(first == .isNew && !account.isIn, "через Apple впервые — сначала вопрос")
+        let second = await account.enter(with: apple, creates: true)
+        let isSaved = await account.sync()
+        check(second == .done && isSaved && account.login == "" && account.hasApple == true && hearts == before, "вход с Apple \(second)")
+        router.accountToOpen = .init()
+        await shot("account-apple-\(suffix)")
+        if let list = topView().flatMap({ scrollView(in: $0) }) {
+            list.setContentOffset(CGPoint(x: 0, y: max(list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height, 0)), animated: false)
+            await shot("account-apple-end-\(suffix)")
+        }
+        await close()
+        let named = await account.setLogin("apple-\(suffix)", password: password)
+        await account.sync()
+        check(named == nil && account.login == "apple-\(suffix)", "логин к аккаунту Apple \(named ?? "")")
+        let deleted = await account.delete()
+        check(deleted == nil && !account.isIn && hearts == before, "аккаунт удалён, песни остались \(deleted ?? "")")
     }
 
     /// Самое верхнее, что сейчас на экране

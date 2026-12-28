@@ -11,14 +11,23 @@ struct Elsewhere: Identifiable {
     var id: String { device.id }
 }
 
+/// Ответ Apple на «Вход с Apple». Подпись проверяет сервер, приложение его только передаёт
+struct AppleProof: Equatable {
+    let token: String
+    /// Apple подписала отпечаток этой строки: с перехваченным ответом без неё не войти
+    let nonce: String
+}
+
 /// Аккаунт CloudPlayer: ♥, плейлисты и остальное — одни и те же на всех устройствах. Без него и без интернета
 /// приложение работает как раньше: всё своё лежит на телефоне, а с сервером оно только сверяется
 @MainActor
 final class Account: ObservableObject {
     static let shared = Account()
 
-    /// nil — не вошли
+    /// nil — не вошли, пустой — вошли через Apple, а логина нет
     @Published private(set) var login: String?
+    /// Можно ли войти в этот аккаунт через Apple. nil — ещё не сверялись
+    @Published private(set) var hasApple: Bool?
     @Published private(set) var devices: [SharedDevice] = []
     @Published private(set) var elsewhere: [Elsewhere] = []
     @Published private(set) var isBusy = false
@@ -47,6 +56,7 @@ final class Account: ObservableObject {
         var have = ""
         var shown = ShownLibrary()
         var devices: [SharedDevice] = []
+        var hasApple: Bool?
         var songs: [String: [SharedSong]] = [:]
         var silent: [SharedSong] = []
         var strangers: [SharedItem] = []
@@ -113,6 +123,9 @@ final class Account: ObservableObject {
     private struct Entrance: Encodable {
         var login: String? = nil
         var password: String? = nil
+        var token: String? = nil
+        var nonce: String? = nil
+        var creates: Bool? = nil
         let device: ThisDevice
     }
 
@@ -137,6 +150,38 @@ final class Account: ObservableObject {
         await start(session)
         return nil
     }
+
+    enum AppleEntry: Equatable {
+        case done
+        /// Через Apple сюда ещё не входили. Аккаунт пока не создан: у человека может быть логин с другого устройства
+        case isNew
+        case failed(String)
+    }
+
+    /// «Вход с Apple». `creates` — человек подтвердил, что аккаунта у него ещё нет
+    func enter(with apple: AppleProof, creates: Bool = false) async -> AppleEntry {
+        struct Answer: Decodable {
+            let isNew: Bool?
+            let token: String?
+            let login: String?
+        }
+        let request = Entrance(token: apple.token, nonce: apple.nonce, creates: creates, device: ThisDevice())
+        switch await AccountServer.ask("apple", request, as: Answer.self) {
+        case .ok(let answer):
+            if answer.isNew == true { return .isNew }
+            guard let token = answer.token, let login = answer.login else { return .failed("Сервер ответил непонятно. Обновите приложение") }
+            await start(.init(token: token, login: login))
+            return .done
+        case .refused(_, let problem):
+            return .failed(problem)
+        }
+    }
+
+    /// «Вход с Apple» уже нажали, но аккаунт у человека есть — с логином. Войдёт в него — подключим и Apple
+    @Published var waitingApple: AppleProof?
+
+    /// Следующий раз в этот аккаунт можно будет войти через Apple
+    func add(_ apple: AppleProof) async -> String? { await manage("apple/add", ["token": apple.token, "nonce": apple.nonce]) }
 
     /// Код, который показывает новое устройство. Секрет остаётся у него: чужой человек, увидев код, сам по нему не войдёт
     struct Code: Decodable, Equatable {
@@ -187,6 +232,8 @@ final class Account: ObservableObject {
 
     func confirm(_ code: String) async -> String? { await manage("link/confirm", ["code": code]) }
     func changePassword(_ password: String) async -> String? { await manage("password", ["password": password]) }
+    /// Для вошедших через Apple: с логином и паролем войти можно и там, где iPhone нет под рукой
+    func setLogin(_ login: String, password: String) async -> String? { await manage("password", ["login": login, "password": password]) }
     func rename(_ device: SharedDevice, to name: String) async -> String? { await manage("device/rename", ["id": device.id, "name": name]) }
     func remove(_ device: SharedDevice) async -> String? { await manage("device/remove", ["id": device.id]) }
 
@@ -207,6 +254,10 @@ final class Account: ObservableObject {
             self.login = session.login
             self.problem = nil
             self.follow()
+        }
+        if let apple = waitingApple {
+            waitingApple = nil
+            Task { _ = await add(apple) }
         }
         syncSoon()
     }
@@ -429,6 +480,7 @@ final class Account: ObservableObject {
     private struct Answer: Decodable {
         let etag: String
         let login: String
+        let hasApple: Bool?
         let devices: [SharedDevice]
         /// nil — ничего нового с прошлого раза
         let library: SharedLibrary?
@@ -464,7 +516,7 @@ final class Account: ObservableObject {
                 return nil
             case .refused("start_over", _):
                 // На сервере медиатеки больше нет — отправляем свою целиком
-                keep(Memory(devices: known.devices, songs: known.songs), isNew: true)
+                keep(Memory(devices: known.devices, hasApple: known.hasApple, songs: known.songs), isNew: true)
                 continue
             case .refused(_, let reason):
                 hasUnsent = true
@@ -479,6 +531,7 @@ final class Account: ObservableObject {
             var next = memory
             for key in known.found.keys { next.found[key] = nil }
             next.devices = answer.devices
+            next.hasApple = answer.hasApple
             guard let library = answer.library else {
                 next.have = answer.etag
                 next.shown = sent
@@ -530,6 +583,7 @@ final class Account: ObservableObject {
     private func keep(_ next: Memory, isNew: Bool) {
         memory = next
         if devices != next.devices { devices = next.devices }
+        if hasApple != next.hasApple { hasApple = next.hasApple }
         if counts != next.counts { counts = next.counts }
         elsewhere = next.devices.compactMap { device in
             guard device.isThis != true, let songs = next.songs[device.id], !songs.isEmpty else { return nil }

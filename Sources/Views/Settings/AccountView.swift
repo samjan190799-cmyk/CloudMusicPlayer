@@ -1,7 +1,7 @@
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 
-/// Настройки → «Вход», а после входа — «Аккаунт»: свои песни на всех устройствах. Не вошли — логин с паролем или код,
+/// Настройки → «Вход», а после входа — «Аккаунт»: свои песни на всех устройствах. Не вошли — Apple, логин с паролем или код,
 /// вошли — устройства и выход
 struct AccountView: View {
     /// Что сказать на странице входа
@@ -74,7 +74,7 @@ struct AccountRow: View {
         // Время в «5 минут назад» идёт само
         TimelineView(.periodic(from: Date(), by: 30)) { timeline in
             SettingsNavigationRow(
-                title: account.login.map { "Аккаунт · \($0)" } ?? "Вход",
+                title: account.login.map { "Аккаунт · \($0.isEmpty ? "Apple" : $0)" } ?? "Вход",
                 subtitle: account.isIn ? account.status(now: timeline.date).text : "Свои песни на всех устройствах",
                 icon: "person.fill"
             )
@@ -104,6 +104,9 @@ struct SignInHint: View {
 }
 
 extension Account {
+    /// Чей это аккаунт. У вошедших через Apple логина может и не быть
+    var title: String { login.map { $0.isEmpty ? "Вход с Apple" : $0 } ?? "" }
+
     /// Что с общей медиатекой — значком и словами
     func status(now: Date) -> (icon: String, text: String) {
         if isBusy { return ("arrow.triangle.2.circlepath", "Синхронизирую…") }
@@ -194,8 +197,99 @@ private struct SignIn: View {
             .padding(14)
             .cardBackground()
         }
+        ByApple()
         ByPassword()
         ByCode(isOn: showsCode)
+    }
+}
+
+/// Быстрее всего: ни логина, ни пароля придумывать не нужно
+private struct ByApple: View {
+    @ObservedObject private var account = Account.shared
+    @State private var isBusy = false
+    @State private var problem: String? = nil
+    /// Через Apple сюда ещё не входили — спрашиваем, создавать ли аккаунт
+    @State private var stranger: AppleProof? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            AppleButton(title: "Вход с Apple", isBusy: isBusy) { ask() }
+            if let problem = problem {
+                Text(problem)
+                    .font(.appSubheadline)
+                    .foregroundColor(Palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            AccountHint("Логин и пароль придумывать не нужно. Машину и Android подключите потом кодом, прямо с этого iPhone")
+        }
+        .padding(16)
+        .cardBackground()
+        .alert("Создать аккаунт?", isPresented: Binding(get: { stranger != nil }, set: { if !$0 { stranger = nil } }), presenting: stranger) { apple in
+            Button("Создать") { enter(apple, creates: true) }
+            Button("У меня уже есть логин") { account.waitingApple = apple }
+            Button("Отмена", role: .cancel) {}
+        } message: { _ in
+            Text("Через Apple вы здесь впервые. Если на другом устройстве уже есть логин, войдите с ним: "
+                + "Apple подключится к тому же аккаунту, и песни останутся вместе.")
+        }
+    }
+
+    private func ask() {
+        (isBusy, problem) = (true, nil)
+        Task { @MainActor in
+            switch await AppleSignIn.ask() {
+            case .done(let apple):
+                enter(apple, creates: false)
+            case .cancelled:
+                isBusy = false
+            case .failed(let trouble):
+                (isBusy, problem) = (false, trouble)
+            }
+        }
+    }
+
+    private func enter(_ apple: AppleProof, creates: Bool) {
+        (isBusy, problem) = (true, nil)
+        Task { @MainActor in
+            let entry = await account.enter(with: apple, creates: creates)
+            isBusy = false
+            switch entry {
+            case .done: Account.welcome()
+            case .isNew: stranger = apple
+            case .failed(let trouble): problem = trouble
+            }
+        }
+    }
+}
+
+/// Чёрная днём и белая ночью, с яблоком и крупной надписью — так Apple просит рисовать эту кнопку
+struct AppleButton: View {
+    let title: String
+    let isBusy: Bool
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                if isBusy {
+                    ProgressView()
+                        .tint(scheme == .dark ? .black : .white)
+                } else {
+                    Label(title, systemImage: "applelogo")
+                        .labelStyle(.titleAndIcon)
+                }
+            }
+            .font(.system(size: 20, weight: .medium))
+            .foregroundColor(scheme == .dark ? .black : .white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
+            .background(Capsule().fill(scheme == .dark ? Color.white : Color.black))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.98))
+        .disabled(isBusy)
     }
 }
 
@@ -209,6 +303,7 @@ private struct ByPassword: View {
 
     private enum Field { case login, password }
 
+    @ObservedObject private var account = Account.shared
     @State private var way = Way.existing
     @State private var login = ""
     @State private var password = ""
@@ -227,6 +322,13 @@ private struct ByPassword: View {
                         (way, problem) = (choice, nil)
                     }
                 }
+            }
+
+            if account.waitingApple != nil {
+                Text("Войдите со своим логином — Apple подключится к нему сама")
+                    .font(.appSubheadline)
+                    .foregroundColor(Palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             AppTextField(title: "Логин", text: $login)
@@ -267,6 +369,12 @@ private struct ByPassword: View {
         }
         .padding(16)
         .cardBackground()
+        .onChange(of: account.waitingApple) { apple in
+            guard apple != nil else { return }
+            way = .existing
+            // Вопрос про Apple ещё закрывается, а при нём клавиатура не откроется
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { focus = .login }
+        }
     }
 
     /// Пароль потом негде узнать — пусть будет видно, что набрано
@@ -293,8 +401,8 @@ private struct ByPassword: View {
         (isBusy, problem) = (true, nil)
         Task { @MainActor in
             let trouble = way == .new
-                ? await Account.shared.signUp(login: login, password: password)
-                : await Account.shared.signIn(login: login, password: password)
+                ? await account.signUp(login: login, password: password)
+                : await account.signIn(login: login, password: password)
             (isBusy, problem) = (false, trouble)
             if trouble == nil { Account.welcome() }
         }

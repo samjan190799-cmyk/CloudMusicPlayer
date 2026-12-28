@@ -66,7 +66,7 @@ open CloudMusicPlayer.xcodeproj
 
 ### Вход и общая медиатека
 
-Один логин на iPhone, Android и в машине. Сервер аккаунтов — папка `server/`, как его запустить — в [`server/README.md`](server/README.md).
+Один аккаунт на iPhone, Android и в машине. На iPhone — «Вход с Apple» или логин с паролем, на Android и в машине — логин или код, который подтверждают на уже вошедшем телефоне. Сервер аккаунтов — папка `server/`, как его запустить — в [`server/README.md`](server/README.md).
 
 ### Android
 
