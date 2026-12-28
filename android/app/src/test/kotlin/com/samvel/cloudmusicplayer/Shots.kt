@@ -1,14 +1,25 @@
 package com.samvel.cloudmusicplayer
 
+import android.appwidget.AppWidgetManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Insets
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.net.ConnectivityManager
 import android.os.Looper
+import android.os.SystemClock
+import android.util.SizeF
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.RemoteViews
+import android.widget.TextView
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.asImage
@@ -25,6 +36,7 @@ import com.samvel.cloudmusicplayer.core.StreamFinder
 import com.samvel.cloudmusicplayer.phone.Connection
 import com.samvel.cloudmusicplayer.player.Actions
 import com.samvel.cloudmusicplayer.player.Playback
+import com.samvel.cloudmusicplayer.player.PlayerWidget
 import com.samvel.cloudmusicplayer.ui.Appearance
 import com.samvel.cloudmusicplayer.ui.Finder
 import com.samvel.cloudmusicplayer.ui.LibraryState
@@ -35,11 +47,13 @@ import com.samvel.cloudmusicplayer.ui.Tab
 import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -54,7 +68,7 @@ import org.robolectric.shadows.ShadowDialog
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "ru-rRU-w411dp-h891dp-xhdpi")
 abstract class Shots {
-    private lateinit var view: View
+    protected lateinit var view: View
     private val folder = File("build/screens").apply { mkdirs() }
     protected lateinit var songs: List<Song>
     protected lateinit var ready: List<Song>
@@ -67,6 +81,8 @@ abstract class Shots {
         val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(picture)
         view.draw(canvas)
+        // Часы рисует система, здесь — мы: видно, не заезжает ли под них список
+        canvas.drawText("9:41", 48f, 37f, Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 28f; color = if (Appearance.current == Appearance.Dark || Nav.isPlayerOpen) Color.WHITE else Color.BLACK })
         ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window?.decorView?.let { canvas.drawColor(0x66000000); it.draw(canvas) }
         File(folder, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -97,6 +113,18 @@ abstract class Shots {
         Library.createPlaylist("Для вечера", songs.drop(3).take(8))
         for ((index, song) in songs.take(12).withIndex()) repeat(if (index < 4) 4 else 1) { Library.played(song) }
         view = Robolectric.buildActivity(MainActivity::class.java).setup().get().window.decorView
+        // Полоски часов и жестов — как на настоящем телефоне
+        view.dispatchApplyWindowInsets(WindowInsets.Builder().setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 52, 0, 0)).setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, 40)).build())
+    }
+
+    /** Палец ведёт по экрану от одной высоты до другой (доли экрана) */
+    protected fun swipe(from: Float, to: Float) {
+        val began = SystemClock.uptimeMillis()
+        fun touch(action: Int, place: Float) = MotionEvent.obtain(began, SystemClock.uptimeMillis(), action, view.width / 2f, view.height * place, 0).let { view.dispatchTouchEvent(it); it.recycle() }
+        touch(MotionEvent.ACTION_DOWN, from)
+        for (step in 1..20) { live(50); touch(MotionEvent.ACTION_MOVE, from + (to - from) * step / 20) }
+        live(200)
+        touch(MotionEvent.ACTION_UP, to)
     }
 }
 
@@ -107,6 +135,7 @@ class TabShots : Shots() {
             Appearance.current = theme
             val suffix = if (theme == Appearance.Dark) "-dark" else ""
             Nav.select(Tab.Home); shot("home$suffix", 2_500)
+            repeat(2) { swipe(0.8f, 0.3f) }; shot("home-below$suffix"); repeat(3) { swipe(0.3f, 0.9f) }
             Nav.select(Tab.Search); shot("search$suffix")
             Nav.select(Tab.Assistant); shot("assistant$suffix")
             Nav.select(Tab.Library); LibraryState.kind = LibraryState.Kind.Favorites; shot("library$suffix")
@@ -182,5 +211,74 @@ class ChatShots : Shots() {
         Nav.sheet = Sheet.AddTo(songs.take(1)); shot("add-to")
         Nav.sheet = null; live(400)
         Nav.sheet = Sheet.Sleep; shot("sleep")
+    }
+}
+
+/** Виджет во всех размерах, какие бывают на экране телефона: ничего не обрезано, и система выбирает тот же вид, что и мы для старых Android */
+class WidgetShots : Shots() {
+    private val sizes = (110..410 step 20).flatMap { width -> (40..320 step 8).map { width to it } }
+    private fun drawn(views: RemoteViews, width: Int, height: Int, isBySystem: Boolean = false): View {
+        val context = RuntimeEnvironment.getApplication()
+        val parent = FrameLayout(context)
+        val view = if (!isBySystem) views.apply(context, parent) else RemoteViews::class.java.declaredMethods
+            .first { it.name == "apply" && it.parameterTypes.size == 4 && it.parameterTypes[3] == SizeF::class.java }.invoke(views, context, parent, null, SizeF(width.toFloat(), height.toFloat())) as View
+        val density = context.resources.displayMetrics.density
+        fun exact(size: Int) = View.MeasureSpec.makeMeasureSpec((size * density).toInt(), View.MeasureSpec.EXACTLY)
+        view.measure(exact(width), exact(height))
+        view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+        return view
+    }
+
+    private fun parts(view: View): Sequence<View> = sequence { if (view.visibility == View.VISIBLE) { yield(view); if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(parts(view.getChildAt(index))) } }
+    private fun name(view: View) = if (view.id > 0) view.resources.getResourceEntryName(view.id) else view.javaClass.simpleName
+
+    /** Что не поместилось: вылезает за родителя, срезаны строки или значок больше своей кнопки */
+    private fun cut(view: View): List<String> = parts(view).filter { it !== view && it.contentDescription?.isEmpty() != true }.mapNotNull { part ->
+        val parent = part.parent as View
+        when {
+            part.left < 0 || part.top < 0 || part.right > parent.width || part.bottom > parent.height -> "${name(part)} вылезает"
+            part is TextView && part.text.isNotEmpty() && (part.layout == null || part.layout.height > part.height) -> "${name(part)} срезан"
+            part is ImageView && part.scaleType == ImageView.ScaleType.CENTER && part.drawable.intrinsicWidth.let { it > part.width || it > part.height } -> "${name(part)} больше кнопки"
+            else -> null
+        }
+    }.toList()
+
+    @Test
+    fun widget() {
+        val problems = mutableListOf<String>()
+        fun round(about: String) { for ((width, height) in sizes) cut(drawn(PlayerWidget.views(width, height), width, height)).forEach { problems += "$about $width×$height: $it" } }
+        fun sheet(file: String, vararg shown: Pair<Int, Int>) {
+            val picture = Bitmap.createBitmap(1500, 1760, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(picture).apply { drawColor(0xFF8FA7C4.toInt()) }
+            var x = 30f; var y = 30f; var line = 0f
+            for ((width, height) in shown) {
+                val view = drawn(PlayerWidget.views(width, height), width, height)
+                if (x + view.width > picture.width) { x = 30f; y += line + 30; line = 0f }
+                canvas.save(); canvas.translate(x, y); view.draw(canvas); canvas.restore()
+                x += view.width + 30; line = maxOf(line, view.height.toFloat())
+            }
+            File("build/screens/$file.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        val usual = arrayOf(300 to 48, 344 to 60, 344 to 104, 284 to 104, 304 to 150, 344 to 170, 304 to 184, 380 to 240, 144 to 144, 164 to 176, 150 to 60, 118 to 48)
+        shadowOf(AppWidgetManager.getInstance(app)).createWidget(PlayerWidget::class.java, R.layout.widget_card)
+        live(500)
+        round("пусто")
+        sheet("widget-empty", *usual)
+        Playback.play(ready, 1, "favorites", "Избранное")
+        live(4_000)
+        round("песня")
+        sheet("widget", *usual)
+        val all = PlayerWidget.all()
+        for ((width, height) in sizes) if (parts(drawn(PlayerWidget.views(width, height), width, height)).map(::name).toList() != parts(drawn(all, width, height, isBySystem = true)).map(::name).toList())
+            problems += "$width×$height: система выбрала другой вид"
+        RuntimeEnvironment.setQualifiers("+night")
+        sheet("widget-dark", *usual)
+        // Крупный текст в настройках телефона
+        RuntimeEnvironment.setFontScale(1.3f)
+        round("крупный текст")
+        sheet("widget-large-text", *usual)
+        println("Виджет: размеров ${sizes.size}, не поместилось ${problems.size}")
+        problems.take(60).forEach(::println)
+        assertTrue(problems.isEmpty())
     }
 }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
@@ -77,6 +78,8 @@ private fun SheetView(sheet: Sheet) {
     ModalBottomSheet(
         { if (Nav.sheet === sheet) Nav.sheet = null }, sheetState = state, containerColor = colors.raised, contentColor = colors.text, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(38.dp, 5.dp).background(colors.off, CircleShape)) },
+        // Лист — отдельное окно: часы над ним остаются такими, какими были, а полоска внизу лежит уже на самом листе
+        properties = ModalBottomSheetProperties(isAppearanceLightStatusBars = !colors.isNight && !Nav.isPlayerOpen, isAppearanceLightNavigationBars = !colors.isNight),
     ) {
         when (sheet) {
             is Sheet.OfSong -> SongMenu(sheet.song, sheet.playlist, close)

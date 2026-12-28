@@ -8,8 +8,10 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Metadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -136,7 +138,6 @@ object Playback : Deck {
             // Две минуты впереди: короткие обрывы связи не слышны, а пропущенная песня не скачивается целиком
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(60_000, 120_000, 800, 2_000).build())
             .build().apply {
-                setPreloadConfiguration(ExoPlayer.PreloadConfiguration(15_000_000))
                 addListener(Listener)
             }
     }
@@ -213,11 +214,18 @@ object Playback : Deck {
         // Станции эфира листаются по кругу, у радио повтора нет, а у обычного списка — тот, что выбрали
         player.repeatMode = if (stations.isNotEmpty()) Player.REPEAT_MODE_ALL else if (source != null) Player.REPEAT_MODE_OFF else ownRepeat
         player.setPlaybackSpeed(if (stations.isNotEmpty()) 1f else ownSpeed)
-        // Станция закрыла соединение — это обрыв, а не конец песни: на соседнюю не переходим
-        player.pauseAtEndOfMediaItems = stations.isNotEmpty()
-        player.setMediaItems(items, start, 0)
+        tune()
+        player.setMediaItems(items, start, opening)
         resume()
         changed()
+    }
+
+    /** Песни и эфир плеер играет по-разному */
+    private fun tune() {
+        // Станция закрыла соединение — это обрыв, а не конец песни: на соседнюю не переходим
+        player.pauseAtEndOfMediaItems = stations.isNotEmpty()
+        // Начало следующей песни готово заранее. Эфир впрок не берут: через час он устареет, а единственная станция списка, приготовленная второй раз, не заиграла бы вовсе
+        player.preloadConfiguration = if (stations.isEmpty()) ExoPlayer.PreloadConfiguration(15_000_000) else ExoPlayer.PreloadConfiguration.DEFAULT
     }
 
     /** Служба держит музыку, когда приложение свернули, и показывает кнопки в шторке */
@@ -279,10 +287,14 @@ object Playback : Deck {
         val list = others.takeIf { station in it } ?: listOf(station)
         val entries = list.map { entry(it.song) }
         original = null
-        begin(entries, list.indexOf(station), "live", "Прямой эфир", null, list, entries.mapIndexed { index, entry ->
-            MediaItem.Builder().setMediaId(entry.id).setUri(list[index].url).setMediaMetadata(metadata(entry.song)).build()
-        })
+        begin(entries, list.indexOf(station), "live", "Прямой эфир", null, list, entries.mapIndexed { index, entry -> item(entry, list[index]) })
         scope.launch(Dispatchers.IO) { LiveRadio.countClick(station) }
+    }
+
+    /** Вид потока указываем сами. Остальные виды (DASH, RTSP) плеер не знает: угадав такой по адресу, он закрыл бы приложение, а так станция просто «не отвечает» */
+    private fun item(entry: Entry, station: LiveStation): MediaItem {
+        val isHls = station.isHls || Util.inferContentType(Uri.parse(station.url)) == C.CONTENT_TYPE_HLS
+        return MediaItem.Builder().setMediaId(entry.id).setUri(station.url).setMimeType(if (isHls) MimeTypes.APPLICATION_M3U8 else MimeTypes.AUDIO_MPEG).setMediaMetadata(metadata(entry.song)).build()
     }
 
     // MARK: Управление
@@ -327,10 +339,13 @@ object Playback : Deck {
         if (place < 0) return
         failures = 0
         stopWaiting()
-        player.seekTo(place, 0)
+        player.seekTo(place, opening)
         resume()
         changed()
     }
+
+    /** Песня — с начала, а эфир — с того места, где он сейчас: в начале его списка старые куски, они вот-вот исчезнут */
+    private val opening get() = if (stations.isEmpty()) 0 else C.TIME_UNSET
 
     /** Открыть песню заново с начала: у неё теперь другая запись */
     fun reload() {
@@ -729,8 +744,8 @@ object Playback : Deck {
             stations = listOf(saved.station)
             context = "live"
             title = "Прямой эфир"
-            player.pauseAtEndOfMediaItems = true
-            player.setMediaItem(MediaItem.Builder().setMediaId(entry.id).setUri(saved.station.url).setMediaMetadata(metadata(entry.song)).build())
+            tune()
+            player.setMediaItem(item(entry, saved.station))
         } else {
             if (saved.songs.isEmpty()) return
             val hand = saved.hand.toSet()
@@ -740,6 +755,7 @@ object Playback : Deck {
             ownRepeat = saved.repeat
             if (RadioStations.byContext(saved.context ?: "") == null && saved.context != Wave.CONTEXT) player.repeatMode = ownRepeat
             val start = saved.index.coerceIn(0, queue.lastIndex)
+            tune()
             player.setMediaItems(queue.map(::item), start, saved.position)
             val station = saved.context?.let(RadioStations::byContext)
             endless = if (station != null) RadioSession(station, this, scope) else wave.takeIf { saved.context == Wave.CONTEXT }

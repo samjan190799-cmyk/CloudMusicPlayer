@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Полоски на обложке: пока играет музыка, они прыгают -->
+<ViewFlipper xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/bars" android:layout_width="26dp" android:layout_height="26dp" android:padding="5dp"
+    android:background="@drawable/widget_shade" android:autoStart="true" android:flipInterval="230" android:visibility="gone">
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/bars1" android:importantForAccessibility="no" />
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/bars2" android:importantForAccessibility="no" />
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/bars3" android:importantForAccessibility="no" />
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/bars4" android:importantForAccessibility="no" />
+</ViewFlipper>

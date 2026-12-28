@@ -9,6 +9,8 @@ import kotlinx.serialization.json.JsonElement
 data class LiveStation(
     val id: String, val name: String, val url: String, val logo: String? = null, val country: String = "", val countryCode: String = "",
     val codec: String = "", val bitrate: Int = 0,
+    /** Эфир не сплошным потоком, а кусками по списку (HLS) */
+    val isHls: Boolean = false,
 ) {
     /** «Россия · 128 кбит/с» */
     val subtitle: String
@@ -101,7 +103,7 @@ object LiveRadio {
         val name = node["name"].str?.trim()?.ifEmpty { null } ?: return null
         if ("FLV" in codec || "WMA" in codec) return null
         val code = node["countrycode"].str?.uppercase()?.takeIf { code -> code.length == 2 && code.all { it in 'A'..'Z' } } ?: ""
-        return LiveStation(node["stationuuid"].str ?: return null, name, url, node["favicon"].str?.trim()?.ifEmpty { null }, node["country"].str ?: "", code, codec, node["bitrate"].int ?: 0)
+        return LiveStation(node["stationuuid"].str ?: return null, name, url, node["favicon"].str?.trim()?.ifEmpty { null }, node["country"].str ?: "", code, codec, node["bitrate"].int ?: 0, node["hls"].int == 1)
     }
 
     fun isFavorite(id: String) = favorites.value.any { it.id == id }

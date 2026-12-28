@@ -61,6 +61,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -102,7 +103,7 @@ fun PlayerScreen() {
     val scope = rememberCoroutineScope()
     val drag = remember { Animatable(0f) }
     Box(
-        Modifier.fillMaxSize().offset { IntOffset(0, drag.value.roundToInt()) }.draggable(
+        Modifier.fillMaxSize().semantics { paneTitle = "Плеер" }.offset { IntOffset(0, drag.value.roundToInt()) }.draggable(
             rememberDraggableState { amount -> scope.launch { drag.snapTo((drag.value + amount).coerceAtLeast(0f)) } }, Orientation.Vertical,
             onDragStopped = { speed -> if (drag.value > 420 || speed > 1_800) { Nav.isPlayerOpen = false; delay(350); drag.snapTo(0f) } else drag.animateTo(0f) },
         ).background(Brush.verticalGradient(0f to top, 0.3f to top, 0.8f to bottom, 1f to bottom)),

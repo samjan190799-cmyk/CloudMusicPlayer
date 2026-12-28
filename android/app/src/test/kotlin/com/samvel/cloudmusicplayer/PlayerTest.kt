@@ -184,6 +184,21 @@ class AirTest : PlayerTest() {
         stand.isBroken = false
         online(true)
         check("Связь вернулась — эфир снова играет", live(20.0) { state.isPlaying && !state.isLoading && Playback.position in 500..90_000 })
+        // Звук HLS здесь раскодировать нечем (это проверяет эмулятор), но куски эфира плеер попросить обязан
+        Playback.playLive(LiveStation("3", "Кусками", stand.pieces))
+        check("Эфир кусками (HLS): плеер понял список и просит куски", live(15.0, rest = 20) { stand.asked.any { it.endsWith(".aac") } }, stand.asked.filter { "pieces" in it })
+        stand.asked.clear()
+        Playback.playLive(LiveStation("4", "Кусками, но по адресу не видно", stand.pieces.replace("index.m3u8", "radio?list=.m3u8"), isHls = true))
+        check("О том же говорит каталог, а не адрес", live(15.0, rest = 20) { stand.asked.any { it.endsWith(".aac") } }, stand.asked.toList())
+        // Очередь сохраняется не сразу
+        live(2.0)
+        Playback.pause()
+        Playback.restore()
+        stand.asked.clear()
+        Playback.toggle()
+        check("Приложение открыли заново — тот же эфир", live(15.0, rest = 20) { stand.asked.any { it.endsWith(".aac") } } && state.isLive, stand.asked.toList())
+        Playback.playLive(LiveStation("5", "Незнакомый вид потока", stand.live + ".mpd"))
+        check("Незнакомый вид потока приложение не закрывает", isSounding() && state.isLive)
         end()
     }
 }

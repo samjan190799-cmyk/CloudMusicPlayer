@@ -223,11 +223,14 @@ fun Waiting(modifier: Modifier = Modifier, text: String? = null) = Column(modifi
     if (text != null) Label(text, Type.sub, colors.second)
 }
 
+/** Картинка с подписью. Внизу углы почти прямые: круглые срезали бы края подписи */
+val PICTURE = RoundedCornerShape(18.dp, 18.dp, 6.dp, 6.dp)
+
 /** Карточка альбома, плейлиста или исполнителя в горизонтальном ряду */
 @Composable
 fun ItemCard(item: Item, width: Dp = 146.dp, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
     val isRound = item.kind == Item.Kind.Artist || item.kind == Item.Kind.Channel
-    Column(Modifier.width(width).press(RoundedCornerShape(18.dp), onLong = onLong, onClick = onClick), horizontalAlignment = if (isRound) Alignment.CenterHorizontally else Alignment.Start) {
+    Column(Modifier.width(width).press(PICTURE, onLong = onLong, onClick = onClick).padding(bottom = 4.dp), horizontalAlignment = if (isRound) Alignment.CenterHorizontally else Alignment.Start) {
         Cover(item, Modifier.fillMaxWidth().aspectRatio(1f))
         Spacer(Modifier.height(8.dp))
         Label(item.title, Type.sub.copy(fontWeight = Type.row.fontWeight), lines = if (isRound) 1 else 2, align = if (isRound) TextAlign.Center else null)

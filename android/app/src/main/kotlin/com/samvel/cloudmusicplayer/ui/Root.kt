@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -63,6 +64,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -87,13 +89,16 @@ fun Root() = CloudTheme {
     var bars by remember { mutableIntStateOf(0) }
     val isTyping = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     val navigation = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val clock = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    // Плеер закрывает экран целиком: то, что под ним, не должны находить ни TalkBack, ни другие помощники
+    val under = if (Nav.isPlayerOpen) Modifier.clearAndSetSemantics {} else Modifier
     BackHandler(Nav.canGoBack) { Nav.back() }
     SystemBars()
     AskNotifications()
     Box(Modifier.fillMaxSize().background(colors.background)) {
         CompositionLocalProvider(LocalBottomSpace provides (if (isTyping) 0.dp else with(density) { bars.toDp() }) + navigation + 14.dp) {
             val place = Place(Nav.tab, Nav.pages.lastOrNull(), Nav.pages.size)
-            AnimatedContent(place, contentKey = { it.key }, label = "place", transitionSpec = {
+            AnimatedContent(place, under, contentKey = { it.key }, label = "place", transitionSpec = {
                 when {
                     initialState.tab != targetState.tab -> fadeIn(tween(180)) togetherWith fadeOut(tween(110))
                     targetState.depth > initialState.depth -> (slideInHorizontally(tween(260)) { it / 5 } + fadeIn(tween(220))) togetherWith fadeOut(tween(160))
@@ -117,9 +122,10 @@ fun Root() = CloudTheme {
                 androidx.compose.runtime.DisposableEffect(shown.key) { onDispose { if (shown.page != null && shown !in placesNow()) saved.removeState(shown.key) } }
             }
         }
-        // Под панелью вкладок список растворяется, а не выглядывает полоской
+        // Под часами и батареей список растворяется, а не проступает сквозь них. Под панелью вкладок — тоже
+        Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(clock + 8.dp).background(Brush.verticalGradient(0.7f to colors.background, 1f to colors.background.copy(alpha = 0f))))
         if (!isTyping) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(navigation + 70.dp).background(Brush.verticalGradient(0f to colors.background.copy(alpha = 0f), 0.55f to colors.background)))
-        Column(Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.align(Alignment.BottomCenter).then(under).imePadding().navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (!Nav.isPlayerOpen) Toast()
             if (!isTyping) BoxWithConstraints(Modifier.onSizeChanged { bars = it.height }.padding(horizontal = 12.dp)) {
                 if (maxWidth > 700.dp) Row(Modifier.widthIn(max = 980.dp).padding(bottom = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Offline(); Problem(); MiniPlayer() }; TabBar(Modifier.width(400.dp)) }

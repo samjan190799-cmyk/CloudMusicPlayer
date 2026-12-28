@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Главная кнопка: круг сжимается, если места мало, а не обрезается -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" android:id="@+id/toggle" android:layout_width="46dp" android:layout_height="match_parent" android:contentDescription="@string/play" tools:ignore="MergeRootFrame">
+    <ImageView android:id="@+id/circle" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/widget_circle" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/toggle_icon" android:layout_width="26dp" android:layout_height="26dp" android:layout_gravity="center" android:src="@drawable/ic_play" android:importantForAccessibility="no" />
+    <ProgressBar android:id="@+id/loading" style="?android:attr/progressBarStyleSmall" android:layout_width="24dp" android:layout_height="24dp" android:layout_gravity="center" android:indeterminateTint="#FFFFFF" android:visibility="gone" />
+</FrameLayout>

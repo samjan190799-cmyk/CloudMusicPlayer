@@ -7,12 +7,14 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.media3.common.Timeline
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
@@ -30,6 +32,7 @@ import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Item
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.LiveRadio
+import com.samvel.cloudmusicplayer.core.LiveStation
 import com.samvel.cloudmusicplayer.core.RadioStations
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.StreamFinder
@@ -71,7 +74,13 @@ class WalkTest {
 
     private fun say(text: String) { Log.i("WALK", text) }
     private fun check(name: String, isGood: Boolean, detail: Any = "") { if (!isGood) failed += 1; say((if (isGood) "OK    " else "НЕТ   ") + name + if ("$detail".isEmpty()) "" else " — $detail") }
-    private fun <T> main(work: () -> T): T { var result: Result<T>? = null; tools.runOnMainSync { result = runCatching(work) }; return result!!.getOrThrow() }
+    /** В главном потоке; если мы уже в нём — сразу */
+    private fun <T> main(work: () -> T): T {
+        if (Looper.myLooper() == Looper.getMainLooper()) return work()
+        var result: Result<T>? = null
+        tools.runOnMainSync { result = runCatching(work) }
+        return result!!.getOrThrow()
+    }
     private fun pause(ms: Long) = SystemClock.sleep(ms)
 
     private fun wait(seconds: Int, isReady: () -> Boolean): Boolean {
@@ -106,6 +115,13 @@ class WalkTest {
     private val state get() = Playback.state.value
     private val position get() = main { Playback.position }
     private fun isSounding(seconds: Int = 12): Boolean = wait(seconds) { state.isPlaying && !state.isLoading && position > 700 }
+    /** Сколько эфира прозвучало. У эфира кусками начало списка всё время сдвигается, поэтому считаем от начала связи */
+    private val aired get() = main { Playback.player.run { if (currentTimeline.isEmpty) 0 else currentPosition - currentTimeline.getPeriod(currentPeriodIndex, Timeline.Period()).positionInWindowMs } }
+    private fun isOnAir(seconds: Int): Boolean {
+        if (!wait(seconds) { state.isLive && state.isPlaying && !state.isLoading }) return false
+        val before = aired
+        return wait(8) { aired - before > 3_000 }
+    }
     private fun home() = main { Nav.isPlayerOpen = false; Nav.isLyricsOpen = false; Nav.sheet = null; while (Nav.pages.isNotEmpty()) Nav.back(); Nav.select(Tab.Home) }
 
     @Before
@@ -324,15 +340,18 @@ class WalkTest {
         main { Nav.isPlayerOpen = false; Playback.startWave() }
         check("«Моя волна» заиграла", wait(60) { state.context == "wave" && state.isPlaying && !state.isLoading }, "${state.song?.artist} — ${state.song?.title}, впереди ${state.upcoming.size}, ${state.problem}")
         shot("41-wave", 2_000)
+        main { Playback.playLive(LiveStation("pieces", "Эфир кусками", stand.pieces)) }
+        check("Эфир кусками по списку (HLS) играет", isOnAir(25) && wait(20) { aired > 14_000 }, "$aired мс, ${state.problem}")
         val stations = runBlocking { LiveRadio.stations(LiveRadio.genres("ru").first()) }
         check("Каталог радиостанций ответил", !stations.isNullOrEmpty(), "станций ${stations?.size}")
         if (stations.isNullOrEmpty()) return
-        main { Playback.playLive(stations[0], stations) }
-        var isOn = wait(25) { state.isLive && state.isPlaying && !state.isLoading }
-        // Одна станция может молчать — это не поломка приложения
-        if (!isOn) { main { Playback.next() }; isOn = wait(25) { state.isLive && state.isPlaying && !state.isLoading } }
-        pause(6_000)
-        check("Прямой эфир играет", isOn, "${state.station?.name}, песня: ${state.air}, ${state.problem}")
+        // Одна станция может молчать — это не поломка приложения, поэтому пробуем до трёх каждого вида
+        val (pieces, whole) = stations.partition { it.isHls }
+        for ((kind, list) in listOf("кусками (HLS)" to pieces, "сплошным потоком" to whole)) {
+            val tried = list.take(3).map { station -> main { Playback.playLive(station, stations) }; station to isOnAir(20) }
+            say("Станции $kind: ${list.size}. " + tried.joinToString("; ") { (station, isOn) -> "${station.name} ${if (isOn) "играет" else "молчит"}" })
+            if (list.isNotEmpty()) check("Настоящая станция $kind играет", tried.any { it.second }, "${state.station?.name}, песня: ${state.air}, ${state.problem}")
+        }
         main { Nav.isPlayerOpen = true }
         shot("42-live", 2_000)
         main { Playback.pause(); Playback.closeProblem() }

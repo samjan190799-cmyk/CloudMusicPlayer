@@ -104,14 +104,14 @@ jobs:
           adb logcat -v time > logcat.txt &
           for part in a_screens b_music c_background d_radio e_downloads f_links g_shapes h_widget i_youtube; do
             echo "=== $part"
-            timeout 420 adb shell am instrument -w -e class "com.samvel.cloudmusicplayer.WalkTest#$part" com.samvel.cloudmusicplayer.test/androidx.test.runner.AndroidJUnitRunner | grep -vE '^$|INSTRUMENTATION_STATUS' | head -30 || true
+            timeout 420 adb shell am instrument -w -e class "com.samvel.cloudmusicplayer.WalkTest#$part" com.samvel.cloudmusicplayer.test/androidx.test.runner.AndroidJUnitRunner | grep -vE '^$|INSTRUMENTATION_STATUS' | head -60 || true
           done | tee instrument.txt
           adb pull /sdcard/Android/data/com.samvel.cloudmusicplayer/files/walk shots || true
           echo "=== Готовая сборка"
           adb uninstall com.samvel.cloudmusicplayer.test && adb uninstall com.samvel.cloudmusicplayer
           adb install "$(find apk -name 'app-release.apk')"
           adb install "$(find apk -name 'smoke-debug.apk')"
-          timeout 420 adb shell am instrument -w com.samvel.cloudmusicplayer.smoke/androidx.test.runner.AndroidJUnitRunner | grep -vE '^$|INSTRUMENTATION_STATUS' | head -30 | tee -a instrument.txt || true
+          timeout 420 adb shell am instrument -w com.samvel.cloudmusicplayer.smoke/androidx.test.runner.AndroidJUnitRunner | grep -vE '^$|INSTRUMENTATION_STATUS' | head -60 | tee -a instrument.txt || true
           adb pull /sdcard/Android/data/com.samvel.cloudmusicplayer.smoke/files/walk/. shots || true
       - name: Итог
         if: ${{ !cancelled() }}

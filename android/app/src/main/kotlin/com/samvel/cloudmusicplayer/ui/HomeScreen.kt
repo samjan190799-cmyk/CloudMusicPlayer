@@ -98,7 +98,7 @@ fun HomeScreen() {
             Section("Недавно", action = "Все") { Nav.open(Page.History) }
             LazyRow(contentPadding = PaddingValues(horizontal = EDGE), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(recent, key = { it.id }) { song ->
-                    Column(Modifier.width(118.dp).press(RoundedCornerShape(18.dp), onLong = { Nav.sheet = Sheet.OfSong(song) }) { play(recent, recent.indexOf(song), "recent", "Недавно") }) {
+                    Column(Modifier.width(118.dp).press(PICTURE, onLong = { Nav.sheet = Sheet.OfSong(song) }) { play(recent, recent.indexOf(song), "recent", "Недавно") }.padding(bottom = 4.dp)) {
                         Cover(song, Modifier.fillMaxWidth().aspectRatio(1f), pixels = 300)
                         Label(song.title, Type.chip, modifier = Modifier.padding(top = 7.dp), lines = 1)
                         Label(song.artist, Type.caption, colors.second, lines = 1)
@@ -110,7 +110,7 @@ fun HomeScreen() {
             Section("Ваши плейлисты", action = "Все") { LibraryState.kind = LibraryState.Kind.Playlists; Nav.select(Tab.Library) }
             LazyRow(contentPadding = PaddingValues(horizontal = EDGE), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(Live.playlists.take(12), key = { it.id }) { playlist ->
-                    Column(Modifier.width(146.dp).press(RoundedCornerShape(18.dp)) { Nav.open(Page.Mine(playlist.id)) }) {
+                    Column(Modifier.width(146.dp).press(PICTURE) { Nav.open(Page.Mine(playlist.id)) }.padding(bottom = 4.dp)) {
                         PlaylistCover(playlist.songs, playlist.id, playlist.name, Modifier.fillMaxWidth().aspectRatio(1f))
                         Label(playlist.name, Type.chip, modifier = Modifier.padding(top = 8.dp), lines = 1)
                         Label(songsCount(playlist.songs.size), Type.caption, colors.second)

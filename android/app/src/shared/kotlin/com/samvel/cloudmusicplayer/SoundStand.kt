@@ -1,5 +1,6 @@
 package com.samvel.cloudmusicplayer
 
+import android.os.SystemClock
 import com.samvel.cloudmusicplayer.core.Stream
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
 import java.io.BufferedOutputStream
@@ -24,6 +25,12 @@ class SoundStand {
     @Volatile var isBroken = false
     /** Адрес «прямого эфира»: то же самое, но без перемотки и размера */
     val live = "http://127.0.0.1:${server.localPort}/live"
+    /** Эфир кусками по списку (HLS): тишина, но настоящая — в AAC, как у радиостанций */
+    val pieces = "http://127.0.0.1:${server.localPort}/pieces/index.m3u8"
+    /** Что у стенда просили */
+    val asked: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
+    /** Время приложения: в проверках без телефона оно идёт быстрее настоящего */
+    private val began = SystemClock.elapsedRealtime()
 
     init { thread(isDaemon = true) { while (true) { val socket = server.accept(); thread(isDaemon = true) { runCatching { socket.use(::serve) } } } } }
 
@@ -39,7 +46,9 @@ class SoundStand {
         val from = range?.substringBefore('-')?.toLongOrNull() ?: 0
         val to = (range?.substringAfter('-')?.toLongOrNull() ?: (SIZE - 1)).coerceAtMost(SIZE - 1)
         requests.incrementAndGet()
+        asked += id
         if (isBroken) return
+        if (id.startsWith("pieces/")) { piece(socket, id); return }
         if (id.startsWith("live")) { air(socket); return }
         val bytes = bytes(id, from, to)
         BufferedOutputStream(socket.getOutputStream()).run {
@@ -53,6 +62,19 @@ class SoundStand {
         val output = socket.getOutputStream()
         output.write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n".toByteArray())
         for (start in 0 until SIZE step 32_768) { if (isBroken) return; output.write(bytes("live", start, (start + 32_767).coerceAtMost(SIZE - 1))); output.flush(); Thread.sleep(20) }
+    }
+
+    /** Список всегда говорит о последних пяти кусках по четыре секунды */
+    private fun piece(socket: Socket, id: String) {
+        val number = (SystemClock.elapsedRealtime() - began) / 4_000
+        val isList = id.endsWith(".m3u8")
+        val list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:$number\n" + (0..4).joinToString("") { "#EXTINF:3.994,\n${number + it}.aac\n" }
+        val answer = if (isList) list.toByteArray() else ByteArray(172 * SILENCE.size) { SILENCE[it % SILENCE.size] }
+        socket.getOutputStream().run {
+            write("HTTP/1.1 200 OK\r\nContent-Type: ${if (isList) "application/vnd.apple.mpegurl" else "audio/aac"}\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            write(answer)
+            flush()
+        }
     }
 
     private fun bytes(id: String, from: Long, to: Long): ByteArray {
@@ -86,5 +108,7 @@ class SoundStand {
         private const val RATE = 22_050
         const val SIZE = 44L + SECONDS * RATE * 2
         private val scale = intArrayOf(0, 2, 4, 7, 9, 12, 14, 16)
+        /** 1024 отсчёта тишины: AAC, 44 100 Гц, один канал, с заголовком ADTS */
+        private val SILENCE = intArrayOf(0xFF, 0xF1, 0x50, 0x40, 0x01, 0xBF, 0xFC, 0x00, 0xC8, 0x00, 0x80, 0x23, 0x80).map { it.toByte() }.toByteArray()
     }
 }

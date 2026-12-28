@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -13,6 +14,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import java.io.File
+import java.util.regex.Pattern
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,7 +74,7 @@ class SmokeTest {
         check("Поиск открывается", tap(By.desc("Поиск")) && sees(By.clazz("android.widget.EditText")))
         device.findObject(By.clazz("android.widget.EditText"))?.let { it.click(); it.text = "Zivert" }
         pause(500)
-        device.pressEnter()
+        submit()
         check("Поиск нашёл Zivert", wait(30) { device.findObjects(By.textContains("Zivert")).size >= 3 }, "строк ${device.findObjects(By.textContains("Zivert")).size}")
         shot("91-release-search", 2_500)
 
@@ -113,6 +115,16 @@ class SmokeTest {
         check("Кнопка на наушниках включает последнюю музыку", !isOn || wait(25) { isPlaying() }, if (isClosed) "приложение было закрыто" else "приложение ещё жило")
         assertEquals("Не прошло проверок", 0, failed)
     }
+
+    /** «Найти» нажимаем на самой клавиатуре, а если её кнопок не видно — Enter. Оставшись открытой, она закрыла бы нижние кнопки: тогда убираем её «Назад», как человек */
+    private fun submit() {
+        val key = device.wait(Until.findObject(By.pkg(Pattern.compile(".*(inputmethod|latin).*")).desc(Pattern.compile("(?i)(search|поиск|найти)"))), 3_000)
+        if (key == null || runCatching { key.click() }.isFailure) device.pressEnter()
+        pause(1_000)
+        if (isTyping()) { say("Клавиатура осталась на экране, кнопка «Найти» ${if (key == null) "не найдена" else "нажата"}"); device.pressBack(); pause(800) }
+    }
+
+    private fun isTyping(): Boolean = tools.uiAutomation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
 
     /** Карточка станции: по ширине и высоте её не спутать с другими кнопками */
     private fun stationCard(): UiObject2? {
