@@ -442,10 +442,15 @@ class WalkTest {
         main { Nav.isPlayerOpen = true }
         shot("71-large-text-player", 1_500)
         shell("settings put system font_scale 1.0")
+        // На Android 14 эмулятор такой поворот пропускал, и снимки «лёжа» были снимками стоя: тогда поворачиваем через настройки телефона
+        fun isWide() = device.displayWidth > device.displayHeight
         device.setOrientationLeft()
+        if (!wait(8, ::isWide)) { shell("settings put system accelerometer_rotation 0"); shell("settings put system user_rotation 1") }
+        check("Телефон лежит на боку", wait(8, ::isWide), "${device.displayWidth}×${device.displayHeight}")
         shot("72-wide-player", 3_000)
         main { Nav.isPlayerOpen = false }
         shot("73-wide-home", 1_500)
+        shell("settings put system user_rotation 0")
         device.setOrientationNatural()
         device.unfreezeRotation()
         pause(1_500)
@@ -511,7 +516,10 @@ class WalkTest {
                 check("Настоящий звук YouTube играет", isSounding(20), "${state.problem}")
                 val closed = killJavaScript()
                 val next = runBlocking { StreamFinder.stream("fJ9rUzIMcZQ") }
-                check("Система закрыла JavaScript — ссылка на следующую песню есть", next != null, "закрыто процессов: $closed, ${YouTubeLinks.reasons["fJ9rUzIMcZQ"]}")
+                val reason = YouTubeLinks.reasons["fJ9rUzIMcZQ"]
+                // Серверу GitHub YouTube через раз велит войти в аккаунт: это его защита, а не наша поломка
+                if (next == null && reason?.startsWith("LOGIN_REQUIRED") == true) say("Закрыто процессов: $closed, но следующую песню YouTube серверу не дал — $reason")
+                else check("Система закрыла JavaScript — ссылка на следующую песню есть", next != null, "закрыто процессов: $closed, $reason")
                 break
             }
         }
