@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon as TileIcon
 import android.os.Build
+import android.os.PowerManager
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -121,6 +122,7 @@ fun SettingsScreen() {
         item { Storage() }
         item {
             Group("О приложении") {
+                Background()
                 MenuRow("Журнал", R.drawable.ic_list, "Если песни не играют — скопируйте его и пришлите", trailing = { Next() }) { Nav.open(Page.Journal) }
                 MenuRow("Открытые программы", R.drawable.ic_info, "Из чего сделано приложение", trailing = { Next() }) { Nav.open(Page.Licenses) }
             }
@@ -134,6 +136,17 @@ private fun Group(title: String, note: String? = null, top: Dp = 26.dp, content:
     Section(title, top = top)
     Column(Modifier.padding(horizontal = EDGE).clip(RoundedCornerShape(24.dp)).background(colors.card).padding(vertical = 6.dp), content = content)
     if (note != null) Label(note, Type.sub, colors.third, Modifier.padding(horizontal = EDGE + 6.dp, vertical = 8.dp))
+}
+
+/** Некоторые телефоны усыпляют всё, что не на экране, и музыка замолкает. Разрешить работу в фоне может только человек */
+@Composable
+private fun Background() {
+    val context = LocalContext.current
+    if (remember { context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName) }) return
+    MenuRow("Музыка замолкает в фоне?", R.drawable.ic_moon, "Откройте «Батарея» и выберите «Без ограничений»", trailing = { Next() }) {
+        runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())) }
+            .onFailure { Messages.show("Откройте настройки телефона → Приложения → CloudPlayer", R.drawable.ic_info) }
+    }
 }
 
 @Composable

@@ -13,12 +13,15 @@ import coil3.SingletonImageLoader
 import coil3.asImage
 import coil3.decode.DataSource
 import coil3.request.SuccessResult
+import com.samvel.cloudmusicplayer.core.AI
+import com.samvel.cloudmusicplayer.core.AIProvider
 import com.samvel.cloudmusicplayer.core.Apple
 import com.samvel.cloudmusicplayer.core.Catalog
 import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.StreamFinder
+import com.samvel.cloudmusicplayer.player.Actions
 import com.samvel.cloudmusicplayer.player.Playback
 import com.samvel.cloudmusicplayer.ui.Appearance
 import com.samvel.cloudmusicplayer.ui.Finder
@@ -154,5 +157,21 @@ class WideShots : Shots() {
         Playback.play(ready, 2, "favorites", "Избранное")
         shot("wide-home", 2_000)
         Nav.isPlayerOpen = true; shot("wide-player", 2_000)
+    }
+}
+
+class ChatShots : Shots() {
+    @Test
+    fun chat() {
+        Core.prefs.put(AIProvider.Gemini.keyName, "проверка")
+        AI.stand = { _, _ -> """{"reply":"Собрал спокойные песни из вашего избранного — под вечернюю дорогу.","playlists":[{"name":"Вечерняя дорога","description":"Тихо и без спешки","songs":[1,2,3,4,5,6,7]}],"rest":null,"remember":[{"text":"По вечерам любит спокойное","artist":null,"song":null,"opinion":null}],"forget":[]}""" }
+        Nav.select(Tab.Assistant)
+        Actions.assistant.send("Собери плейлист для вечерней дороги")
+        shot("chat", 8_000)
+        Nav.sheet = Sheet.Name("Новый плейлист", "", "Создать") {}; shot("name")
+        Nav.sheet = null; live(400)
+        Nav.sheet = Sheet.AddTo(songs.take(1)); shot("add-to")
+        Nav.sheet = null; live(400)
+        Nav.sheet = Sheet.Sleep; shot("sleep")
     }
 }
