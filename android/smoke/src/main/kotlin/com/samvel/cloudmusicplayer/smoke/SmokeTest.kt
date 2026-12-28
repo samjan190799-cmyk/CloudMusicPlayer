@@ -87,7 +87,9 @@ class SmokeTest {
         device.findObject(By.clazz("android.widget.EditText"))?.let { it.click(); it.text = "Zivert" }
         pause(500)
         val key = submit()
-        check("«Найти» убирает клавиатуру", !isTyping(), "нажали ${if (key) "на клавиатуре" else "Enter"}")
+        val isGone = wait(5) { !isTyping() }
+        // Enter на медленном эмуляторе приходит раньше самой клавиатуры; как он работает в приложении, проверяет `KeyboardTest`
+        if (key) check("«Найти» убирает клавиатуру", isGone) else say("Кнопку «Найти» не нашли, нажали Enter: клавиатура ${if (isGone) "ушла" else "осталась"}")
         hideKeyboard()
         check("Поиск нашёл Zivert", wait(30) { device.findObjects(By.textContains("Zivert")).size >= 3 }, "строк ${device.findObjects(By.textContains("Zivert")).size}")
         shot("91-release-search", 2_500)
@@ -108,6 +110,17 @@ class SmokeTest {
         pause(5_000)
         check("В фоне играет дальше", !isOn || isPlaying())
         launch()
+
+        // Сжатие кода могло сломать JavaScript: его библиотека зовёт наш код по именам
+        tap(By.desc("Настройки"))
+        repeat(3) { if (!device.hasObject(By.text("Проверка звука"))) swipeUp() }
+        tap(By.text("Проверка звука"))
+        val isReady = wait(90) { device.hasObject(By.textStartsWith("готово")) || device.hasObject(By.textContains("Сфотографируйте")) || device.hasObject(By.textContains("повторите проверку")) }
+        shot("93-release-check", 6_000)
+        val seen = device.findObjects(By.pkg(APP)).mapNotNull(::words).filter { it.length > 3 }.joinToString("; ")
+        if (device.hasObject(By.textContains("не открылась")) || device.hasObject(By.textContains("не скачалась"))) say("YouTube серверу программу не дал: $seen")
+        else check("YouTube готов и в сжатой сборке", isReady && device.hasObject(By.textStartsWith("готово")), seen)
+        device.pressBack()
 
         for (tab in listOf("Ассистент", "Медиатека", "Настройки")) check("Вкладка «$tab»", tap(By.desc(tab)) && wait(6) { device.hasObject(By.text(tab)) || tab == "Ассистент" })
         repeat(4) { if (!device.hasObject(By.text("Журнал"))) swipeUp() }

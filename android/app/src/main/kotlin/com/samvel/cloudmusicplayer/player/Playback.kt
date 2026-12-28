@@ -1,6 +1,7 @@
 package com.samvel.cloudmusicplayer.player
 
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
@@ -118,6 +119,10 @@ object Playback : Deck {
     private var failures = 0
     /** Место в очереди, которое после обрыва уже открывали ещё раз */
     private var retried: String? = null
+    /** Когда в последний раз просили играть */
+    private var asked = 0L
+    /** Право на звук система не дала — играем без него */
+    private var isFree = false
     private var listened = 0
     private var waitJob: Job? = null
     private var nextJob: Job? = null
@@ -126,22 +131,24 @@ object Playback : Deck {
         private set
     val wave: Wave by lazy { Wave(this, scope) { WaveAI.advisor } }
 
-    val player: ExoPlayer by lazy {
+    val player: ExoPlayer by lazy { build().apply { addListener(Listener) } }
+    private val sound = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+
+    /** Плеер со всеми нашими настройками. «Проверке звука» нужен такой же, но свой */
+    fun build(): ExoPlayer {
         // Звук проходит через наш эквалайзер — для этого он нужен обычными 16-битными отсчётами
         val renderers = object : DefaultRenderersFactory(app) {
             override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink =
                 DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(SoundShaper())).build()
         }
-        ExoPlayer.Builder(app, renderers)
+        return ExoPlayer.Builder(app, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(SongSource.factory(app)).setLoadErrorHandlingPolicy(SongSource.policy))
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
+            .setAudioAttributes(sound, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             // Две минуты впереди: короткие обрывы связи не слышны, а пропущенная песня не скачивается целиком
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(60_000, 120_000, 800, 2_000).build())
-            .build().apply {
-                addListener(Listener)
-            }
+            .build()
     }
 
     // MARK: Очередь глазами радио и волны
@@ -216,6 +223,7 @@ object Playback : Deck {
         // Станции эфира листаются по кругу, у радио повтора нет, а у обычного списка — тот, что выбрали
         player.repeatMode = if (stations.isNotEmpty()) Player.REPEAT_MODE_ALL else if (source != null) Player.REPEAT_MODE_OFF else ownRepeat
         player.setPlaybackSpeed(if (stations.isNotEmpty()) 1f else ownSpeed)
+        if (isFree) { isFree = false; player.setAudioAttributes(sound, true) }
         tune()
         player.setMediaItems(items, start, opening)
         resume()
@@ -519,6 +527,8 @@ object Playback : Deck {
                 else -> PlaybackService.commander
             }
             if (who != null) Core.log("${if (playWhenReady) "Играть" else "Пауза"}: $who")
+            if (playWhenReady) asked = SystemClock.elapsedRealtime()
+            else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS && SystemClock.elapsedRealtime() - asked < 700) refused()
             if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && stations.isNotEmpty()) { player.stop(); reconnect() }
         }
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -585,6 +595,29 @@ object Playback : Deck {
         }
     }
 
+    /**
+     * Нажали «играть», а система тут же отказала в праве на звук: так ведут себя некоторые магнитолы, и человек видит,
+     * что песня просто не включается. Играем без этого права. Во время звонка отказ законный — молчим
+     */
+    private fun refused() {
+        if (app.getSystemService(AudioManager::class.java).mode == AudioManager.MODE_NORMAL) { isFree = true; playAnyway(player) }
+        else Messages.show("Сейчас идёт звонок — включите музыку после него", R.drawable.ic_info)
+    }
+
+    /** Право на звук спросим снова со следующей песней, которую включат руками */
+    fun playAnyway(player: ExoPlayer) {
+        Core.log("Система не дала права на звук — играем без него")
+        player.setAudioAttributes(sound, false)
+        player.play()
+    }
+
+    /** Звук получен, а сыграть его не вышло */
+    fun explain(error: PlaybackException): String = when (error.errorCode) {
+        in 4000..4999 -> "устройство не умеет играть этот звук"
+        in 5000..5999 -> "не открылся звук устройства"
+        else -> "не получилось включить"
+    }
+
     private fun failed(error: PlaybackException) {
         val entry = queue.getOrNull(index) ?: return
         val song = entry.song
@@ -606,11 +639,11 @@ object Playback : Deck {
             }
             endless != null && !player.hasNextMediaItem() && sound?.isRefused != true && failures < limit -> waitForSongs()
             sound?.isRefused == true || failures >= limit || !player.hasNextMediaItem() -> {
-                problem = "«${song.title}»: ${sound?.message ?: "не получилось включить"}"
+                problem = "«${song.title}»: ${sound?.message ?: explain(error)}"
                 PlaybackService.release()
             }
             else -> {
-                Messages.show("«${song.title}» не включилась: ${(sound?.message ?: "нет звука").replaceFirstChar { it.lowercase() }}", R.drawable.ic_warning)
+                Messages.show("«${song.title}» не включилась: ${(sound?.message ?: explain(error)).replaceFirstChar { it.lowercase() }}", R.drawable.ic_warning)
                 val number = generation
                 val count = failures
                 scope.launch {

@@ -1,5 +1,6 @@
 package com.samvel.cloudmusicplayer.core
 
+import java.net.InetAddress
 import java.util.Calendar
 import java.util.GregorianCalendar
 import kotlin.random.Random
@@ -78,6 +79,29 @@ class LogicTest {
             val (isGood, text) = AI.check(provider)
             assertTrue(text, !isGood && "не подошёл" in text)
         }
+    }
+
+    @Test fun `к YouTube одним путём`() {
+        val four = InetAddress.getByName("142.250.1.1")
+        val six = InetAddress.getByName("2a00:1450:4001::1")
+        var answer = listOf(six, four)
+        val path = Http.OnePath { answer }
+        assertEquals("Пока отказов нет, выбирает система", answer, path.lookup("www.youtube.com"))
+        path.isOn = true
+        assertEquals(listOf(four), path.lookup("rr1---sn-abc.googlevideo.com"))
+        assertEquals("Каталогов это не касается", answer, path.lookup("api.deezer.com"))
+        answer = listOf(six)
+        assertEquals("Другого адреса нет — берём какой есть", answer, path.lookup("www.youtube.com"))
+    }
+
+    @Test fun `звук под устройство`() {
+        val data = parseJson("""{"adaptiveFormats":[{"itag":251,"mimeType":"audio/webm; codecs=\"opus\"","bitrate":140000,"url":"а"},
+            {"itag":140,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":130000,"url":"б"}]}""")
+        val usual = YouTubeLinks.pickFormat(data)
+        Core.hasOpus = { false }
+        assertEquals("Опус устройство не играет — берём AAC", "б", YouTubeLinks.pickFormat(data)["url"].str)
+        Core.hasOpus = { true }
+        assertEquals(usual, YouTubeLinks.pickFormat(data))
     }
 
     @Test fun `одна и та же песня`() {

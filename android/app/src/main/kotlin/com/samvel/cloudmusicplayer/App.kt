@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.media.MediaCodecList
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,11 +22,11 @@ import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Http
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.LiveRadio
+import com.samvel.cloudmusicplayer.core.OwnJs
 import com.samvel.cloudmusicplayer.core.SoundFinder
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
 import com.samvel.cloudmusicplayer.phone.Journal
 import com.samvel.cloudmusicplayer.phone.PhoneFiles
-import com.samvel.cloudmusicplayer.phone.PhoneJs
 import com.samvel.cloudmusicplayer.phone.PhonePrefs
 import com.samvel.cloudmusicplayer.player.Downloads
 import com.samvel.cloudmusicplayer.player.Playback
@@ -43,7 +44,10 @@ class App : Application(), SingletonImageLoader.Factory {
         Core.logger = Journal::add
         Core.prefs = PhonePrefs(this)
         Core.files = PhoneFiles(this)
-        Core.js = PhoneJs(this)
+        Core.js = OwnJs()
+        Core.released = BuildConfig.RELEASED
+        val hasOpus by lazy { runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { codec -> !codec.isEncoder && codec.supportedTypes.any { it.equals("audio/opus", ignoreCase = true) } } }.getOrDefault(true) }
+        Core.hasOpus = { hasOpus }
         Apple.defaultCountry = homeCountry()
         Library.load()
         LiveRadio.load()

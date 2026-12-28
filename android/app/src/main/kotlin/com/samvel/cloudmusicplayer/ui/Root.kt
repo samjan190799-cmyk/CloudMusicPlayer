@@ -2,8 +2,10 @@ package com.samvel.cloudmusicplayer.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -60,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -77,6 +80,7 @@ import com.samvel.cloudmusicplayer.phone.Connection
 import com.samvel.cloudmusicplayer.phone.Message
 import com.samvel.cloudmusicplayer.phone.Messages
 import com.samvel.cloudmusicplayer.player.Playback
+import kotlinx.coroutines.delay
 
 /** Где мы: вкладка, страница и её глубина */
 private data class Place(val tab: Tab, val page: Page?, val depth: Int) { val key = "$tab $depth ${page ?: ""}" }
@@ -206,7 +210,10 @@ private fun Problem() {
     val problem = Live.playing.problem ?: return
     Row(Modifier.fillMaxWidth().animateContentSize().lifted(10.dp, RoundedCornerShape(20.dp), colors.shadow).clip(RoundedCornerShape(20.dp)).background(colors.raised).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(R.drawable.ic_warning, colors.danger, 20.dp)
-        Label(problem, Type.sub, colors.text, Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 12.dp))
+        Column(Modifier.weight(1f).padding(start = 10.dp, end = 6.dp, top = 10.dp, bottom = 6.dp)) {
+            Label(problem, Type.sub)
+            Label("Проверить звук", Type.chip, colors.accent, Modifier.press(CircleShape) { Nav.open(Page.SoundCheck) }.padding(vertical = 5.dp))
+        }
         RoundButton(R.drawable.ic_refresh, "Повторить", color = colors.accent) { Playback.closeProblem(); Playback.toggle() }
         RoundButton(R.drawable.ic_close, "Закрыть", color = colors.third) { Playback.closeProblem() }
     }
@@ -214,11 +221,20 @@ private fun Problem() {
 
 @Composable
 private fun Offline() {
+    val context = LocalContext.current
     val isOnline by Connection.isOnline.collectAsState()
-    AnimatedVisibility(!isOnline, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-        Row(Modifier.fillMaxWidth().lifted(8.dp, CircleShape, colors.shadow).press(CircleShape) { Nav.open(Page.Downloaded) }.background(colors.raised).padding(horizontal = 14.dp, vertical = 9.dp), Arrangement.Center, Alignment.CenterVertically) {
-            Icon(R.drawable.ic_offline, colors.second, 16.dp)
-            Label("Нет интернета — играет скачанное", Type.caption, colors.second, Modifier.padding(start = 8.dp), 1)
+    // Магнитола без батарейки начинает каждый день в 2018 году, пока не поймает время из сети или со спутников
+    var isClockWrong by remember(isOnline) { mutableStateOf(Core.isClockWrong) }
+    LaunchedEffect(isOnline) { while (isClockWrong) { delay(3_000); isClockWrong = Core.isClockWrong } }
+    AnimatedVisibility(!isOnline || isClockWrong, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+        Row(
+            Modifier.fillMaxWidth().lifted(8.dp, CircleShape, colors.shadow).press(CircleShape) {
+                if (isClockWrong) runCatching { context.startActivity(Intent(Settings.ACTION_DATE_SETTINGS)) } else Nav.open(Page.Downloaded)
+            }.background(colors.raised).padding(horizontal = 14.dp, vertical = 9.dp),
+            Arrangement.Center, Alignment.CenterVertically,
+        ) {
+            Icon(if (isClockWrong) R.drawable.ic_warning else R.drawable.ic_offline, colors.second, 16.dp)
+            Label(if (isClockWrong) "Сбились дата и время — сайты не откроются" else "Нет интернета — играет скачанное", Type.caption, colors.second, Modifier.padding(start = 8.dp), 1)
         }
     }
 }

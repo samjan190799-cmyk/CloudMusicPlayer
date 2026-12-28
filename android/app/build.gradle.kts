@@ -1,3 +1,4 @@
+import java.time.Instant
 import java.util.Properties
 
 plugins {
@@ -19,8 +20,10 @@ android {
         applicationId = "com.samvel.cloudmusicplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
+        // День выпуска. Часы на устройстве показывают раньше — значит, сбились
+        buildConfigField("long", "RELEASED", "${Instant.parse("2026-12-28T00:00:00Z").toEpochMilli()}L")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -56,6 +59,8 @@ android {
 
     // Звук для проверок один и тот же — и на компьютере, и на эмуляторе
     sourceSets {
+        // Исполнитель JavaScript — один файл с проверками core, только библиотека здесь для Android
+        named("main") { kotlin.directories.add("../core/src/engine/kotlin") }
         named("test") { kotlin.directories.add("src/shared/kotlin") }
         named("androidTest") { kotlin.directories.add("src/shared/kotlin") }
     }
@@ -93,7 +98,7 @@ dependencies {
     implementation(libs.media3.exoplayer.hls)
     implementation(libs.media3.session)
     implementation(libs.media3.datasource.okhttp)
-    implementation(libs.javascriptengine)
+    implementation(libs.quickjs.android)
     implementation(libs.kotlinx.coroutines.guava)
     implementation(libs.coil.compose)
     implementation(libs.coil.okhttp)

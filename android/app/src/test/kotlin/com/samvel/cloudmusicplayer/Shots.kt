@@ -8,6 +8,7 @@ import android.graphics.Insets
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Looper
@@ -31,9 +32,11 @@ import com.samvel.cloudmusicplayer.core.AIProvider
 import com.samvel.cloudmusicplayer.core.Apple
 import com.samvel.cloudmusicplayer.core.Catalog
 import com.samvel.cloudmusicplayer.core.Core
+import com.samvel.cloudmusicplayer.core.Http
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.StreamFinder
+import com.samvel.cloudmusicplayer.core.YouTubeLinks
 import com.samvel.cloudmusicplayer.phone.Connection
 import com.samvel.cloudmusicplayer.player.Actions
 import com.samvel.cloudmusicplayer.player.Playback
@@ -46,6 +49,7 @@ import com.samvel.cloudmusicplayer.ui.Page
 import com.samvel.cloudmusicplayer.ui.Sheet
 import com.samvel.cloudmusicplayer.ui.Tab
 import java.io.File
+import java.io.IOException
 import java.time.Duration
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
@@ -208,6 +212,55 @@ class WideShots : Shots() {
         Playback.play(ready, 2, "favorites", "Избранное")
         shot("wide-home", 2_000)
         Nav.isPlayerOpen = true; shot("wide-player", 2_000)
+    }
+}
+
+/** «Проверка звука», карточка с причиной и ожидание, пока готовится YouTube */
+class CheckShots : Shots() {
+    @Test
+    fun check() {
+        app.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_MUSIC, 7, 0)
+        // Ссылку YouTube даст и здесь, а сам звук брать незачем
+        Http.gate = { host -> if ("googlevideo" in host) throw IOException("в проверке не нужен") }
+        Core.js = FakeJs("Unexpected token '??='")
+        Nav.open(Page.SoundCheck); shot("check-bad", 12_000); Nav.back()
+        StreamFinder.stand = null
+        Playback.play(ready, 1, "favorites", "Избранное")
+        shot("problem", 3_000)
+        Nav.isPlayerOpen = true; shot("problem-player"); Nav.isPlayerOpen = false
+        Core.js = FakeJs(time = 700)
+        StreamFinder.stand = { runBlocking { YouTubeLinks.warmUp(isUrgent = true) }; null }
+        Playback.play(ready, 2, "favorites", "Избранное")
+        shot("preparing", 3_000)
+        Nav.isPlayerOpen = true; shot("preparing-player", 500); Nav.isPlayerOpen = false
+        Playback.pause()
+        StreamFinder.stand = SoundStand()::stream
+        Appearance.current = Appearance.Dark
+        Nav.open(Page.SoundCheck); shot("check-running-dark", 1_500); Nav.back()
+        Core.js = FakeJs()
+        shot("check-left", 500)
+        Nav.open(Page.SoundCheck); shot("check-good-dark", 25_000); Nav.back()
+        Appearance.current = Appearance.Light
+        Core.released = Core.now() + 30 * 86_400_000L
+        val network = app.getSystemService(ConnectivityManager::class.java)
+        for (callback in shadowOf(network).networkCallbacks.toList()) callback.onLost(network.activeNetwork!!)
+        shot("clock")
+        Core.released = 0
+    }
+}
+
+/** Магнитола: экран 1024 × 600, широкий и низкий */
+@Config(qualifiers = "ru-rRU-w1024dp-h600dp-land-mdpi")
+class CarShots : Shots() {
+    @Test
+    fun car() {
+        app.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_MUSIC, 7, 0)
+        Core.js = FakeJs()
+        Playback.play(ready, 2, "favorites", "Избранное")
+        shot("car-home", 2_000)
+        Nav.isPlayerOpen = true; shot("car-player", 2_000); Nav.isPlayerOpen = false
+        Nav.select(Tab.Settings); shot("car-settings")
+        Nav.open(Page.SoundCheck); shot("car-check", 25_000)
     }
 }
 

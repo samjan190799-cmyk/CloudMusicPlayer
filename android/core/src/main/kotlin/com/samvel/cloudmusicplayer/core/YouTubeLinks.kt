@@ -8,6 +8,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -16,7 +19,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -40,9 +42,9 @@ data class Stream(
  * Быстрые ссылки на звук YouTube.
  *
  * Чтобы получить рабочую ссылку, нужна программа плеера YouTube (~2,5 МБ JavaScript): она одна на все песни и меняется
- * раз в несколько дней. Поэтому она разбирается один раз и запоминается — в памяти и на диске; на каждую следующую
+ * раз в несколько дней. Поэтому она готовится один раз и запоминается — в памяти и на диске; на каждую следующую
  * песню остаётся один запрос и расшифровка за единицы миллисекунд. Разбор — скрипты yt-dlp/ejs
- * (Meriyah + astring), те же, что в версии для iPhone.
+ * (Meriyah + astring), те же, что в версии для iPhone, но видят они не всю программу: см. `PlayerProgram`.
  */
 object YouTubeLinks {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + Core.safety)
@@ -67,13 +69,22 @@ object YouTubeLinks {
     const val OFFLINE = "нет связи"
     private class Offline : Exception(OFFLINE)
 
+    private val stages = MutableStateFlow<String?>(null)
+    /** Чем занята подготовка программы плеера: в первый раз это заметно, и ожидание должно быть видно */
+    val stage: StateFlow<String?> = stages.asStateFlow()
+    /** Чем кончилась последняя подготовка: null — получилась */
+    @Volatile var problem: String? = null
+        private set
+
     private const val STALE = 12 * 3600_000L
     private const val KEEP = 14 * 24 * 3600_000L
+    private const val PATIENCE = 180_000L
     private const val META = "YouTubeProgram.json"
     private const val CODE = "YouTubeProgram.js"
 
-    /** Подготовить программу заранее — чтобы первая песня не ждала */
-    suspend fun warmUp() {
+    /** Подготовить программу заранее — чтобы первая песня не ждала. `isUrgent` — попросил человек: недавняя неудача не в счёт */
+    suspend fun warmUp(isUrgent: Boolean = false) {
+        if (isUrgent) retryAfter = 0
         runCatching { ensureLoaded() }.onFailure { Core.log("Ссылки YouTube: ${it.message}") }
     }
 
@@ -113,6 +124,7 @@ object YouTubeLinks {
                     runCatching { prepareFresh() }
                         .onSuccess { fresh -> releaseMemory(); program = fresh; synchronized(failures) { failures.clear() } }
                         .onFailure { retryAfter = Core.now() + 600_000 }
+                    stages.value = null
                     Unit
                 }
             }
@@ -120,15 +132,18 @@ object YouTubeLinks {
         }
         return loading.withLock {
             program?.let { return it }
-            if (Core.now() < retryAfter) error("подготовка недавно не удалась, пробуем позже")
+            if (Core.now() < retryAfter) error(problem ?: "подготовка недавно не удалась")
             // Готовится сама по себе: на медленном телефоне песня устанет ждать раньше, а сделанное пропасть не должно
             loader?.takeIf { it.isActive } ?: scope.async {
                 try {
-                    program ?: (readDisk() ?: prepareFresh()).also { program = it }
+                    program ?: (readDisk() ?: prepareFresh()).also { program = it; problem = null }
                 } catch (e: Exception) {
+                    problem = e.message ?: e.javaClass.simpleName
                     // Нет связи — не наша неудача: появится, и попробуем сразу
                     if (e !is Offline) retryAfter = Core.now() + 60_000
                     throw e
+                } finally {
+                    stages.value = null
                 }
             }.also { loader = it }
         }.await()
@@ -137,29 +152,42 @@ object YouTubeLinks {
     // MARK: Вход
 
     /** Ссылка на звук за один короткий запрос; null — не вышло, причина в `reasons` */
-    suspend fun stream(videoId: String, timeoutMs: Long = 25_000): Stream? = withTimeoutOrNull(timeoutMs) {
+    suspend fun stream(videoId: String, timeoutMs: Long = 25_000): Stream? {
+        // Первая подготовка на медленной магнитоле — дело не секунд, а минуты: пока она идёт, песня ждёт, а не сдаётся
+        if (program == null) try {
+            withTimeoutOrNull(PATIENCE) { ensureLoaded() } ?: return null.also { reasons[videoId] = "$NOT_READY слишком долго" }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            reasons[videoId] = if (e is Offline) OFFLINE else "$NOT_READY ${e.message}"
+            return null
+        }
+        return withTimeoutOrNull(timeoutMs) { ask(videoId) }
+    }
+
+    private suspend fun ask(videoId: String): Stream? {
         // Второй заход — если система закрыла исполнителя JavaScript: телефону не хватило памяти. Новый открывается за доли секунды
         for (attempt in 0 until 2) {
             var ready: Program? = null
             val answer = try {
                 ready = ensureLoaded()
-                bestAnswer(videoId, ready) ?: return@withTimeoutOrNull null
+                bestAnswer(videoId, ready) ?: return null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Core.log("Ссылки YouTube: ${e.message}")
                 reasons[videoId] = if (e is Offline) OFFLINE else "$NOT_READY ${e.message}"
-                if (ready == null) return@withTimeoutOrNull null
+                if (ready == null) return null
                 if (program === ready) releaseMemory()
                 continue
             }
             val wait = answer.availableAt - Core.now()
-            if (wait > 12_000) { reasons[videoId] = "YouTube отдаёт звук только после рекламы"; return@withTimeoutOrNull null }
+            if (wait > 12_000) { reasons[videoId] = "YouTube отдаёт звук только после рекламы"; return null }
             if (wait > 0) delay(wait)
             reasons.remove(videoId)
-            return@withTimeoutOrNull answer.stream
+            return answer.stream
         }
-        null
+        return null
     }
 
     // MARK: Запрос и выбор дорожки
@@ -254,6 +282,7 @@ object YouTubeLinks {
             (mime.startsWith("audio/mp4") || mime.startsWith("audio/webm")) && isOpen(format) &&
                 format["audioTrack"]["displayName"].str?.lower()?.endsWith("original") != false
         }
+            .let { all -> if (Core.hasOpus()) all else all.filter { (it["mimeType"].str ?: "").startsWith("audio/mp4") }.ifEmpty { all } }
         val bitrate = { format: JsonElement -> format["bitrate"].int ?: 0 }
         if (Core.prefs.bool(SAVE_TRAFFIC, false)) audio.filter { bitrate(it) >= 45_000 }.minByOrNull(bitrate)?.let { return it }
         return audio.maxByOrNull(bitrate)
@@ -301,7 +330,7 @@ object YouTubeLinks {
     private suspend fun withN(url: String, session: JsSession): String? {
         val match = nParameter.find(url) ?: return url
         val wanted = java.net.URLDecoder.decode(match.groupValues[2], "UTF-8")
-        val solved = solve(session, wanted, null).first?.takeIf { it.isNotEmpty() && it != wanted } ?: return null
+        val solved = solve(session, wanted, null).first?.takeIf { it.isNotEmpty() && wanted !in it } ?: return null
         return url.replaceRange(match.range, match.groupValues[1] + solved.urlEncoded())
     }
 
@@ -332,6 +361,7 @@ object YouTubeLinks {
 
     private suspend fun prepareFresh(): Program {
         val started = Core.now()
+        stages.value = "Открываю YouTube"
         // Подойдёт любое видео — нужны только адрес программы плеера и идентификатор посетителя
         val page = Http.get(
             "https://www.youtube.com/watch?v=jNQXAC9IVRw&bpctr=9999999999&has_verified=1",
@@ -347,26 +377,31 @@ object YouTubeLinks {
         val playerId = first("""/s/player/([A-Za-z0-9_]+)/""", path) ?: error("не нашли номер программы плеера")
         val variant = playerVariant(playerId, path.substringAfter("/s/player/$playerId"), html)
 
-        val script = Http.get("https://www.youtube.com/s/player/$playerId$variant", timeoutMs = 45_000)
+        stages.value = "Скачиваю программу плеера"
+        val script = Http.get("https://www.youtube.com/s/player/$playerId$variant", timeoutMs = 90_000)
         if (script.status == 0) throw Offline()
         if (!script.isOk) error("программа плеера не скачалась (${script.status})")
         // Номер версии программы: без него YouTube выдаст ссылки под другую программу, и подписи не подойдут
         val timestamp = first("""(?:signatureTimestamp|sts)\s*:\s*([0-9]{5,8})""", script.body)?.toIntOrNull() ?: error("не нашли версию программы плеера")
 
-        val prepared = preprocess(script.body)
-        val session = openSolver(prepared)
+        val downloaded = Core.now()
+        stages.value = "Готовлю программу плеера"
+        val (prepared, session) = solver(script.body)
         val ready = Program(timestamp, visitorData, Core.now(), session)
         Core.files.write(CODE, prepared, cache = true)
         Core.files.write(META, json.encodeToString(Saved.serializer(), Saved(timestamp, visitorData, ready.preparedAt)), cache = true)
-        Core.log("Ссылки YouTube: программа плеера $playerId готова за ${(Core.now() - started) / 100 / 10.0} с")
+        Core.log("Ссылки YouTube: программа плеера $playerId готова за ${seconds(Core.now() - started)} с, из них разбор ${seconds(ready.preparedAt - downloaded)} с")
         return ready
     }
+
+    private fun seconds(ms: Long) = ms / 100 / 10.0
 
     private suspend fun readDisk(): Program? {
         val saved = Core.files.read(META, cache = true)?.let { runCatching { json.decodeFromString(Saved.serializer(), it) }.getOrNull() } ?: return null
         if (Core.now() - saved.preparedAt > KEEP) return null
         val code = Core.files.read(CODE, cache = true)?.takeIf { it.isNotEmpty() } ?: return null
-        val session = runCatching { openSolver(code) }.getOrNull() ?: return null
+        stages.value = "Готовлю программу плеера"
+        val session = try { openSolver(code) } catch (e: CancellationException) { throw e } catch (e: Exception) { return null }
         return Program(saved.timestamp, saved.visitorData, saved.preparedAt, session)
     }
 
@@ -392,43 +427,70 @@ object YouTubeLinks {
 
     private fun engine(): JsEngine = Core.js ?: error("нет исполнителя JavaScript")
 
-    /** Разбор всей программы плеера — секунды работы, поэтому делается один раз и редко */
-    private suspend fun preprocess(script: String): String {
+    /** Проверкам: сразу разбирать программу целиком, не пробуя короткий путь */
+    @Volatile var isThorough = false
+
+    /** Готовый решатель и его текст. Сначала — коротким путём; не вышло — программа разбирается целиком: это долго, зато без догадок */
+    internal suspend fun solver(script: String): Pair<String, JsSession> {
+        if (!isThorough) try {
+            PlayerProgram.of(script)?.let { program ->
+                val prepared = program.solver(preprocess(program.sample)) ?: error("ответ не собрался")
+                return prepared to openSolver(prepared)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Core.log("Программа плеера: коротким путём не вышло (${e.message}), разбираю целиком")
+        }
+        stages.value = "Разбираю программу плеера целиком"
+        val prepared = preprocess(script)
+        return prepared to openSolver(prepared)
+    }
+
+    /** Скрипты ejs: найти функции подписи и собрать программу, которая их отдаёт */
+    internal suspend fun preprocess(script: String): String {
         val session = engine().open()
         try {
             session.eval(resource("shims.js") + "\n'ok'")
-            session.eval(resource("lib.min.js") + "\n;globalThis.require = (name) => lib.lib[name]; 'ok'")
-            session.eval(resource("core.min.js") + "\n;'ok'")
-            val input = buildJsonObject {
-                put("type", "player")
-                put("player", script)
-                put("requests", buildJsonArray { })
-                put("output_preprocessed", true)
-            }
-            session.set("__ytInput", input.toString())
-            val answer = session.eval("JSON.stringify(jsc.default(JSON.parse(__ytInput)))") ?: error("не удалось разобрать программу плеера")
-            return parseJson(answer)["preprocessed_player"].str?.takeIf { it.isNotEmpty() } ?: error("не удалось разобрать программу плеера")
+            session.eval(resource("lib.min.js") + "\n" + LIBRARY)
+            // Запускать собранное ejs незачем: это сделает `openSolver`
+            session.eval(resource("core.min.js") + "\n;globalThis.Function = () => () => {}; 'ok'")
+            session.set("__ytPlayer", script)
+            return session.eval("jsc.default({ type: 'player', player: __ytPlayer, requests: [], output_preprocessed: true }).preprocessed_player")
+                ?.takeIf { it.isNotEmpty() } ?: error("не удалось разобрать программу плеера")
         } finally {
             session.close()
         }
     }
 
-    /** Готовый решатель: программа плеера уже разобрана, здесь её остаётся один раз выполнить */
+    /** astring дописывает текст к строке по кусочку, а QuickJS каждый раз копирует её всю — на мегабайтах это минуты. Поэтому куски копятся в списке */
+    private val LIBRARY = """
+        ;globalThis.require = (name) => name !== 'astring' ? lib.lib[name] : Object.assign({}, lib.lib.astring, {
+          generate: (node, options) => {
+            const parts = [];
+            lib.lib.astring.generate(node, Object.assign({}, options, { output: { write: (text) => { parts.push(text); } } }));
+            return parts.join('');
+          },
+        }); 'ok'
+    """.trimIndent()
+
+    /** Готовый решатель: программу остаётся один раз выполнить. Не подписывает пробную строку — не годится */
     private suspend fun openSolver(prepared: String): JsSession {
         val session = engine().open()
         try {
             session.eval(resource("shims.js") + "\n'ok'")
-            session.set("__ytCode", prepared)
-            val kind = session.eval(
-                "globalThis.__ytSolver = { n: null, sig: null }; Function('_result', __ytCode)(__ytSolver); __ytCode = ''; typeof __ytSolver.n",
-            )
-            if (kind != "function") error("программа плеера не запустилась")
+            session.eval("globalThis.__ytSolver = { n: null, sig: null }; (function (_result) {$prepared\n})(__ytSolver); 'ok'")
+            val (n, sig) = solve(session, SAMPLE_N, SAMPLE_SIG)
+            if (n == null || SAMPLE_N in n || sig.isNullOrEmpty()) error("программа плеера не подписывает ссылки")
             return session
         } catch (e: Exception) {
             session.close()
             throw e
         }
     }
+
+    private const val SAMPLE_N = "ZdZIqFPQK-Ty8wId"
+    private const val SAMPLE_SIG = "gN7a-hudCuAuPH6fByOk1_GNXN0yNMHShjZXS2VOgsEItAJz0tipeavEOmNdYN-wUtcEqD3bCXjc0iyKfAyZxCBGgIARwsSdQfJ2CJtt"
 
     fun warmUpInBackground() { scope.launch { warmUp() } }
 }

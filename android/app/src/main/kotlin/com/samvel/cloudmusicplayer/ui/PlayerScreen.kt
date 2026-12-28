@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -71,9 +72,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.samvel.cloudmusicplayer.R
+import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.LiveRadio
 import com.samvel.cloudmusicplayer.core.Song
+import com.samvel.cloudmusicplayer.core.YouTubeLinks
 import com.samvel.cloudmusicplayer.core.clock
 import com.samvel.cloudmusicplayer.phone.DrawnCover
 import com.samvel.cloudmusicplayer.phone.Messages
@@ -182,6 +185,17 @@ private fun Controls(state: Playing, song: Song, palette: CoverPalette, isTight:
     Spacer(Modifier.height(if (isTight) 6.dp else 14.dp))
 }
 
+/** Песня выбрана, а музыки ещё нет: чего плеер ждёт. Первая подготовка YouTube на слабой магнитоле занимает заметное время */
+@Composable
+private fun rememberStatus(state: Playing): String? {
+    val stage by YouTubeLinks.stage.collectAsState()
+    return when (state.waiting) {
+        Wait.Network -> if (Core.isClockWrong) "Сбились дата и время" else "Жду интернет…"
+        Wait.Songs -> "Подбираю песни…"
+        null -> if (stage != null && state.isLoading && !state.isLive && !YouTubeLinks.isReady) "Готовлю YouTube…" else null
+    }
+}
+
 /** 👎 слева, ♥ справа: до обеих удобно дотянуться большим пальцем */
 @Composable
 private fun TitleRow(state: Playing, song: Song, palette: CoverPalette) = Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -198,12 +212,13 @@ private fun TitleRow(state: Playing, song: Song, palette: CoverPalette) = Row(Mo
         touch.performHapticFeedback(HapticFeedbackType.LongPress)
         Actions.dislike()
     }
+    val status = rememberStatus(state)
     AnimatedContent(Pair(state.air, song), Modifier.weight(1f).padding(horizontal = 6.dp), { fadeIn() togetherWith fadeOut() }, label = "title") { (air, shown) ->
         val parts = air?.split(" - ", limit = 2)
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
             Label(parts?.last() ?: shown.title, Type.hero.copy(fontSize = 24.sp, lineHeight = 29.sp), White, lines = 2, align = TextAlign.Center)
             Label(
-                if (parts != null) (if (parts.size == 2) parts[0] else shown.title) else shown.artist, Type.row, Soft,
+                status ?: if (parts != null) (if (parts.size == 2) parts[0] else shown.title) else shown.artist, Type.row, if (status != null) White else Soft,
                 Modifier.press(CircleShape, isEnabled = !state.isLive && shown.artist.isNotEmpty()) { openArtist(shown) }.padding(horizontal = 8.dp, vertical = 2.dp), 1, TextAlign.Center,
             )
         }
@@ -344,6 +359,7 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
     var up by remember { mutableFloatStateOf(0f) }
     val shape = RoundedCornerShape(24.dp)
     val isFavorite = remember(song, Live.favorites) { Library.isFavorite(song) }
+    val status = rememberStatus(state)
     Box(
         modifier.fillMaxWidth().height(66.dp).lifted(16.dp, shape, colors.shadow).clip(shape).background(colors.raised)
             .draggable(rememberDraggableState { scope.launch { shift.snapTo(shift.value + it * 0.6f) } }, Orientation.Horizontal, onDragStopped = {
@@ -359,8 +375,8 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
             Column(Modifier.weight(1f)) {
                 Label(state.air?.substringAfter(" - ") ?: song.title, Type.button, lines = 1)
                 Label(
-                    when (state.waiting) { Wait.Network -> "Жду интернет…"; Wait.Songs -> "Подбираю песни…"; null -> if (state.air != null) song.title else song.artist },
-                    Type.sub.copy(fontSize = 13.sp), if (state.waiting != null) colors.accent else colors.second, lines = 1,
+                    status ?: if (state.air != null) song.title else song.artist,
+                    Type.sub.copy(fontSize = 13.sp), if (status != null) colors.accent else colors.second, lines = 1,
                 )
             }
             if (!state.isLive) RoundButton(R.drawable.ic_thumb_down, "Не нравится", color = colors.second, size = 38.dp, iconSize = 20.dp) { Actions.dislike() }

@@ -1,6 +1,7 @@
 name: Android
 
-# Сборка приложения для Android и проверка на эмуляторах: самый старый Android, на который оно ставится, средний и новый.
+# Сборка приложения для Android и проверка на эмуляторах: самый старый Android, на который оно ставится, средний, новый
+# и магнитола — Android 10 с широким низким экраном.
 # Проверка (android/app/src/androidTest) обходит экраны, слушает музыку, радио, скачивает песни и снимает экран.
 # Итог — строками «WALK» в шаге «Итог», снимки — артефактом и в base64 в шаге «Снимки» (между SHOT-BEGIN и SHOT-END)
 on:
@@ -62,6 +63,7 @@ jobs:
           - { api: "26", image: "system-images;android-26;default;x86_64" }
           - { api: "34", image: "system-images;android-34;google_apis;x86_64" }
           - { api: "37", image: "system-images;android-37.2;google_apis;x86_64" }
+          - { api: "29-car", image: "system-images;android-29;default;x86_64", screen: "1024x600", parts: "a_screens b_music i_youtube j_memory k_check" }
     name: Android ${{ matrix.api }}
     steps:
       - uses: actions/download-artifact@v4
@@ -71,6 +73,7 @@ jobs:
       - name: Эмулятор
         env:
           IMAGE: ${{ matrix.image }}
+          SCREEN: ${{ matrix.screen }}
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
@@ -94,7 +97,11 @@ jobs:
           adb shell settings put global hide_error_dialogs 1
           adb shell svc power stayon true
           adb shell wm dismiss-keyguard || true
+          if [ -n "$SCREEN" ]; then adb shell wm size "$SCREEN" && adb shell wm density 160; sleep 5; fi
       - name: Проверка
+        env:
+          PARTS: ${{ matrix.parts || 'a_screens b_music c_background d_radio e_downloads f_links g_shapes h_widget i_youtube j_memory k_check' }}
+          IS_CAR: ${{ matrix.screen }}
         run: |
           adb install -g "$(find apk -name 'app-debug.apk')"
           adb install "$(find apk -name '*androidTest.apk')"
@@ -102,11 +109,12 @@ jobs:
           adb logcat -G 16M || true
           adb logcat -c || true
           adb logcat -v time > logcat.txt &
-          for part in a_screens b_music c_background d_radio e_downloads f_links g_shapes h_widget i_youtube j_memory; do
+          for part in $PARTS; do
             echo "=== $part"
             timeout 420 adb shell am instrument -w -e class "com.samvel.cloudmusicplayer.WalkTest#$part" com.samvel.cloudmusicplayer.test/androidx.test.runner.AndroidJUnitRunner | grep -vE '^$|INSTRUMENTATION_STATUS' | head -60 || true
           done | tee instrument.txt
           adb pull /sdcard/Android/data/com.samvel.cloudmusicplayer/files/walk shots || true
+          [ -z "$IS_CAR" ] || exit 0
           echo "=== Готовая сборка"
           adb uninstall com.samvel.cloudmusicplayer.test && adb uninstall com.samvel.cloudmusicplayer
           adb install "$(find apk -name 'app-release.apk')"

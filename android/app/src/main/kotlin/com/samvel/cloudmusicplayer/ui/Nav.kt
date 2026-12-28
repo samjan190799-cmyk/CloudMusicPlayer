@@ -47,6 +47,7 @@ sealed interface Page {
     data object Equalizer : Page
     data object Region : Page
     data object Journal : Page
+    data object SoundCheck : Page
     data object Shortcuts : Page
     data object Licenses : Page
 }

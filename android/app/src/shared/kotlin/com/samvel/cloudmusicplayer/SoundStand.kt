@@ -23,6 +23,8 @@ class SoundStand {
     @Volatile var isOffline = false
     /** Связь рвётся: на запрос нет ответа */
     @Volatile var isBroken = false
+    /** Ссылка устарела: столько раз подряд ответим отказом */
+    val refusals = AtomicInteger()
     /** Связь рвётся посреди песни: до этого байта отдаём, дальше — молчим */
     @Volatile var limit = Long.MAX_VALUE
     /** Адрес «прямого эфира»: то же самое, но без перемотки и размера */
@@ -52,6 +54,7 @@ class SoundStand {
         if (isBroken) return
         if (id.startsWith("pieces/")) { piece(socket, id); return }
         if (id.startsWith("live")) { air(socket); return }
+        if (refusals.getAndUpdate { (it - 1).coerceAtLeast(0) } > 0) { socket.getOutputStream().write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return }
         if (to >= limit) return
         val bytes = bytes(id, from, to)
         BufferedOutputStream(socket.getOutputStream()).run {

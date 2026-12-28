@@ -231,7 +231,8 @@ object StreamFinder {
     private const val KEEP = 3600_000L
 
     fun known(videoId: String): Stream? = kept[videoId]?.takeIf { Core.now() - it.at < KEEP }?.stream
-    fun forget(videoId: String) { kept.remove(videoId) }
+    /** YouTube отказал по этой ссылке: следующую берём заново и ходим за ней и за звуком одним путём */
+    fun forget(videoId: String) { kept.remove(videoId); Http.stayOnePath() }
 
     /** В проверках звук отдаёт свой сервер: серверам GitHub YouTube его почти всегда не даёт */
     var stand: ((videoId: String) -> Stream?)? = null
@@ -273,7 +274,7 @@ object StreamFinder {
             // «Подтвердите, что вы не бот» — отказ всему адресу: другие ролики ответят так же, искать их незачем
             if (reason.startsWith("LOGIN_REQUIRED")) return kotlin.Result.failure(SoundException("YouTube просит подождать: слишком много запросов с этого адреса", isOffline = false, isRefused = true))
             // Не готова программа плеера — ролик ни при чём: другой ответит так же, а этот ещё пригодится
-            if (reason.startsWith(YouTubeLinks.NOT_READY)) return kotlin.Result.failure(SoundException("Не получилось открыть звук, попробуйте чуть позже", isOffline = false))
+            if (reason.startsWith(YouTubeLinks.NOT_READY)) return kotlin.Result.failure(SoundException("Не получилось подготовить YouTube", isOffline = false, isRefused = true))
             problem = explain(reason)
             SoundFinder.forget(song, pair.videoId)
         }

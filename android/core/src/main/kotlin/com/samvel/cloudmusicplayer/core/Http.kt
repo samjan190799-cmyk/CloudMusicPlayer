@@ -1,6 +1,8 @@
 package com.samvel.cloudmusicplayer.core
 
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -12,6 +14,7 @@ import kotlinx.serialization.json.JsonElement
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -27,7 +30,33 @@ object Http {
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
+            .dns(path)
             .build()
+    }
+
+    /**
+     * Ссылка на звук привязана к адресу, с которого её попросили. У телефона их бывает два, IPv4 и IPv6: попросил с одного,
+     * пошёл за песней с другого — отказ. После первого отказа к YouTube ходим только по IPv4, если он есть
+     */
+    class OnePath(private val system: Dns = Dns.SYSTEM) : Dns {
+        @Volatile var isOn = false
+
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = system.lookup(hostname)
+            return if (isOn && hosts.any(hostname::endsWith)) all.filterIsInstance<Inet4Address>().ifEmpty { all } else all
+        }
+
+        private companion object { val hosts = listOf("youtube.com", "googleapis.com", "googlevideo.com") }
+    }
+
+    private val path = OnePath()
+
+    /** Звать не из главного потока: закрывает соединения, открытые прежним путём */
+    fun stayOnePath() {
+        if (path.isOn) return
+        path.isOn = true
+        client.connectionPool.evictAll()
+        Core.log("Сеть: YouTube отказал — дальше к нему только по IPv4")
     }
 
     /** Код 0 — ответа не было */

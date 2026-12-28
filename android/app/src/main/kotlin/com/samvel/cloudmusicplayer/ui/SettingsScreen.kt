@@ -100,6 +100,7 @@ fun SettingsScreen() {
         item { Look() }
         item {
             Group("Звук") {
+                MenuRow("Проверка звука", R.drawable.ic_sound, "Покажет, почему песня молчит", trailing = { Next() }) { Nav.open(Page.SoundCheck) }
                 Toggle("Одинаковая громкость", "Громкие песни играют чуть тише", "loudnessNormalization", true)
                 MenuRow("Эквалайзер", R.drawable.ic_equalizer, Equalizer.title, trailing = { Next() }) { Nav.open(Page.Equalizer) }
                 val sleep = sleepCaption()
@@ -123,7 +124,7 @@ fun SettingsScreen() {
         item {
             Group("О приложении") {
                 Background()
-                MenuRow("Журнал", R.drawable.ic_list, "Если песни не играют — скопируйте его и пришлите", trailing = { Next() }) { Nav.open(Page.Journal) }
+                MenuRow("Журнал", R.drawable.ic_list, "Подробно: что происходило с музыкой", trailing = { Next() }) { Nav.open(Page.Journal) }
                 MenuRow("Открытые программы", R.drawable.ic_info, "Из чего сделано приложение", trailing = { Next() }) { Nav.open(Page.Licenses) }
             }
         }

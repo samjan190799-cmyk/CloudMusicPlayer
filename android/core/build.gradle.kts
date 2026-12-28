@@ -13,6 +13,8 @@ kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
+    // Исполнитель JavaScript у проверок тот же, что у приложения
+    sourceSets.named("test") { kotlin.srcDir("src/engine/kotlin") }
 }
 
 dependencies {
@@ -20,6 +22,7 @@ dependencies {
     api(libs.kotlinx.serialization.json)
     api(libs.okhttp)
     testImplementation(libs.junit)
+    testImplementation(libs.quickjs.jvm)
 }
 
 tasks.test {

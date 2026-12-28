@@ -19,7 +19,7 @@ class LiveTest {
         assumeTrue(System.getProperty("live") == "1")
         Core.prefs = MemoryPrefs()
         Core.files = MemoryFiles()
-        Core.js = Node()
+        Core.js = OwnJs()
         // Второй официальный адрес того же сервиса: первый с адресов дата-центров отвечает реже
         System.getenv("YT_HOST")?.let {
             YouTube.host = it
@@ -92,12 +92,12 @@ class LiveTest {
         YouTubeLinks.warmUp()
         println("с диска за ${System.currentTimeMillis() - started} мс")
         assertTrue(YouTubeLinks.isReady)
-        // Телефону не хватило памяти, и система закрыла исполнителя JavaScript: следующая ссылка всё равно должна получиться
-        (Core.js as Node).kill()
+        // Телефону не хватило памяти, и программу выгрузили: следующая ссылка всё равно должна получиться
+        YouTubeLinks.releaseMemory()
         val at = System.currentTimeMillis()
         val next = YouTubeLinks.stream("dQw4w9WgXcQ")
-        println("исполнитель закрылся, ссылка: ${next?.mime} ${next?.length} за ${System.currentTimeMillis() - at} мс; причина: ${YouTubeLinks.reasons["dQw4w9WgXcQ"]}")
-        if (stream != null) assertTrue("после закрытия исполнителя ссылка есть", next != null)
+        println("программу выгрузили, ссылка: ${next?.mime} ${next?.length} за ${System.currentTimeMillis() - at} мс; причина: ${YouTubeLinks.reasons["dQw4w9WgXcQ"]}")
+        if (stream != null) assertTrue("после выгрузки программы ссылка есть", next != null)
     }
 
     @Test fun radio() = runBlocking {

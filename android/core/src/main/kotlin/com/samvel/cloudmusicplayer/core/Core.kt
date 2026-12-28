@@ -20,7 +20,7 @@ interface Files {
     fun delete(name: String, cache: Boolean = false)
 }
 
-/** Исполнитель JavaScript: на телефоне — V8 из системного WebView, в проверках — Node */
+/** Исполнитель JavaScript — `OwnJs`, свой и на телефоне, и в проверках */
 interface JsEngine {
     /** Открыть чистое окружение, где потом живут загруженные функции */
     suspend fun open(): JsSession
@@ -41,8 +41,19 @@ object Core {
     @Volatile var js: JsEngine? = null
     @Volatile var logger: (String) -> Unit = { println(it) }
 
+    /** Умеет ли устройство играть Opus. Не умеет — песни берём в AAC */
+    @Volatile var hasOpus: () -> Boolean = { true }
+    /** Когда вышла эта версия приложения */
+    @Volatile var released = 0L
+
     fun log(text: String) = logger(text)
     fun now(): Long = System.currentTimeMillis()
+
+    /**
+     * Часы отстали: на магнитолах они сбрасываются вместе с питанием. С такой датой защищённые сайты не открываются — их
+     * сертификаты «ещё не действуют». Две недели — запас: с небольшим опозданием сайты открываются
+     */
+    val isClockWrong: Boolean get() = now() < released - 14 * 86_400_000L
 
     /** Неожиданная ошибка в фоновой работе — строка в журнале, а не закрытое приложение. Нужна каждому `CoroutineScope` */
     val safety = CoroutineExceptionHandler { _, e ->

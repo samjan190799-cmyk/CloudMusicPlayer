@@ -8,13 +8,13 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.os.Debug
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.compose.ui.geometry.Offset
@@ -55,6 +55,7 @@ import com.samvel.cloudmusicplayer.player.Actions
 import com.samvel.cloudmusicplayer.player.Downloads
 import com.samvel.cloudmusicplayer.player.Playback
 import com.samvel.cloudmusicplayer.player.PlayerWidget
+import com.samvel.cloudmusicplayer.player.SoundCheck
 import com.samvel.cloudmusicplayer.ui.Appearance
 import com.samvel.cloudmusicplayer.ui.Finder
 import com.samvel.cloudmusicplayer.ui.LibraryState
@@ -221,7 +222,7 @@ class WalkTest {
         Core.prefs.put(Actions.AUTO_DOWNLOAD, "false")
         Core.prefs.put("region", "ru")
         songs = runBlocking { Catalog.chart(Apple.country) }.orEmpty().ifEmpty { List(20) { Song("demo$it", "Песня ${it + 1}", "Исполнитель ${it % 6 + 1}", seconds = 100) } }.take(40)
-        say("Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT}), WebView ${WebView.getCurrentWebViewPackage()?.versionName}, песен из чарта: ${songs.size}, первая: ${songs[0].title} — ${songs[0].artist}")
+        say("Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT}), песен из чарта: ${songs.size}, первая: ${songs[0].title} — ${songs[0].artist}")
         // Каждая часть проверки — новый запуск приложения, а медиатека у них общая
         val isNew = Library.playlists.value.isEmpty()
         if (isNew) main {
@@ -243,7 +244,9 @@ class WalkTest {
     fun a_screens() {
         shot("01-home", 4_000)
         frames("главная")
-        check("Главная: волна и радио на экране", device.hasObject(By.textContains("Моя волна")) && device.hasObject(By.text("Радио")))
+        // У магнитолы экран низкий: радио там ниже, до него листают
+        val isLow = device.displayWidth > device.displayHeight
+        check("Главная: волна и радио на экране", device.hasObject(By.textContains("Моя волна")) && (isLow || device.hasObject(By.text("Радио"))))
         repeat(2) { device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4, device.displayWidth / 2, device.displayHeight / 4, 20) }
         shot("02-home-below")
         check("Вкладка «Поиск» нажимается", tap(By.desc("Поиск")) && wait(3) { Nav.tab == Tab.Search })
@@ -322,9 +325,11 @@ class WalkTest {
         main { Playback.seek((SoundStand.SECONDS - 3) * 1000L) }
         check("Песня кончилась — началась следующая", wait(12) { state.song != first } && isSounding(), state.song?.title ?: "")
         check("Пауза кнопкой", tap(By.desc("Пауза")) && wait(3) { !state.isPlaying })
+        // Звук доигрывает то, что уже ушло в колонки: на медленном эмуляторе это доли секунды
+        pause(600)
         val stopped = position
         pause(1_200)
-        check("На паузе время стоит", abs(position - stopped) < 150)
+        check("На паузе время стоит", abs(position - stopped) < 150, "сдвинулось на ${position - stopped} мс")
         check("Дальше кнопкой", tap(By.desc("Играть")) && isSounding())
         check("♥ в плеере", main { val was = Library.isFavorite(state.song!!); Actions.toggleFavorite(); val now = Library.isFavorite(state.song!!); Actions.toggleFavorite(); was != now })
         check("Подсказка появилась и исчезла сама", Messages.current.value != null && wait(8) { Messages.current.value == null }, Messages.current.value?.text ?: "")
@@ -600,15 +605,22 @@ class WalkTest {
 
     // MARK: Настоящий YouTube
 
-    /** Программа плеера YouTube должна заработать на телефоне. Сам звук серверам GitHub обычно не дают — это не поломка */
+    private fun prepare(name: String) {
+        val started = SystemClock.elapsedRealtime()
+        runBlocking { YouTubeLinks.warmUp(isUrgent = true) }
+        val memory = Debug.MemoryInfo().also(Debug::getMemoryInfo).totalPss / 1024
+        val text = "${SystemClock.elapsedRealtime() - started} мс, память приложения $memory МБ, ${YouTubeLinks.problem ?: "готова"}"
+        if (isRefused(YouTubeLinks.problem.orEmpty())) say("$name: YouTube программу не дал — $text") else check(name, YouTubeLinks.isReady, text)
+    }
+
+    /** Серверу GitHub YouTube может не отдать и саму программу: это его защита, а не наша поломка */
+    private fun isRefused(problem: String) = listOf(YouTubeLinks.OFFLINE, "не открылась", "не скачалась").any { it in problem }
+
+    /** Программа плеера YouTube должна заработать на любом Android: JavaScript у приложения свой. Сам звук серверам GitHub обычно не дают — это не поломка */
     @Test
     fun i_youtube() {
         StreamFinder.stand = null
-        val started = SystemClock.elapsedRealtime()
-        runBlocking { YouTubeLinks.warmUp() }
-        val version = WebView.getCurrentWebViewPackage()?.versionName?.substringBefore('.')?.toIntOrNull() ?: 0
-        val text = "${SystemClock.elapsedRealtime() - started} мс, WebView $version"
-        if (version >= 90) check("Программа плеера YouTube разобрана на телефоне", YouTubeLinks.isReady, text) else say("Старый WebView: программа ${if (YouTubeLinks.isReady) "разобрана" else "не разобрана"}, $text")
+        prepare("Программа плеера YouTube готова")
         for (id in listOf("dQw4w9WgXcQ", "kJQP7kiw5Fk", "9bZkp7q19f0")) {
             val at = SystemClock.elapsedRealtime()
             val stream = runBlocking { StreamFinder.stream(id) }
@@ -616,38 +628,51 @@ class WalkTest {
             if (stream != null) {
                 main { Playback.play(listOf(Song.youTube(id, "Проверка", "YouTube", stream.seconds ?: 0))) }
                 check("Настоящий звук YouTube играет", isSounding(20), "${state.problem}")
-                val closed = killJavaScript()
+                YouTubeLinks.releaseMemory()
+                // Саму песню YouTube серверу может и не дать — важно, что программа вернулась с диска
                 val next = runBlocking { StreamFinder.stream("fJ9rUzIMcZQ") }
-                val reason = YouTubeLinks.reasons["fJ9rUzIMcZQ"]
-                // Серверу GitHub YouTube через раз велит войти в аккаунт: это его защита, а не наша поломка
-                if (next == null && reason?.startsWith("LOGIN_REQUIRED") == true) say("Закрыто процессов: $closed, но следующую песню YouTube серверу не дал — $reason")
-                else check("Система закрыла JavaScript — ссылка на следующую песню есть", next != null, "закрыто процессов: $closed, $reason")
+                check("Программу выгрузили из памяти — вернулась сама", YouTubeLinks.isReady, "ссылка на следующую песню: ${if (next != null) "есть" else YouTubeLinks.reasons["fJ9rUzIMcZQ"]}")
                 break
             }
         }
         main { Playback.pause() }
+        // Запасной путь: однажды YouTube поменяет программу сильнее обычного, и она пойдёт в разбор целиком
+        YouTubeLinks.releaseMemory()
+        Core.files.delete("YouTubeProgram.json", cache = true)
+        YouTubeLinks.isThorough = true
+        prepare("Программа плеера разобрана целиком")
+        YouTubeLinks.isThorough = false
         say("Журнал приложения:\n" + Journal.text.lines().takeLast(120).joinToString("\n"))
     }
 
-    /** Так система освобождает память: закрывает процессы, где работает JavaScript. На эмуляторе это можно повторить из оболочки. Сколько закрыто */
-    private fun killJavaScript(): Int {
-        val found = shell("ps -A").lines().filter { "sandboxed_process" in it || "js_sandbox" in it }
-        for (line in found) shell("su 0 kill -9 ${line.trim().split(Regex("\\s+"))[1]}")
-        pause(1_000)
-        return found.size
-    }
-
-    /** Телефону не хватило памяти, и он закрыл процесс с JavaScript: приложение живо, а следующий запуск работает */
+    /** Свой JavaScript: текст доходит без потерь, зависший прерывается, закрытый не роняет приложение */
     @Test
     fun j_memory() {
-        if (WebView.getCurrentWebViewPackage() == null) return say("В этом образе Android нет WebView — JavaScript проверять не на чем")
-        fun ask(session: JsSession): String? = runBlocking { withTimeoutOrNull(15_000) { runCatching { session.eval("String(40 + 2)") }.getOrNull() } }
-        val first = runBlocking { Core.js!!.open() }
-        check("JavaScript отвечает", ask(first) == "42")
-        val closed = killJavaScript()
-        if (closed == 0) return say("JavaScript работает в самом приложении — закрывать нечего")
-        check("Закрытый системой JavaScript молчит", ask(first) == null, "закрыто процессов: $closed")
-        check("Открылся заново", ask(runBlocking { Core.js!!.open() }) == "42")
+        fun ask(session: JsSession, code: String = "String(40 + 2)") = runBlocking { withTimeoutOrNull(15_000) { runCatching { session.eval(code) } } }
+        val session = runBlocking { Core.js!!.open() }
+        check("JavaScript отвечает", ask(session)?.getOrNull() == "42")
+        val text = "Привет «ёж» 🎵 \\ Ընկեր \u2028 " + "я".repeat(300_000)
+        runBlocking { session.set("текст", text) }
+        check("Текст доходит без потерь", ask(session, "globalThis['текст']")?.getOrNull() == text)
+        val problem = ask(session, "нетТакого.поля")?.exceptionOrNull()
+        check("Ошибка JavaScript — обычная ошибка", problem is Exception, "$problem")
+        check("Бесконечная вложенность не роняет приложение", ask(session, "(function f() { return f() + 1 })()")?.isFailure == true)
+        check("Зависший прерывается", runBlocking { withTimeoutOrNull(500) { session.eval("for (;;) {}") } } == null && ask(session)?.getOrNull() == "42")
+        session.close()
+        check("Закрытый отвечает ошибкой", ask(session)?.isFailure == true)
+        check("Открылся заново", ask(runBlocking { Core.js!!.open() })?.getOrNull() == "42")
+    }
+
+    /** «Проверка звука» — та самая, что покажет причину на магнитоле. На серверах GitHub песню даёт стенд, остальное настоящее */
+    @Test
+    fun k_check() {
+        main { Nav.select(Tab.Settings); Nav.open(Page.SoundCheck) }
+        val isDone = wait(120) { SoundCheck.report.value.verdict != null }
+        shot("85-check", 500)
+        val report = SoundCheck.report.value
+        val text = report.steps.joinToString("; ") { "${it.title}: ${it.state} ${it.about}" } + "; ${report.verdict}"
+        if (isDone && !YouTubeLinks.isReady && isRefused(report.steps[2].about)) say("Проверка звука: YouTube программу не дал — $text") else check("Проверка звука дошла до конца", isDone && report.isGood, text)
+        home()
     }
 
     private companion object {
