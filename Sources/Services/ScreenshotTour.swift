@@ -218,12 +218,14 @@ enum ScreenshotTour {
         await car.enter()
         let songs = [Car.song(1, "Late Train Home", "Blue Harbor"), Car.song(2, "Северное лето", "Северный ветер"), Car.song(3, "Огни трассы", "Тихие окна"),
                      Car.song(4, "Glass Garden", "Mira Vale"), Car.song(5, "Рассвет над рекой", "Лето")]
+        // Магнитола вошла заново — о скачанном она рассказывает каждый раз, как и настоящая
+        var changes: [String: Any] = ["songs": ["add": songs]]
         if isNew {
-            _ = await car.send([
-                "favorites": ["add": Array(songs.prefix(2))], "songs": ["add": songs],
-                "playlists": ["add": [["id": "tour-road", "name": "В дорогу", "at": Date().milliseconds, "songs": Array(songs.suffix(3))]]]
-            ])
+            let list: [String: Any] = ["id": UUID().uuidString.lowercased(), "name": "В дорогу", "at": Date().milliseconds, "songs": Array(songs.suffix(3))]
+            changes["favorites"] = ["add": Array(songs.prefix(2))]
+            changes["playlists"] = ["add": [list]]
         }
+        _ = await car.send(changes)
         let isSynced = await account.sync()
         check(isSynced && hearts == own + (isNew ? 2 : 0), "♥ из машины: было \(own), стало \(hearts)")
         check(PlaylistManager.shared.playlists.contains { $0.name == "В дорогу" && $0.tracks.count == 3 }, "плейлист из машины")

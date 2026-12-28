@@ -1,7 +1,8 @@
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 
-/// Настройки → «Вход»: свои песни на всех устройствах. Не вошли — логин с паролем или код, вошли — устройства и выход
+/// Настройки → «Вход», а после входа — «Аккаунт»: свои песни на всех устройствах. Не вошли — логин с паролем или код,
+/// вошли — устройства и выход
 struct AccountView: View {
     /// Что сказать на странице входа
     var notice: String? = nil
@@ -25,7 +26,7 @@ struct AccountView: View {
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .background(AppBackground())
-        .appNavigationBar(title: "Вход")
+        .appNavigationBar(title: account.isIn ? "Аккаунт" : "Вход")
     }
 }
 
@@ -73,7 +74,7 @@ struct AccountRow: View {
         // Время в «5 минут назад» идёт само
         TimelineView(.periodic(from: Date(), by: 30)) { timeline in
             SettingsNavigationRow(
-                title: account.login ?? "Вход",
+                title: account.login.map { "Аккаунт · \($0)" } ?? "Вход",
                 subtitle: account.isIn ? account.status(now: timeline.date).text : "Свои песни на всех устройствах",
                 icon: "person.fill"
             )
@@ -343,7 +344,7 @@ private struct CodeView: View {
                     .monospacedDigit()
                     .foregroundColor(Palette.textPrimary)
                     .textSelection(.enabled)
-                AccountHint("Наведите на QR-код камеру телефона или наберите код там, где вы уже вошли: Настройки → Вход → Подключить устройство")
+                AccountHint("Наведите на QR-код камеру телефона или наберите код там, где вы уже вошли: Настройки → Аккаунт → Подключить устройство")
                     .multilineTextAlignment(.center)
             } else if let problem = problem {
                 Text(problem)

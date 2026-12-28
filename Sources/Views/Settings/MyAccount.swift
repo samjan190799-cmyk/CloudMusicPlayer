@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Страница «Вход», когда уже вошли: всё ли сохранено, устройства, выход
+/// Страница «Аккаунт», когда уже вошли: всё ли сохранено, устройства, выход
 struct MyAccount: View {
     @ObservedObject private var account = Account.shared
     @Environment(\.accent) private var accent
@@ -142,7 +142,7 @@ struct MyAccount: View {
 
     private var actions: some View {
         SettingsGroup(
-            title: "Аккаунт",
+            title: "Пароль и выход",
             footer: "Общие ♥, плейлисты, «Не нравится», подписки, альбомы, история и память ассистента. "
                 + "Ключи ИИ и сами файлы остаются на своём устройстве."
         ) {

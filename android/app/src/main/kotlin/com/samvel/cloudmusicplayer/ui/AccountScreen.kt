@@ -230,7 +230,7 @@ private fun CodeView() {
         if (shown != null) {
             QrView(shown.address, Modifier.size(168.dp))
             Label(shown.shown, Type.hero.copy(letterSpacing = Type.hero.fontSize * 0.06f), lines = 1)
-            Label("Наведите на QR-код камеру телефона или наберите код там, где вы уже вошли: Настройки → Вход → Подключить устройство", Type.caption, colors.second, align = TextAlign.Center)
+            Label("Наведите на QR-код камеру телефона или наберите код там, где вы уже вошли: Настройки → Аккаунт → Подключить устройство", Type.caption, colors.second, align = TextAlign.Center)
         } else if (problem != null) {
             Label(problem!!, Type.sub, colors.danger, align = TextAlign.Center)
             Capsule("Показать новый код", R.drawable.ic_refresh) { attempt += 1 }
@@ -255,7 +255,7 @@ private fun QrView(text: String, modifier: Modifier) {
 @Composable
 fun AccountRow() = Column(Modifier.padding(horizontal = EDGE).clip(RoundedCornerShape(24.dp)).background(colors.card).padding(vertical = 6.dp)) {
     val login = Live.account.login
-    MenuRow(login ?: "Вход", R.drawable.ic_person, if (login != null) accountStatus().second else "Свои песни на всех устройствах", trailing = { Next() }) { Nav.open(Page.Account) }
+    MenuRow(if (login != null) "Аккаунт · $login" else "Вход", R.drawable.ic_person, if (login != null) accountStatus().second else "Свои песни на всех устройствах", trailing = { Next() }) { Nav.open(Page.Account) }
 }
 
 /** Что с общей медиатекой: значок и слова. Видно и в настройках, и на странице аккаунта */
@@ -298,7 +298,7 @@ private fun MyAccountPage() {
     val state = Live.account
     // Список устройств и время — свежие
     LaunchedEffect(Unit) { Account.syncSoon() }
-    Frame("Вход") {
+    Frame("Аккаунт") {
         item(key = "me") { Summary(state) }
         item(key = "devices") {
             Group("Устройства") {
@@ -311,7 +311,7 @@ private fun MyAccountPage() {
         }
         elsewhere()
         item(key = "account") {
-            Group("Аккаунт", "Общие ♥, плейлисты, «Не нравится», подписки, альбомы, история и память ассистента. Ключи ИИ и сами файлы остаются на своём устройстве") {
+            Group("Пароль и выход", "Общие ♥, плейлисты, «Не нравится», подписки, альбомы, история и память ассистента. Ключи ИИ и сами файлы остаются на своём устройстве") {
                 MenuRow("Сменить пароль", R.drawable.ic_key) { changePassword() }
                 MenuRow("Выйти", R.drawable.ic_logout) { askToSignOut() }
                 MenuRow("Удалить аккаунт", R.drawable.ic_trash, color = colors.danger) { askToDelete() }
