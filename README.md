@@ -64,4 +64,14 @@ open CloudMusicPlayer.xcodeproj
 
 Выберите свою команду в **Signing & Capabilities** и запустите на устройстве или симуляторе (`Cmd + R`). Фоновое воспроизведение уже включено в `Info.plist` (`UIBackgroundModes: audio`).
 
+### Android
+
+Отдельное приложение на Kotlin и Compose — в папке `android/` (Android 8 и новее). Нужны JDK 21 и Android SDK 37:
+
+```bash
+cd android
+./gradlew :app:assembleDebug      # для разработки
+./gradlew :core:test              # проверки без телефона
+```
+
 CI (`.github/workflows/swift-ci.yml`) собирает неподписанный IPA на каждый push в `main`; `deploy-testflight.yml` отправляет сборку в TestFlight.
