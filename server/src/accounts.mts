@@ -3,7 +3,7 @@ import { forgetDevices } from "./library.mts"
 import { Refusal } from "./refusal.mts"
 import { update, type Store } from "./store.mts"
 
-export type DeviceKind = "iphone" | "ipad" | "phone" | "tablet" | "car"
+export type DeviceKind = "iphone" | "ipad" | "phone" | "tablet" | "car" | "computer"
 
 export interface Device {
   id: string
@@ -319,7 +319,7 @@ function addDevice(account: Account, device: NewDevice, now: number): Session {
 
 function readDevice(source: unknown): NewDevice {
   const { name, kind, key } = (source && typeof source === "object" ? source : {}) as Record<string, unknown>
-  const kinds: DeviceKind[] = ["iphone", "ipad", "phone", "tablet", "car"]
+  const kinds: DeviceKind[] = ["iphone", "ipad", "phone", "tablet", "car", "computer"]
   return {
     name: text(name, 60) || "Устройство",
     kind: kinds.find((known) => known === kind) ?? "phone",

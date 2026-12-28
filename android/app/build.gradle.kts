@@ -61,10 +61,10 @@ android {
 
     // Звук для проверок один и тот же — и на компьютере, и на эмуляторе
     sourceSets {
-        // Исполнитель JavaScript — один файл с проверками core, только библиотека здесь для Android
-        named("main") { kotlin.directories.add("../core/src/engine/kotlin") }
-        named("test") { kotlin.directories.add("src/shared/kotlin"); kotlin.directories.add("../core/src/stand/kotlin") }
-        named("androidTest") { kotlin.directories.add("src/shared/kotlin") }
+        // Экраны и плеер — общие с программой для компьютера (`desktop`). Исполнитель JavaScript — один файл с проверками core, только библиотека здесь для Android
+        named("main") { kotlin.directories.add("../common/kotlin"); kotlin.directories.add("../core/src/engine/kotlin") }
+        named("test") { for (folder in listOf("../common/stand/kotlin", "../common/test/kotlin", "../core/src/stand/kotlin")) kotlin.directories.add(folder) }
+        named("androidTest") { kotlin.directories.add("../common/stand/kotlin") }
     }
 
     testOptions {

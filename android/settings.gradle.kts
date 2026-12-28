@@ -19,4 +19,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "CloudPlayer"
-include(":core", ":app", ":smoke")
+include(":core", ":app", ":smoke", ":desktop")

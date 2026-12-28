@@ -129,6 +129,7 @@ extension SharedDevice {
         case "ipad": return "ipad"
         case "tablet": return "ipad.landscape"
         case "car": return "car.fill"
+        case "computer": return "desktopcomputer"
         default: return "iphone.homebutton"
         }
     }

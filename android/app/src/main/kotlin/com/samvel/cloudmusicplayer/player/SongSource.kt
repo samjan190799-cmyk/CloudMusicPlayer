@@ -18,13 +18,11 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.samvel.cloudmusicplayer.app
-import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Downloader
 import com.samvel.cloudmusicplayer.core.Http
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.SoundException
 import com.samvel.cloudmusicplayer.core.SoundFinder
-import com.samvel.cloudmusicplayer.core.Stream
 import com.samvel.cloudmusicplayer.core.StreamFinder
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
 import java.io.File
@@ -35,14 +33,8 @@ import kotlinx.coroutines.runBlocking
 
 /** Песни, которые уже звучали: второй раз они включаются сразу и не тратят трафик. Место ограничено, старые уходят сами */
 object SongCache {
-    const val SIZE = "songCacheMegabytes"
-    val sizes = listOf(250, 500, 1000, 2000)
-    val limit: Int get() = Core.prefs.int(SIZE) ?: 500
-
-    val cache: SimpleCache by lazy { SimpleCache(File(app.cacheDir, "songs"), LeastRecentlyUsedCacheEvictor(limit.toLong() shl 20), StandaloneDatabaseProvider(app)) }
-
-    /** У одного ролика бывают разные дорожки — куски разных файлов смешивать нельзя */
-    fun key(videoId: String, stream: Stream) = "$videoId ${if (stream.isOpus) "opus" else "aac"} ${stream.length ?: 0}"
+    val cache: SimpleCache by lazy { SimpleCache(File(app.cacheDir, "songs"), LeastRecentlyUsedCacheEvictor(CacheSize.megabytes.toLong() shl 20), StandaloneDatabaseProvider(app)) }
+    val space: Long get() = cache.cacheSpace
 
     /** Песня лежит целиком — играет и без интернета */
     fun whole(videoId: String): String? = cache.keys.firstOrNull { key ->
@@ -52,10 +44,23 @@ object SongCache {
     }
 
     fun clear() { for (key in cache.keys.toList()) cache.removeResource(key) }
-}
 
-/** Звука у песни нет или до него не добраться: повторять тот же запрос бесполезно */
-class SoundFailure(val problem: SoundException) : IOException(problem.message, problem)
+    /** Песня, которая недавно звучала целиком, — в файл. Возвращает размер; null — её здесь нет или дорожка другая */
+    fun copy(videoId: String, isOpus: Boolean, target: File): Long? {
+        val key = whole(videoId)?.takeIf { (" opus " in it) == isOpus } ?: return null
+        return runCatching {
+            val source = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(null).createDataSource()
+            source.open(DataSpec.Builder().setUri(SongSource.address(videoId)).setKey(key).build())
+            var total = 0L
+            target.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) { val count = source.read(buffer, 0, buffer.size); if (count < 0) break; output.write(buffer, 0, count); total += count }
+            }
+            source.close()
+            total
+        }.getOrNull()
+    }
+}
 
 /** Откуда звук песни в плеере: скачанный файл → уже звучавшая → YouTube. Адреса — `cloud://song/<номер места в очереди>` */
 class SongSource(private val plain: DataSource, private val http: DataSource.Factory) : DataSource {
@@ -85,7 +90,7 @@ class SongSource(private val plain: DataSource, private val http: DataSource.Fac
             }
         }
         val sound = waitFor { StreamFinder.sound(song) }.getOrElse { throw SoundFailure(it as? SoundException ?: SoundException(it.message ?: "Не получилось открыть звук", isOffline = false)) }
-        val fresh = SongCache.key(sound.videoId, sound.stream)
+        val fresh = CacheSize.key(sound.videoId, sound.stream)
         if (key != null && key != fresh) throw IOException("ссылка сменилась на другую запись")
         key = fresh
         playing[song.id] = sound.videoId
@@ -170,7 +175,7 @@ private class ChunkSource(factory: DataSource.Factory, private val videoId: Stri
                 StreamFinder.forget(videoId)
                 StreamFinder.stream(videoId)
             } ?: throw e
-            if (SongCache.key(videoId, fresh) != spec.key) throw e
+            if (CacheSize.key(videoId, fresh) != spec.key) throw e
             url = Uri.parse(fresh.url)
             return openChunk(isRetry = true)
         }
@@ -195,25 +200,4 @@ private class ChunkSource(factory: DataSource.Factory, private val videoId: Stri
     override fun getUri(): Uri? = if (isOpen) spec.uri else null
     override fun getResponseHeaders(): Map<String, List<String>> = http.responseHeaders
     override fun close() { if (isOpen) { http.close(); isOpen = false } }
-}
-
-/** Насколько запись громче обычного — YouTube говорит это вместе со ссылкой. Нужна одинаковая громкость песен */
-object Loudness {
-    private const val FILE = "Loudness.json"
-    private val values: ConcurrentHashMap<String, Double> by lazy {
-        val saved = Core.files.read(FILE)?.lines()?.mapNotNull { line -> line.split(' ').takeIf { it.size == 2 }?.let { (id, value) -> value.toDoubleOrNull()?.let { id to it } } }
-        ConcurrentHashMap(saved.orEmpty().toMap())
-    }
-
-    fun remember(videoId: String, decibels: Double?) {
-        if (decibels == null || values.put(videoId, decibels) == decibels) return
-        Core.files.write(FILE, values.entries.take(3000).joinToString("\n") { "${it.key} ${it.value}" })
-    }
-
-    /** Громкие записи становятся тише. Тихие не усиливаем: вместе с ними выросли бы и шумы */
-    fun volume(videoId: String?): Float {
-        if (!Core.prefs.bool("loudnessNormalization", true)) return 1f
-        val decibels = videoId?.let(values::get) ?: return 1f
-        return Math.pow(10.0, -decibels.coerceIn(0.0, 12.0) / 20).toFloat()
-    }
 }

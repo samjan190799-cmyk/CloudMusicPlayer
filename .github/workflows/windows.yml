@@ -1,0 +1,131 @@
+# CloudPlayer для компьютера: собирает установщик и проверяет его на настоящих Windows.
+# Снимки экрана и строки «WIN» — в журнале, готовый файл — в артефакте `installer`
+name: Windows
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "android/desktop/**"
+      - "android/common/**"
+      - "android/core/**"
+      - "android/app/src/main/res/**"
+      - "android/app/src/main/assets/**"
+      - "android/gradle/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            ~/.cache/cloudplayer-java
+          key: windows-${{ hashFiles('android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/desktop/windows/build.sh') }}
+          restore-keys: windows-
+      - name: Установщик
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nsis gcc-mingw-w64-x86-64 ffmpeg > /dev/null
+          export JAVA_HOME=${JAVA_HOME_21_X64:-$JAVA_HOME}
+          android/desktop/windows/build.sh
+          # Из чего он собран: если файл не совпал с собранным на другом компьютере, видно, чем
+          (cd android/desktop/build/windows/stage && find . -type f ! -path './runtime/*' -print0 | sort -z | xargs -0 sha256sum && find runtime -type f -print0 | sort -z | xargs -0 cat | sha256sum) > android/desktop/build/files.txt
+          cat android/desktop/build/files.txt
+      - name: Песни для проверки
+        run: |
+          # Ровный тон в тех же форматах, что отдаёт YouTube
+          mkdir songs
+          ffmpeg -v error -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=60" -ac 2 -c:a aac -b:a 128k -movflags +faststart songs/tone-aac.m4a
+          ffmpeg -v error -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=60" -ac 2 -c:a libopus -b:a 128k songs/tone-opus.webm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: |
+            android/desktop/build/CloudPlayer-*-Setup.exe
+            android/desktop/build/files.txt
+            android/desktop/build/windows/stage/native/helper.dll
+            songs
+          compression-level: 0
+          retention-days: 14
+
+  check:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        # Ближайшие родственники Windows 10 и Windows 11
+        system: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    name: Установщик на ${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: android/desktop/windows/check
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: installer
+      - name: Проверка
+        shell: powershell
+        run: ./android/desktop/windows/check/check.ps1 -Setup (Get-ChildItem installer -Recurse -Filter *-Setup.exe).FullName -Songs installer/songs -Shots shots
+      - name: Снимки
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          for file in shots/*.jpg; do
+            [ -e "$file" ] || continue
+            echo "SHOT-BEGIN $(basename "$file")"
+            base64 -w 160 "$file"
+            echo "SHOT-END"
+          done
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: check-${{ matrix.system }}
+          path: shots
+          retention-days: 7
+
+  player:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 30
+    name: Плеер на Windows
+    env:
+      # Русские строки в журнале: без этого вместо букв — вопросы
+      JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8
+    steps:
+      # Иначе git меняет концы строк, и gradlew не запускается
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: windows-player-${{ hashFiles('android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: windows-player-
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: installer
+      - name: Проверки плеера
+        shell: bash
+        run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64 HELPER=$(cygpath -w "$(find "$PWD/installer" -name helper.dll)")
+          cd android
+          ./gradlew --console=plain :desktop:test --tests '*QueueTest' --tests '*SleepTest' --tests '*AirTest' --tests '*DownloadTest' --tests '*RadioTest' --tests '*SpeakersTest' --tests '*WindowsTest'

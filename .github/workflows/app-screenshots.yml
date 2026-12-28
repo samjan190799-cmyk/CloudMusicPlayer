@@ -250,9 +250,11 @@ jobs:
       - name: Run screenshot tour
         if: inputs.what != 'controls'
         run: |
+          npm ci --prefix server --no-audit --no-fund
           (cd server && LOG=1 nohup node dev.mts 8790 > ../server.log 2>&1 &)
           for i in $(seq 50); do grep -q 8790 server.log && break; sleep 0.2; done
           cat server.log
+          grep -q 8790 server.log
           UDID="${{ steps.sim.outputs.udid }}"
           APP=$(find "build/Build/Products/$BUILD_KIND-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
           BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")

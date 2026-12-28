@@ -33,7 +33,6 @@ import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Covers
 import com.samvel.cloudmusicplayer.core.Song
 import java.util.Locale
-import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,8 +47,8 @@ class DrawnCover(seed: String, private val title: String) {
 
     private fun part(shift: Int) = ((hash shr shift) % 100UL).toInt() / 100f
 
-    /** `hasTitle` = false — в плеере во весь экран: название и так ниже */
-    fun draw(canvas: Canvas, width: Float, height: Float, hasTitle: Boolean = true) {
+    /** `hasTitle` = false — в плеере во весь экран: название и так ниже. `isRound` — кружок исполнителя: название он обрезал бы, поэтому буква */
+    fun draw(canvas: Canvas, width: Float, height: Float, hasTitle: Boolean = true, isRound: Boolean = false) {
         val side = min(width, height)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
         paint.shader = LinearGradient(0f, 0f, 0f, height, colors[0], colors[1], Shader.TileMode.CLAMP)
@@ -62,7 +61,7 @@ class DrawnCover(seed: String, private val title: String) {
         sun(colors[3], 0.6f, side * 0.5f, 0.15f + part(24) * 0.7f, 0.6f + part(32) * 0.3f)
         val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; alpha = 242; typeface = heavy }
         val name = title.substringAfter(" - ", title.substringAfter(" — ", title)).trim().ifEmpty { "Без названия" }
-        if (side >= 96 * density && hasTitle) {
+        if (side >= 96 * density && hasTitle && !isRound) {
             text.textSize = side * 0.105f
             val inset = side * 0.09f
             val layout = StaticLayout.Builder.obtain(name, 0, name.length, text, (width - inset * 2).toInt()).setAlignment(Layout.Alignment.ALIGN_NORMAL)
@@ -145,27 +144,11 @@ object CoverArt : BitmapLoader {
         return result
     }
 
-    /** Главный цвет обложки: насыщенные и светлые точки весят больше, у почти серой картинки — средний цвет */
-    fun mainColor(bitmap: Bitmap): Int {
-        val side = 24
+    /** Обложка, ужатая до нескольких точек: по ним подбирается цвет плеера */
+    suspend fun pixels(cover: String, side: Int): IntArray? {
+        val bitmap = load(cover, 200) ?: return null
         val small = createBitmap(side, side)
         Canvas(small).drawBitmap(bitmap, Matrix().apply { setScale(side / bitmap.width.toFloat(), side / bitmap.height.toFloat()) }, Paint(Paint.FILTER_BITMAP_FLAG))
-        val pixels = IntArray(side * side).also { small.getPixels(it, 0, side, 0, 0, side, side) }
-        val vivid = DoubleArray(3)
-        val plain = DoubleArray(3)
-        var total = 0.0
-        for (pixel in pixels) {
-            val parts = doubleArrayOf(Color.red(pixel) / 255.0, Color.green(pixel) / 255.0, Color.blue(pixel) / 255.0)
-            val top = max(parts[0], max(parts[1], parts[2]))
-            val low = min(parts[0], min(parts[1], parts[2]))
-            val saturation = if (top > 0) (top - low) / top else 0.0
-            val weight = saturation * saturation * top + 0.002
-            for (index in 0..2) { vivid[index] += parts[index] * weight; plain[index] += parts[index] / pixels.size }
-            total += weight
-        }
-        fun color(parts: DoubleArray, by: Double) = Color.rgb((parts[0] / by * 255).toInt(), (parts[1] / by * 255).toInt(), (parts[2] / by * 255).toInt())
-        val color = color(vivid, total)
-        val hsv = FloatArray(3).also { Color.colorToHSV(color, it) }
-        return if (hsv[1] < 0.12f) color(plain, 1.0) else color
+        return IntArray(side * side).also { small.getPixels(it, 0, side, 0, 0, side, side) }
     }
 }

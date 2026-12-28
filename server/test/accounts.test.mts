@@ -25,6 +25,15 @@ test("аккаунт создаётся, устройство видит себ�
   assert.equal((await api("me", {}, body.token)).body.error, "signed_out")
 })
 
+test("какие бывают устройства: незнакомое считается телефоном", async () => {
+  const { api } = start()
+  const kinds = ["iphone", "ipad", "phone", "tablet", "car", "computer", "утюг"]
+  const { token } = (await api("signup", { login: "samvel", password: "музыка везде", device: { ...phone, kind: kinds[0], key: kinds[0] } })).body
+  for (const kind of kinds.slice(1)) await api("signin", { login: "samvel", password: "музыка везде", device: { name: kind, kind, key: kind } })
+  const { devices } = (await api("me", {}, token)).body
+  assert.deepEqual(devices.map(({ kind }: any) => kind).sort(), ["car", "computer", "ipad", "iphone", "phone", "phone", "tablet"])
+})
+
 test("один и тот же логин второй раз не создать, как его ни напиши", async () => {
   const { api } = start()
   await api("signup", { login: "Me@Mail.ru", password: "музыка везде", device: phone })

@@ -51,6 +51,9 @@ object SoundFinder {
 
     fun write() = Core.files.write(FILE, json.encodeToString(serializer, pairs.toMap()))
 
+    /** Записать, если что-то ещё не записано: программа закрывается */
+    fun flush() { if (isSaving) write() }
+
     private fun save() {
         if (isSaving) return
         isSaving = true

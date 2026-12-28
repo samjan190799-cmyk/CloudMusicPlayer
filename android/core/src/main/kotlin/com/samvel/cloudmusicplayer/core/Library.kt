@@ -125,6 +125,7 @@ object Library {
         }
 
         fun write() = Core.files.write(file, json.encodeToString(ListSerializer(serializer), values.value))
+        internal fun flush() { if (isWriting) write() }
     }
 
     /** Свежие — первыми */
@@ -154,10 +155,15 @@ object Library {
     /** Вкус изменился — радио и волна подстраиваются */
     var onTasteChanged: () -> Unit = {}
 
+    private val all get() = listOf(favorites, playlists, history, follows, albums, dislikes, notes, likes)
+
     fun load() {
-        listOf(favorites, playlists, history, follows, albums, dislikes, notes, likes).forEach { it.load() }
+        all.forEach { it.load() }
         rebuild()
     }
+
+    /** Записать то, что ещё ждёт своей очереди: программа закрывается */
+    fun flush() = all.forEach { it.flush() }
 
     fun writeAll() = listOf(favorites, playlists, history, follows, albums, dislikes, notes, likes).forEach { it.write() }
 

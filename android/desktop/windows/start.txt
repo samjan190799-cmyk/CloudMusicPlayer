@@ -1,0 +1,16 @@
+# Указания для Java: по одному на строке, пути — от папки программы. Читает launcher.c, дописывает задача `program` (build.gradle.kts)
+-splash:app\splash.png
+-XX:+UseSerialGC
+-Xms64m
+-Xmx512m
+# Подготовленные классы: с ними программа открывается вдвое быстрее. Файл Java создаёт сама, когда программу закрывают первый раз
+-XX:+AutoCreateSharedArchive
+-XX:SharedArchiveFile=app\classes.jsa
+-Xlog:cds=off
+-Xlog:cds+dynamic=off
+-XX:ErrorFile=crash.log
+-Djava.library.path=native
+-Dskiko.library.path=native
+-Dlava.native.dir=native
+-Dcloudplayer.helper=native\helper.dll
+-Dfile.encoding=UTF-8
