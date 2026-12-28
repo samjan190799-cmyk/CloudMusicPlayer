@@ -213,6 +213,8 @@ object Playback : Deck {
         // Станции эфира листаются по кругу, у радио повтора нет, а у обычного списка — тот, что выбрали
         player.repeatMode = if (stations.isNotEmpty()) Player.REPEAT_MODE_ALL else if (source != null) Player.REPEAT_MODE_OFF else ownRepeat
         player.setPlaybackSpeed(if (stations.isNotEmpty()) 1f else ownSpeed)
+        // Станция закрыла соединение — это обрыв, а не конец песни: на соседнюю не переходим
+        player.pauseAtEndOfMediaItems = stations.isNotEmpty()
         player.setMediaItems(items, start, 0)
         resume()
         changed()
@@ -485,6 +487,9 @@ object Playback : Deck {
                 SoundShaper.volume = Loudness.volume(current?.let { SongSource.playing[it.id] ?: it.videoId })
             }
         }
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && stations.isNotEmpty()) { player.stop(); reconnect() }
+        }
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) tick() else save()
         }
@@ -550,13 +555,7 @@ object Playback : Deck {
     private fun failed(error: PlaybackException) {
         val entry = queue.getOrNull(index) ?: return
         val song = entry.song
-        if (stations.isNotEmpty()) {
-            failures += 1
-            // Эфир оборвался — подключаемся снова: музыка в фоне не должна замолкать из-за тоннеля или лифта
-            if (!Connection.isOnline.value || failures <= 3) waitForNetwork()
-            else { problem = "«${song.title}» не отвечает — попробуйте другую станцию"; PlaybackService.release(); changed() }
-            return
-        }
+        if (stations.isNotEmpty()) { reconnect(); return }
         val sound = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<SoundFailure>().firstOrNull()?.problem
         val isOffline = sound?.isOffline ?: (error.errorCode in 2000..2002)
         Core.log("Не включилась «${song.title}»: ${sound?.message ?: "${error.errorCodeName}: ${error.cause?.message ?: error.message}"}")
@@ -587,6 +586,16 @@ object Playback : Deck {
                 }
             }
         }
+        changed()
+    }
+
+    /** Эфир оборвался — подключаемся снова: музыка в фоне не должна замолкать из-за тоннеля или лифта */
+    private fun reconnect() {
+        failures += 1
+        player.seekToDefaultPosition()
+        if (!Connection.isOnline.value || failures <= 3) { waitForNetwork(); return }
+        problem = "«${current?.title}» не отвечает — попробуйте другую станцию"
+        PlaybackService.release()
         changed()
     }
 
@@ -720,6 +729,7 @@ object Playback : Deck {
             stations = listOf(saved.station)
             context = "live"
             title = "Прямой эфир"
+            player.pauseAtEndOfMediaItems = true
             player.setMediaItem(MediaItem.Builder().setMediaId(entry.id).setUri(saved.station.url).setMediaMetadata(metadata(entry.song)).build())
         } else {
             if (saved.songs.isEmpty()) return

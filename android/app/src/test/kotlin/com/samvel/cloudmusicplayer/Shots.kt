@@ -22,6 +22,7 @@ import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.StreamFinder
+import com.samvel.cloudmusicplayer.phone.Connection
 import com.samvel.cloudmusicplayer.player.Actions
 import com.samvel.cloudmusicplayer.player.Playback
 import com.samvel.cloudmusicplayer.ui.Appearance
@@ -88,6 +89,7 @@ abstract class Shots {
         songs = runBlocking { Catalog.chart(Apple.country) }.orEmpty().ifEmpty { List(20) { Song("demo$it", "Песня ${it + 1}", "Исполнитель ${it % 6 + 1}", seconds = 100) } }.take(40)
         // Для плеера — те же песни, но с готовым номером ролика: искать их на YouTube не нужно
         ready = songs.mapIndexed { index, song -> Song.youTube("demo%07d".format(index), song.title, song.artist, 180).copy(cover = song.cover, album = song.album) }
+        Connection.isOnline.value
         val network = app.getSystemService(ConnectivityManager::class.java)
         shadowOf(network).networkCallbacks.toList().forEach { it.onAvailable(network.activeNetwork!!) }
         Library.addFavorites(songs.take(14))
