@@ -1,4 +1,5 @@
 import { handle } from "../src/api.mts"
+import type { AppleCheck } from "../src/apple.mts"
 import { MemoryStore, type Store } from "../src/store.mts"
 import type { Api } from "./device.mts"
 
@@ -20,7 +21,7 @@ export class OpenStore extends MemoryStore {
 }
 
 /** Запросы — такие же, как по сети, только без неё. `clock` — который час у сервера */
-export function connect(store: Store, clock: () => number = Date.now): Api {
+export function connect(store: Store, clock: () => number = Date.now, apple?: AppleCheck): Api {
   return async (name, body = {}, token = "") => {
     const response = await handle(
       new Request(`https://server/api/v1/${name}`, {
@@ -30,6 +31,7 @@ export function connect(store: Store, clock: () => number = Date.now): Api {
       }),
       store,
       clock(),
+      apple,
     )
     return { status: response.status, body: await response.json() }
   }

@@ -7,7 +7,8 @@ export default (request: Request): Promise<Response> => handle(request, new Blob
 
 export const config: Config = {
   path: [
-    "/api/v1/signup", "/api/v1/signin", "/api/v1/password", "/api/v1/delete", "/api/v1/link/look", "/api/v1/link/confirm",
+    "/api/v1/signup", "/api/v1/signin", "/api/v1/apple", "/api/v1/apple/add", "/api/v1/password", "/api/v1/delete",
+    "/api/v1/link/look", "/api/v1/link/confirm",
   ],
   method: "POST",
   rateLimit: { action: "rate_limit", aggregateBy: ["ip", "domain"], windowSize: 60, windowLimit: 20 },
