@@ -1,0 +1,8 @@
+<resources>
+    <color name="background">#FF030305</color>
+    <color name="widget_text">#FFF5F6FA</color>
+    <color name="widget_second">#FFB3B5C7</color>
+    <color name="widget_fill">#1FFFFFFF</color>
+    <color name="splash_icon">#FFFFFFFF</color>
+    <color name="widget_background">#FF111116</color>
+</resources>

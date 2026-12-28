@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ключи ИИ и скачанная музыка в резервную копию не попадают -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="keys.xml" />
+    <exclude domain="file" path="songs" />
+    <exclude domain="file" path="Downloads.json" />
+</full-backup-content>

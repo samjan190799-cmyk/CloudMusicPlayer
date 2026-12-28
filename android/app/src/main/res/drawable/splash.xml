@@ -1,0 +1,2 @@
+<!-- Система показывает середину круга: логотип занимает её половину -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/logo" android:inset="26%" />

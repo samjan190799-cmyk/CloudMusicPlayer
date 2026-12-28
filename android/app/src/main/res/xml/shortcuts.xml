@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Долгое нажатие на значок -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="wave" android:icon="@drawable/shortcut_wave" android:shortcutShortLabel="@string/wave">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.samvel.cloudmusicplayer" android:targetClass="com.samvel.cloudmusicplayer.MainActivity" android:data="cloudplayer://wave" />
+    </shortcut>
+    <shortcut android:shortcutId="favorites" android:icon="@drawable/shortcut_favorites" android:shortcutShortLabel="@string/favorites">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.samvel.cloudmusicplayer" android:targetClass="com.samvel.cloudmusicplayer.MainActivity" android:data="cloudplayer://favorites" />
+    </shortcut>
+    <shortcut android:shortcutId="search" android:icon="@drawable/shortcut_search" android:shortcutShortLabel="@string/search">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.samvel.cloudmusicplayer" android:targetClass="com.samvel.cloudmusicplayer.MainActivity" android:data="cloudplayer://search" />
+    </shortcut>
+    <shortcut android:shortcutId="assistant" android:icon="@drawable/shortcut_assistant" android:shortcutShortLabel="@string/assistant">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.samvel.cloudmusicplayer" android:targetClass="com.samvel.cloudmusicplayer.MainActivity" android:data="cloudplayer://assistant" />
+    </shortcut>
+</shortcuts>

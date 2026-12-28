@@ -10,7 +10,6 @@ activity = "1.13.1"
 coreKtx = "1.20.0"
 lifecycle = "2.11.1"
 media3 = "1.11.2"
-glance = "1.2.0"
 jsengine = "1.1.1"
 splash = "1.2.0"
 junit = "4.13.2"
@@ -32,11 +31,9 @@ activity-compose = { module = "androidx.activity:activity-compose", version.ref 
 core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
 core-splashscreen = { module = "androidx.core:core-splashscreen", version.ref = "splash" }
 lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
-lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecycle" }
 media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
 media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
 media3-datasource-okhttp = { module = "androidx.media3:media3-datasource-okhttp", version.ref = "media3" }
-glance-appwidget = { module = "androidx.glance:glance-appwidget", version.ref = "glance" }
 javascriptengine = { module = "androidx.javascriptengine:javascriptengine", version.ref = "jsengine" }
 junit = { module = "junit:junit", version.ref = "junit" }
 
