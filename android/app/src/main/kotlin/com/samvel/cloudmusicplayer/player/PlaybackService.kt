@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaButtonReceiver
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -148,6 +149,11 @@ class PlaybackService : MediaSessionService() {
             if (!Playback.state.value.isPlaying && !Playback.player.playWhenReady) ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
     }
+}
+
+/** «Играть» на наушниках или в машине, когда приложение уже закрыто: продолжается последняя очередь. Продолжать нечего — службу не будим */
+class HeadsetButton : MediaButtonReceiver() {
+    override fun shouldStartForegroundService(context: Context, intent: Intent): Boolean = Playback.state.value.song != null
 }
 
 /** Кнопки виджета и шторки, которым музыку запускать не нужно: ♥, 👎 и пауза */

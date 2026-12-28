@@ -32,6 +32,7 @@ import com.samvel.cloudmusicplayer.phone.Messages
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +64,7 @@ object Downloads {
     private val folder: File by lazy { File(app.filesDir, "songs").apply { mkdirs() } }
     private val byKey = ConcurrentHashMap<String, Downloaded>()
     private val running = ConcurrentHashMap<String, Job>()
-    private var finished = 0
+    private val finished = AtomicInteger()
 
     fun load() {
         done.load()
@@ -152,7 +153,7 @@ object Downloads {
         try {
             val item = download(song)
             done.update { list -> listOf(item) + list.filterNot { it.file == item.file } }
-            finished += 1
+            finished.incrementAndGet()
             rebuild()
             tasks.update { list -> list.filterNot { it.song.key == song.key } }
         } catch (e: CancellationException) {
@@ -221,14 +222,14 @@ object Downloads {
 
     private fun finish() {
         val failed = tasks.value.count { it.problem != null }
-        if (finished > 0 || failed > 0) Messages.show(
-            if (failed == 0) "Скачано: ${songsCount(finished)}" else "Скачано: ${songsCount(finished)}, не вышло: $failed", if (failed == 0) R.drawable.ic_downloaded else R.drawable.ic_warning,
+        val count = finished.getAndSet(0)
+        if (count > 0 || failed > 0) Messages.show(
+            if (failed == 0) "Скачано: ${songsCount(count)}" else "Скачано: ${songsCount(count)}, не вышло: $failed", if (failed == 0) R.drawable.ic_downloaded else R.drawable.ic_warning,
         )
-        finished = 0
         app.stopService(Intent(app, DownloadService::class.java))
     }
 
-    val finishedCount: Int get() = finished
+    val finishedCount: Int get() = finished.get()
 }
 
 /** Пока песни скачиваются, система не останавливает приложение, а человек видит, сколько осталось */

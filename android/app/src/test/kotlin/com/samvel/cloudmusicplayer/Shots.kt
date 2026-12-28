@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
+import android.net.ConnectivityManager
 import android.os.Looper
 import android.view.View
 import coil3.ImageLoader
@@ -87,6 +88,8 @@ abstract class Shots {
         songs = runBlocking { Catalog.chart(Apple.country) }.orEmpty().ifEmpty { List(20) { Song("demo$it", "Песня ${it + 1}", "Исполнитель ${it % 6 + 1}", seconds = 100) } }.take(40)
         // Для плеера — те же песни, но с готовым номером ролика: искать их на YouTube не нужно
         ready = songs.mapIndexed { index, song -> Song.youTube("demo%07d".format(index), song.title, song.artist, 180).copy(cover = song.cover, album = song.album) }
+        val network = app.getSystemService(ConnectivityManager::class.java)
+        shadowOf(network).networkCallbacks.toList().forEach { it.onAvailable(network.activeNetwork!!) }
         Library.addFavorites(songs.take(14))
         Library.createPlaylist("В дорогу", songs.drop(10).take(12))
         Library.createPlaylist("Для вечера", songs.drop(3).take(8))

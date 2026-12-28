@@ -112,6 +112,8 @@ object Playback : Deck {
     private var numbers = 0L
     private var lastEntry: String? = null
     private var failures = 0
+    /** Место в очереди, которое после обрыва уже открывали ещё раз */
+    private var retried: String? = null
     private var listened = 0
     private var waitJob: Job? = null
     private var nextJob: Job? = null
@@ -150,9 +152,10 @@ object Playback : Deck {
         val entries = songs.map { entry(it) }
         queue = queue + entries
         player.addMediaItems(entries.map(::item))
+        // Ждали новых — значит, прошлая песня кончилась, пропущена или получила 👎: играем уже следующую
         if (waiting == Waiting.Songs) {
             stopWaiting()
-            if (player.playbackState == Player.STATE_ENDED) player.seekToNextMediaItem()
+            player.seekToNextMediaItem()
             resume()
         }
         changed()
@@ -184,12 +187,11 @@ object Playback : Deck {
     /** `context` — откуда список, `title` — подпись в плеере. Песни с 👎 пропускаем, кроме той, на которую нажали */
     fun play(songs: List<Song>, start: Int = 0, context: String? = null, title: String? = null, isShuffled: Boolean = false) {
         if (songs.isEmpty()) return
-        val chosen = songs.getOrNull(start)
-        val allowed = songs.filterIndexed { index, song -> (index == start && !isShuffled) || Library.isWelcome(song) }.ifEmpty { songs }
-        val entries = allowed.map { entry(it) }
+        val allowed = songs.indices.filter { (it == start && !isShuffled) || Library.isWelcome(songs[it]) }.ifEmpty { songs.indices.toList() }
+        val entries = allowed.map { entry(songs[it]) }
         original = if (isShuffled) entries.map { it.id } else null
         val list = if (isShuffled) entries.shuffled() else entries
-        begin(list, if (isShuffled || chosen == null) 0 else allowed.indexOf(chosen).coerceAtLeast(0), context, title, null)
+        begin(list, if (isShuffled) 0 else allowed.indexOf(start).coerceAtLeast(0), context, title, null)
     }
 
     private fun begin(entries: List<Entry>, start: Int, context: String?, title: String?, source: Endless?, stations: List<LiveStation> = emptyList(), items: List<MediaItem> = entries.map(::item)) {
@@ -475,7 +477,8 @@ object Playback : Deck {
         override fun onMediaItemTransition(item: MediaItem?, reason: Int) = entered(reason)
         override fun onPlayerError(error: PlaybackException) = failed(error)
         override fun onPlaybackStateChanged(state: Int) {
-            if (state == Player.STATE_ENDED && player.playWhenReady && endless != null) waitForSongs()
+            if (state == Player.STATE_ENDED && SleepTimer.isAfterSong) SleepTimer.finish()
+            else if (state == Player.STATE_ENDED && player.playWhenReady && endless != null) waitForSongs()
             if (state == Player.STATE_READY) {
                 failures = 0
                 problem = null
@@ -493,12 +496,12 @@ object Playback : Deck {
 
     private fun entered(reason: Int) {
         val entry = queue.getOrNull(index) ?: return
+        // Песня доиграла — и началась следующая или, на повторе, она же
+        if (lastEntry != null && reason in listOf(Player.MEDIA_ITEM_TRANSITION_REASON_AUTO, Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) && SleepTimer.isAfterSong) SleepTimer.finish()
         if (lastEntry == entry.id) return
-        val isFirst = lastEntry == null
         lastEntry = entry.id
         listened = 0
         air = null
-        if (!isFirst && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && SleepTimer.isAfterSong) SleepTimer.finish()
         if (stations.isNotEmpty()) { changed(); return }
         endless?.songStarted(entry.song)
         endless?.work()
@@ -545,15 +548,20 @@ object Playback : Deck {
     }
 
     private fun failed(error: PlaybackException) {
-        val song = current ?: return
+        val entry = queue.getOrNull(index) ?: return
+        val song = entry.song
         if (stations.isNotEmpty()) {
-            problem = if (Connection.isOnline.value) "«${song.title}» не отвечает — попробуйте другую станцию" else "Нет интернета"
-            changed()
+            failures += 1
+            // Эфир оборвался — подключаемся снова: музыка в фоне не должна замолкать из-за тоннеля или лифта
+            if (!Connection.isOnline.value || failures <= 3) waitForNetwork()
+            else { problem = "«${song.title}» не отвечает — попробуйте другую станцию"; PlaybackService.release(); changed() }
             return
         }
         val sound = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<SoundFailure>().firstOrNull()?.problem
         val isOffline = sound?.isOffline ?: (error.errorCode in 2000..2002)
         Core.log("Не включилась «${song.title}»: ${sound?.message ?: "${error.errorCodeName}: ${error.cause?.message ?: error.message}"}")
+        // Обрыв посреди песни — не повод её пропускать: один раз продолжаем с того же места
+        if (sound == null && !isOffline && retried != entry.id) { retried = entry.id; resume(); return }
         failures += 1
         val limit = if (endless != null) 6 else 3
         when {
@@ -562,6 +570,7 @@ object Playback : Deck {
                 val ready = queue.drop(index + 1).firstOrNull { Downloads.isReady(it.song) }
                 if (ready != null && failures < 3) { val count = failures; jump(ready); failures = count } else waitForNetwork()
             }
+            endless != null && !player.hasNextMediaItem() && sound?.isRefused != true && failures < limit -> waitForSongs()
             sound?.isRefused == true || failures >= limit || !player.hasNextMediaItem() -> {
                 problem = "«${song.title}»: ${sound?.message ?: "не получилось включить"}"
                 PlaybackService.release()
@@ -749,7 +758,9 @@ object SleepTimer {
 
     fun check() {
         val left = (end.value?.takeIf { it > 0 } ?: return) - SystemClock.elapsedRealtime()
-        if (left <= 0) finish() else if (left < 12_000) Playback.player.volume = left / 12_000f
+        // Время вышло, пока музыка стояла на паузе: включили её снова уже после таймера
+        if (left < -60_000) end.value = null
+        else if (left <= 0) finish() else if (left < 12_000) Playback.player.volume = left / 12_000f
     }
 
     fun finish() {

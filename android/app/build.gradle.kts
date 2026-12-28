@@ -54,6 +54,12 @@ android {
         buildConfig = true
     }
 
+    // Звук для проверок один и тот же — и на компьютере, и на эмуляторе
+    sourceSets {
+        named("test") { kotlin.directories.add("src/shared/kotlin") }
+        named("androidTest") { kotlin.directories.add("src/shared/kotlin") }
+    }
+
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {

@@ -1,0 +1,190 @@
+package com.samvel.cloudmusicplayer
+
+import android.net.ConnectivityManager
+import android.os.Looper
+import com.samvel.cloudmusicplayer.core.Core
+import com.samvel.cloudmusicplayer.core.Library
+import com.samvel.cloudmusicplayer.core.LiveStation
+import com.samvel.cloudmusicplayer.core.RadioStations
+import com.samvel.cloudmusicplayer.core.Song
+import com.samvel.cloudmusicplayer.core.StreamFinder
+import com.samvel.cloudmusicplayer.core.key
+import com.samvel.cloudmusicplayer.player.Actions
+import com.samvel.cloudmusicplayer.player.Playback
+import com.samvel.cloudmusicplayer.player.Repeat
+import com.samvel.cloudmusicplayer.player.SleepTimer
+import com.samvel.cloudmusicplayer.player.Waiting
+import java.time.Duration
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/**
+ * Плеер без эмулятора: настоящий ExoPlayer играет мелодии `SoundStand`, время двигаем сами. Радио берёт песни из настоящих каталогов.
+ * `./gradlew :app:testDebugUnitTest --tests '*PlayerTest'`
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+abstract class PlayerTest {
+    protected val stand = SoundStand()
+    private var failed = 0
+    protected val songs = List(8) { Song.youTube("demo%07d".format(it), "Песня ${it + 1}", "Исполнитель ${it + 1}", SoundStand.SECONDS) }
+    protected val state get() = Playback.state.value
+    protected val now get() = "${state.song?.title}, ${Playback.position / 1000} с, ${if (state.isPlaying) "играет" else "стоит"}${if (state.isLoading) ", грузится" else ""}${state.waiting?.let { ", ждёт $it" } ?: ""}${state.problem?.let { ", $it" } ?: ""}"
+
+    protected fun check(name: String, isGood: Boolean, detail: Any = now) { if (!isGood) failed += 1; println((if (isGood) "OK    " else "НЕТ   ") + name + " — $detail") }
+
+    /** Время в приложении идёт, пока мы его двигаем; `Thread.sleep` даёт поработать звуку и сети */
+    protected fun live(seconds: Double, isReady: () -> Boolean = { false }): Boolean {
+        repeat((seconds * 20).toInt()) { if (isReady()) return true; shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50)); Thread.sleep(4) }
+        return isReady()
+    }
+
+    protected fun isSounding(seconds: Double = 15.0): Boolean { val from = Playback.position; return live(seconds) { state.isPlaying && !state.isLoading && Playback.position > from + 500 } }
+
+    protected fun online(isOnline: Boolean) {
+        val manager = app.getSystemService(ConnectivityManager::class.java)
+        val network = manager.activeNetwork ?: return
+        for (callback in shadowOf(manager).networkCallbacks.toList()) if (isOnline) callback.onAvailable(network) else callback.onLost(network)
+    }
+
+    @Before
+    fun start() {
+        StreamFinder.stand = stand::stream
+        Core.prefs.put(Actions.AUTO_DOWNLOAD, "false")
+        Core.prefs.put("region", "ru")
+        Core.prefs.put("musicSearchUnavailableUntil", (Core.now() + 3600_000).toString())
+        online(true)
+    }
+
+    protected fun end() = assertEquals("Не прошло проверок", 0, failed)
+}
+
+class QueueTest : PlayerTest() {
+    @Test
+    fun queue() {
+        Playback.play(songs, 2, "album:1", "Альбом")
+        check("Песня играет", isSounding() && state.song == songs[2])
+        Playback.next()
+        check("Следующая", isSounding() && state.song == songs[3])
+        Playback.previous()
+        check("Назад в начале песни — прошлая", isSounding() && state.song == songs[2])
+
+        val twice = listOf(songs[0], songs[1], songs[0], songs[2])
+        Playback.play(twice, 2)
+        check("Песня стоит в списке дважды — играет та, на которую нажали", isSounding() && state.index == 2 && state.upcoming.map { it.song } == listOf(songs[2]))
+
+        Playback.play(songs, 0)
+        isSounding()
+        Playback.playNext(listOf(songs[6]))
+        check("«Сыграть следующей»", state.upcoming.first().song == songs[6] && state.queue.size == 9)
+        Actions.dislike(songs[0])
+        check("👎 — играет следующая, песня ушла из очереди", isSounding() && state.song == songs[6] && state.queue.none { it.song == songs[0] })
+        Playback.play(songs, 0)
+        check("Песню с 👎 включили сами — играет", isSounding() && state.song == songs[0])
+        Library.undoDislike(songs[0])
+
+        // Обрыв посреди песни: продолжаем её же, а не следующую
+        Playback.play(songs.drop(3), 0)
+        isSounding()
+        Playback.seek(20_000)
+        isSounding()
+        stand.isBroken = true
+        Playback.seek(70_000)
+        live(14.0)
+        println("обрыв: $now")
+        stand.isBroken = false
+        check("После обрыва — та же песня с того же места", live(25.0) { state.isPlaying && !state.isLoading && Playback.position > 70_500 } && state.song == songs[3])
+
+        // Очередь переживает перезапуск
+        live(3.0)
+        val saved = Core.files.read("Queue.json").orEmpty()
+        check("Очередь сохранена", songs[3].title in saved && songs[7].title in saved, "${saved.length} знаков")
+        end()
+    }
+}
+
+class SleepTest : PlayerTest() {
+    @Test
+    fun sleep() {
+        Playback.play(songs, 0)
+        isSounding()
+        SleepTimer.setAfterSong()
+        Playback.seek(97_000)
+        check("Таймер «после этой песни»", live(12.0) { !state.isPlaying } && SleepTimer.until.value == null && state.song == songs[1])
+
+        Playback.play(songs, 0)
+        isSounding()
+        Playback.changeRepeat(); Playback.changeRepeat()
+        SleepTimer.setAfterSong()
+        Playback.seek(97_000)
+        check("То же, когда песня на повторе", state.repeat == Repeat.One && live(12.0) { !state.isPlaying } && SleepTimer.until.value == null)
+        Playback.changeRepeat()
+
+        Playback.play(songs, 7)
+        isSounding()
+        SleepTimer.setAfterSong()
+        Playback.seek(97_000)
+        check("То же на последней песне", live(12.0) { !state.isPlaying } && SleepTimer.until.value == null)
+
+        Playback.play(songs, 0)
+        isSounding()
+        SleepTimer.set(1)
+        check("Таймер на минуту", live(75.0) { !state.isPlaying } && SleepTimer.until.value == null && Playback.player.volume == 1f)
+
+        Playback.toggle()
+        SleepTimer.set(1)
+        live(2.0)
+        Playback.pause()
+        live(200.0)
+        Playback.toggle()
+        check("Таймер вышел на паузе — музыку не глушит", isSounding() && !live(5.0) { !state.isPlaying })
+        end()
+    }
+}
+
+class AirTest : PlayerTest() {
+    @Test
+    fun air() {
+        val stations = listOf(LiveStation("1", "Первая", stand.live), LiveStation("2", "Вторая", stand.live + "2"))
+        Playback.playLive(stations[0], stations)
+        check("Эфир играет", isSounding() && state.isLive)
+        stand.isBroken = true
+        check("Эфир оборвался", live(90.0) { state.waiting == Waiting.Network || state.problem != null })
+        stand.isBroken = false
+        check("И подключился снова сам", isSounding(60.0) && state.station == stations[0])
+        end()
+    }
+}
+
+/** Настоящая станция: песни — из каталогов, звук — со стенда */
+class RadioTest : PlayerTest() {
+    @Test
+    fun radio() {
+        val station = RadioStations.byContext("radio:rrupop")!!
+        Playback.startRadio(station)
+        check("Радио играет", live(40.0) { state.song != null } && isSounding(30.0), "$now, впереди ${state.upcoming.size}")
+        val first = state.song!!
+
+        // Впереди ничего нет, а на песню поставили 👎: ждём новые и продолжаем с них
+        Playback.replaceUpcoming(emptyList(), station.context)
+        Actions.dislike()
+        println("👎 на последней: $now, впереди ${state.upcoming.size}")
+        check("После 👎 на последней песне играет другая", live(60.0) { state.song?.key != first.key && state.isPlaying && !state.isLoading && Playback.position > 500 }, "$now, впереди ${state.upcoming.size}")
+
+        val second = state.song!!
+        Playback.replaceUpcoming(emptyList(), station.context)
+        Playback.next()
+        println("«вперёд» на последней: $now, впереди ${state.upcoming.size}")
+        check("«Вперёд» на последней песне — тоже", live(60.0) { state.song?.key != second.key && state.isPlaying && !state.isLoading && Playback.position > 500 }, "$now, впереди ${state.upcoming.size}")
+
+        val heard = mutableSetOf<String>()
+        repeat(30) { live(6.0) { state.waiting == null && !state.isLoading }; heard += state.song!!.key; Playback.next(); live(0.6) }
+        check("30 раз «вперёд» — музыка не кончилась и не повторилась", heard.size >= 29 && live(20.0) { state.isPlaying && state.waiting == null }, "$now, разных ${heard.size}, впереди ${state.upcoming.size}")
+        end()
+    }
+}

@@ -102,6 +102,15 @@ class SmokeTest {
         say("Готовая сборка, второй запуск: ${launch()}")
         check("После перезапуска станция на месте", sees(By.desc("Играть"), 15) || sees(By.desc("Пауза"), 1))
         shot("94-release-again", 2_500)
+
+        // Приложение закрыто, а на наушниках нажали «играть»
+        device.pressHome()
+        pause(3_000)
+        shell("am kill $APP")
+        pause(1_000)
+        val isClosed = shell("pidof $APP").isBlank()
+        shell("input keyevent 126")
+        check("Кнопка на наушниках включает последнюю музыку", !isOn || wait(25) { isPlaying() }, if (isClosed) "приложение было закрыто" else "приложение ещё жило")
         assertEquals("Не прошло проверок", 0, failed)
     }
 

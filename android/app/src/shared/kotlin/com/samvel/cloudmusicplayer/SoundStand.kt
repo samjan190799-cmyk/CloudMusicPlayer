@@ -20,6 +20,10 @@ class SoundStand {
     val requests = AtomicInteger()
     /** «Интернета нет»: ссылок не даём */
     @Volatile var isOffline = false
+    /** Связь рвётся: на запрос нет ответа */
+    @Volatile var isBroken = false
+    /** Адрес «прямого эфира»: то же самое, но без перемотки и размера */
+    val live = "http://127.0.0.1:${server.localPort}/live"
 
     init { thread(isDaemon = true) { while (true) { val socket = server.accept(); thread(isDaemon = true) { runCatching { socket.use(::serve) } } } } }
 
@@ -35,12 +39,20 @@ class SoundStand {
         val from = range?.substringBefore('-')?.toLongOrNull() ?: 0
         val to = (range?.substringAfter('-')?.toLongOrNull() ?: (SIZE - 1)).coerceAtMost(SIZE - 1)
         requests.incrementAndGet()
+        if (isBroken) return
+        if (id.startsWith("live")) { air(socket); return }
         val bytes = bytes(id, from, to)
         BufferedOutputStream(socket.getOutputStream()).run {
             write("HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nContent-Length: ${bytes.size}\r\nContent-Range: bytes $from-$to/$SIZE\r\nConnection: close\r\n\r\n".toByteArray())
             write(bytes)
             flush()
         }
+    }
+
+    private fun air(socket: Socket) {
+        val output = socket.getOutputStream()
+        output.write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n".toByteArray())
+        for (start in 0 until SIZE step 32_768) { if (isBroken) return; output.write(bytes("live", start, (start + 32_767).coerceAtMost(SIZE - 1))); output.flush(); Thread.sleep(20) }
     }
 
     private fun bytes(id: String, from: Long, to: Long): ByteArray {
