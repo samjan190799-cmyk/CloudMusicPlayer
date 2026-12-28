@@ -701,7 +701,7 @@ class WalkTest {
 
         val asked = ask("link/start", """{"device":{"name":"Другое устройство","kind":"car","key":"walk"}}""")
         val claim = """{"code":"${asked["code"].str}","secret":"${asked["secret"].str}"}"""
-        shell("am start -a android.intent.action.VIEW -d cloudplayer://link?code=${asked["code"].str}")
+        shell("am start -a android.intent.action.VIEW -d cloudplayer-link://connect?code=${asked["code"].str}")
         check("Ссылка с кодом спрашивает, подключать ли", wait(20) { spot("Подключить") != null })
         shot("92-account-ask", 500)
         press("Подключить")

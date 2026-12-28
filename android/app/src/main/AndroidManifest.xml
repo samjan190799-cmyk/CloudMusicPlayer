@@ -40,11 +40,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- Кнопка на странице сервера: приложение спрашивает «Подключить это устройство?». Свои ссылки cloudplayer://
+                 сюда не добавлять: чужой сайт мог бы включать музыку -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="cloudplayer" />
+                <data android:scheme="cloudplayer-link" android:host="connect" />
             </intent-filter>
             <!-- Камеру навели на QR-код с экрана машины: страница сервера открывается сразу в приложении -->
             <intent-filter android:autoVerify="true">

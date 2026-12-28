@@ -71,9 +71,9 @@ class AccountTest {
             SoundFinder.load()
             Account.me = { Account.Me(name, kind, "ключ $name") }
             Account.downloads = { downloaded }
+            Disk.isFrozen = false
             Account.load()
             runBlocking { Account.ready() }
-            Disk.isFrozen = false
             held = this
         }
 
@@ -126,13 +126,13 @@ class AccountTest {
             assertEquals("Планшет", Account.state.value.devices.single { it.isThis }.name)
             assertNull(Account.rename(Account.state.value.devices.single { it.isThis }, "Кухня"))
             assertEquals(listOf("bad guy"), names(Library.favorites.value))
-            Account.signOut(keeps = true)
+            assertNull(Account.signOut(keeps = true))
             assertFalse(Account.isIn)
             assertEquals(1, Library.favorites.value.size)
             assertNull(files().read("Shared.json"))
         }
         other.signIn()
-        other { Account.signOut(keeps = false); assertEquals(0, Library.favorites.value.size) }
+        other { assertNull(Account.signOut(keeps = false)); assertEquals(0, Library.favorites.value.size) }
         // Ушёл с одного телефона — на другом всё на месте
         phone.sync()
         phone {
@@ -298,6 +298,8 @@ class AccountTest {
                 // Человек успел поставить ♥ до сверки, а плейлист удалил сам
                 Library.addFavorites(listOf(song(if (damage == null) 20 else 21)))
             }
+            // Связи ещё не было, а приложение открыли снова: файл уже есть, но в нём только новый ♥
+            if (damage == null) { car.save(); held = null; car.open() }
             car.sync()
             car { assertEquals(if (damage == null) 14 else 13, Library.favorites.value.size) }
         }
@@ -367,6 +369,40 @@ class AccountTest {
         car.sync(); phone.sync()
         car { assertNull(Account.state.value.problem); assertTrue(Account.state.value.at > 0) }
         phone { assertEquals(2, Library.favorites.value.size) }
+    }
+
+    @Test fun `нет связи — убрать песни и выйти нельзя, иначе новые пропали бы везде`() {
+        val (phone, car) = two { Library.addFavorites(listOf(apple)) }
+        val address = Account.server
+        car {
+            Account.server = "http://127.0.0.1:1"
+            Library.addFavorites(listOf(video))
+            assertEquals("Сначала нужно отправить последние изменения. Нет связи с сервером. Проверьте интернет", Account.signOut(keeps = false))
+            assertTrue(Account.isIn && Library.favorites.value.size == 2)
+            // Песни остаются здесь — тогда выйти можно и без связи
+            Account.server = address
+            assertNull(Account.signOut(keeps = false))
+            assertTrue(!Account.isIn && Library.favorites.value.isEmpty())
+        }
+        phone.sync()
+        phone { assertEquals("♥ из машины не пропал", 2, Library.favorites.value.size); assertEquals(1, Account.state.value.devices.size) }
+        phone {
+            Account.server = "http://127.0.0.1:1"
+            assertNull(Account.signOut(keeps = true))
+            assertTrue(!Account.isIn && Library.favorites.value.size == 2)
+            Account.server = address
+        }
+    }
+
+    @Test fun `устройство отключили, а на нём нажали «Выйти и убрать песни» — песни остаются`() {
+        val (phone, car) = two { Library.addFavorites(listOf(apple)) }
+        car { Library.addFavorites(listOf(video)) }
+        phone.sync()
+        phone { assertNull(Account.remove(Account.state.value.devices.single { it.name == "Магнитола" })) }
+        car {
+            assertEquals("Это устройство отключено от аккаунта. Войдите снова", Account.signOut(keeps = false))
+            assertTrue(!Account.isIn && Library.favorites.value.size == 2)
+        }
     }
 
     @Test fun `большая медиатека`() {

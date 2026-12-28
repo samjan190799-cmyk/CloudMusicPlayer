@@ -87,7 +87,11 @@ class EntranceTest : Entrance() {
         // Магнитола показала код, его навели камерой телефона: ссылка открывает подтверждение
         val asked = server.ask("link/start", """{"device":$car}""")
         val code = asked["code"].str!!
-        screen.newIntent(Intent(Intent.ACTION_VIEW, Uri.parse("cloudplayer://link?code=$code")))
+        val button = Intent(Intent.ACTION_VIEW, Uri.parse("cloudplayer-link://connect?code=$code")).setPackage(app.packageName)
+        assertEquals(listOf(MainActivity::class.java.name), app.packageManager.queryIntentActivities(button, 0).map { it.activityInfo.name })
+        // Своими ссылками чужой сайт воспользоваться не может
+        assertEquals(0, app.packageManager.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse("cloudplayer://wave")).setPackage(app.packageName), 0).size)
+        screen.newIntent(button)
         until("чьё это устройство") { "Подключить «Магнитола»?" in words() }
         shot("connect-ask", 300)
         assertEquals("Пока не разрешили, машина ждёт", false, server.ask("link/claim", """{"code":"$code","secret":"${asked["secret"].str}"}""")["isReady"].bool)

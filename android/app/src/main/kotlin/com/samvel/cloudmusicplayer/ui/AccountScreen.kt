@@ -391,9 +391,11 @@ private fun changePassword() {
 
 private fun askToSignOut() {
     Nav.sheet = Sheet.Menu("Выйти из аккаунта? На других устройствах всё останется", listOf(
-        Sheet.Row("Выйти, а песни оставить здесь", R.drawable.ic_logout) { ask("Вы вышли") { Account.signOut(keeps = true); null } },
+        Sheet.Row("Выйти, а песни оставить здесь", R.drawable.ic_logout) { ask("Вы вышли") { Account.signOut(keeps = true) } },
         Sheet.Row("Выйти и убрать песни с этого устройства", R.drawable.ic_trash, isDanger = true) {
-            ask("Вы вышли, песен здесь больше нет") { Account.signOut(keeps = false); Downloads.delete(Downloads.done.value.map { it.song }); null }
+            ask("Вы вышли, песен здесь больше нет") {
+                Account.signOut(keeps = false).also { problem -> if (problem == null) Downloads.delete(Downloads.done.value.map { it.song }) }
+            }
         },
     ))
 }

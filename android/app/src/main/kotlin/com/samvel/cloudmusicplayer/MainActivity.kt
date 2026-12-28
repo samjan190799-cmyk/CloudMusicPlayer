@@ -58,14 +58,13 @@ class MainActivity : ComponentActivity() {
             "favorites" -> Actions.playFavorites()
             "search" -> Nav.search("")
             "assistant" -> Nav.select(Tab.Assistant)
-            "link" -> Nav.connect(intent.data?.getQueryParameter("code"))
         }
-        // Код с экрана машины навели камерой: ссылка на страницу сервера открывается сразу в приложении
-        if (intent.data?.scheme == "https") Nav.connect(intent.data?.getQueryParameter("code"))
+        // Код с экрана машины навели камерой: страница сервера открывается сразу в приложении или по кнопке на ней
+        if (intent.data?.scheme in listOf("https", "cloudplayer-link")) Nav.connect(intent.data?.getQueryParameter("code"))
     }
 
     companion object {
-        /** `link` — что открыть: player, downloads, wave, favorites, search, assistant, link?code=… */
+        /** `link` — что открыть: player, downloads, wave, favorites, search, assistant */
         fun open(context: Context, link: String): Intent = Intent(Intent.ACTION_VIEW, "cloudplayer://$link".toUri(), context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         fun openPlayer(context: Context) = open(context, "player")
         fun openDownloads(context: Context) = open(context, "downloads")

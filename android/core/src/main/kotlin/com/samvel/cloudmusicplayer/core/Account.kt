@@ -72,6 +72,8 @@ object Account {
         val devices: List<SharedDevice> = emptyList(),
         val songs: Map<String, List<SharedSong>> = emptyMap(),
         val albumSongs: Map<String, List<SharedSong>> = emptyMap(),
+        /** Разделы, чьи файлы пропали с телефона: ждём, пока их вернёт сервер, а не удаляем эти песни на всех устройствах */
+        val lost: Set<Part> = emptySet(),
         val at: Long = 0,
     )
 
@@ -84,8 +86,6 @@ object Account {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + Core.safety)
     private val lock = Mutex()
     @Volatile private var memory = Memory()
-    /** Разделы, чьи файлы пропали с телефона: ждём, пока их вернёт сервер, а не удаляем эти песни на всех устройствах */
-    @Volatile private var lost: Set<Part> = emptySet()
     private val token: String? get() = Core.prefs.get(TOKEN)
 
     /** После `Library.load()`. Память о сверке у большой медиатеки — мегабайты: читаем её, не задерживая открытие */
@@ -94,9 +94,14 @@ object Account {
         states.value = State(Core.prefs.get(LOGIN).takeIf { isIn })
         val unread = Library.unread
         loading = scope.launch {
-            memory = Core.files.read(FILE)?.let { text -> runCatching { json.decodeFromString(Memory.serializer(), text) }.getOrNull() } ?: Memory()
-            lost = memory.shown.filled intersect unread
-            if (lost.isNotEmpty()) Core.log("Аккаунт: не прочитались $lost — вернём с сервера")
+            val saved = Core.files.read(FILE)?.let { text -> runCatching { json.decodeFromString(Memory.serializer(), text) }.getOrNull() } ?: Memory()
+            val lost = (saved.shown.filled intersect unread) - saved.lost
+            memory = saved
+            if (lost.isNotEmpty()) {
+                Core.log("Аккаунт: не прочитались $lost — вернём с сервера")
+                // Записываем сразу: до связи с сервером приложение могут открыть ещё не раз, а новый ♥ уже создаст файл заново
+                keep(saved.copy(lost = saved.lost + lost))
+            }
             if (isIn) show()
         }
     }
@@ -159,7 +164,6 @@ object Account {
         ready()
         val token = answer["token"].str ?: return@withLock
         // Прошлый аккаунт этому не указ: всё, что есть на устройстве, добавится к новому
-        lost = emptySet()
         keep(Memory())
         Core.prefs.put(TOKEN, token)
         Core.prefs.put(LOGIN, answer["login"].str)
@@ -168,11 +172,24 @@ object Account {
         syncSoon(0)
     }
 
-    /** `keeps` — оставить ♥, плейлисты и остальное на этом устройстве. Скачанные файлы остаются в любом случае */
-    suspend fun signOut(keeps: Boolean): Unit = lock.withLock {
-        // Не дошло до сервера — не страшно: устройство можно отключить с любого другого
-        if (isIn) ask("signout", isIn = true)
-        forget(keeps)
+    /**
+     * `keeps` — оставить ♥, плейлисты и остальное на этом устройстве. Скачанные файлы остаются в любом случае.
+     * null — вышли, иначе — что сказать человеку
+     */
+    suspend fun signOut(keeps: Boolean): String? = withContext(Dispatchers.Default) {
+        ready()
+        lock.withLock {
+            if (!keeps && isIn) {
+                // Здесь песен не останется, поэтому сначала всё новое должно дойти до сервера
+                exchange()?.let { return@withLock "Сначала нужно отправить последние изменения. $it" }
+                // Пока вы здесь, устройство отключили с другого: песни остаются
+                if (!isIn) return@withLock state.value.problem
+            }
+            // Не дошло до сервера — не страшно: устройство можно отключить с любого другого
+            if (isIn) ask("signout", isIn = true)
+            forget(keeps)
+            null
+        }
     }
 
     suspend fun delete(keeps: Boolean): String? = lock.withLock {
@@ -239,7 +256,7 @@ object Account {
     internal fun changesForTests() = changes()
 
     private fun changes(): Changes {
-        return Changes.between(memory.shown, show(Library.contents, memory.shown.favorites.mapValues { it.value.at ?: 0 }), lost)
+        return Changes.between(memory.shown, show(Library.contents, memory.shown.favorites.mapValues { it.value.at ?: 0 }), memory.lost)
     }
 
     /** true — всё совпало */
@@ -270,13 +287,13 @@ object Account {
             val answer = ask("sync", buildJsonObject {
                 put("have", known.have)
                 put("now", Core.now())
-                put("wantsAll", wantsAll || lost.isNotEmpty())
-                put("changes", json.encodeToJsonElement(Changes.serializer(), Changes.between(known.shown, shown, lost)))
+                put("wantsAll", wantsAll || known.lost.isNotEmpty())
+                put("changes", json.encodeToJsonElement(Changes.serializer(), Changes.between(known.shown, shown, known.lost)))
             }, isIn = true)
             when (answer.code) {
                 SIGNED_OUT -> { forget(keeps = true); states.value = State(problem = answer.problem); return null }
                 // На сервере медиатеки больше нет — отправляем свою целиком
-                "start_over" -> { lost = emptySet(); keep(Memory(devices = known.devices, songs = known.songs)); return@repeat }
+                "start_over" -> { keep(Memory(devices = known.devices, songs = known.songs)); return@repeat }
             }
             if (!answer.isOk) return answer.problem
             val etag = answer.json["etag"].str ?: return "Сервер ответил непонятно. Попробуйте позже"
@@ -293,12 +310,12 @@ object Account {
             }
             val arrived = Arrival(library, was, shown)
             val busy = Library.replace(was, arrived.contents)
-            lost = lost intersect busy
             keep(Memory(
                 // Пока шёл запрос, человек что-то поменял: это уйдёт следующим кругом, и всё придёт ещё раз
                 have = if (busy.isEmpty()) etag else known.have,
                 shown = arrived.shown(busy), devices = devices, songs = library.songs,
                 albumSongs = library.albums.mapNotNull { album -> album.songs?.let { album.id to it } }.toMap(),
+                lost = known.lost intersect busy,
                 at = if (busy.isEmpty()) Core.now() else known.at,
             ))
             if (busy.isEmpty()) return null
