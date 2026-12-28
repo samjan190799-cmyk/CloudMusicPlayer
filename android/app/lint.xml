@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- Почти весь ExoPlayer до сих пор помечен «может измениться»: версия закреплена в libs.versions.toml, поэтому это не страшно -->
+    <issue id="UnsafeOptInUsageError">
+        <option name="opt-in" value="androidx.media3.common.util.UnstableApi" />
+    </issue>
+    <!-- Свойства только для новых Android старые просто не читают -->
+    <issue id="UnusedAttribute" severity="ignore" />
+    <!-- Порядок параметров — дело вкуса, библиотеку мы не выпускаем -->
+    <issue id="ModifierParameter" severity="ignore" />
+    <issue id="ModifierFactoryExtensionFunction" severity="ignore" />
+    <issue id="NestedWeights" severity="ignore" />
+    <issue id="UseKtx" severity="ignore" />
+    <!-- Нам нужно ровно свободное место, а не то, что система могла бы освободить -->
+    <issue id="UsableSpace" severity="ignore" />
+    <!-- Шторка и наушники обращаются к плееру через эту службу, она обязана быть открытой -->
+    <issue id="ExportedService" severity="ignore" />
+</lint>

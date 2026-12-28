@@ -207,7 +207,8 @@ object Playback : Deck {
         val kept = entries.map { it.id }.toSet()
         SongSource.songs.keys.removeAll { it !in kept }
         queue = entries
-        if (source != null || stations.isNotEmpty()) player.repeatMode = if (stations.isEmpty()) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ALL
+        // Станции эфира листаются по кругу, у радио повтора нет, а у обычного списка — тот, что выбрали
+        player.repeatMode = if (stations.isNotEmpty()) Player.REPEAT_MODE_ALL else if (source != null) Player.REPEAT_MODE_OFF else ownRepeat
         player.setMediaItems(items, start, 0)
         resume()
         changed()
@@ -389,13 +390,16 @@ object Playback : Deck {
         }
     }
 
+    private var ownRepeat = Player.REPEAT_MODE_OFF
+
     fun changeRepeat() {
         if (endless != null || stations.isNotEmpty()) return
-        player.repeatMode = when (player.repeatMode) {
+        ownRepeat = when (player.repeatMode) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
         }
+        player.repeatMode = ownRepeat
         changed()
     }
 
@@ -680,7 +684,7 @@ object Playback : Deck {
         val kept = queue.drop(from).take(600)
         val saved = SavedQueue(
             if (stations.isEmpty()) kept.map { it.song } else emptyList(), kept.indices.filter { kept[it].isByHand }, index - from, position, context, title,
-            player.repeatMode, stations.getOrNull(index),
+            ownRepeat, stations.getOrNull(index),
         )
         scope.launch(Dispatchers.IO) { Core.files.write(FILE, json.encodeToString(SavedQueue.serializer(), saved)) }
     }
@@ -701,7 +705,8 @@ object Playback : Deck {
             queue = saved.songs.mapIndexed { index, song -> entry(song, index in hand) }
             context = saved.context
             title = saved.title
-            player.repeatMode = saved.repeat
+            ownRepeat = saved.repeat
+            if (RadioStations.byContext(saved.context ?: "") == null && saved.context != Wave.CONTEXT) player.repeatMode = ownRepeat
             val start = saved.index.coerceIn(0, queue.lastIndex)
             player.setMediaItems(queue.map(::item), start, saved.position)
             val station = saved.context?.let(RadioStations::byContext)

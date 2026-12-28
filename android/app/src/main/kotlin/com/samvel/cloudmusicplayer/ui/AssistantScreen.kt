@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -180,7 +181,7 @@ private fun ChatSong(number: Int, song: com.samvel.cloudmusicplayer.core.Song, o
 @Composable
 fun MemoryPage() {
     val notes by Library.notes.flow.collectAsState()
-    var version by remember { mutableStateOf(0) }
+    var version by remember { mutableIntStateOf(0) }
     val stations = remember(version, Live.playing.entry?.id) { AssistantPrompt.stations() }
     val all = remember { RadioStations.genres + RadioStations.moods }
     val out = remember(Live.dislikes, notes) { AssistantPrompt.artistsOut() }

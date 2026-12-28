@@ -232,8 +232,12 @@ object StreamFinder {
     fun known(videoId: String): Stream? = kept[videoId]?.takeIf { Core.now() - it.at < KEEP }?.stream
     fun forget(videoId: String) { kept.remove(videoId) }
 
+    /** В проверках звук отдаёт свой сервер: серверам GitHub YouTube его почти всегда не даёт */
+    var stand: ((videoId: String) -> Stream?)? = null
+
     /** На один ролик — один запрос, сколько бы мест его ни ждали */
     suspend fun stream(videoId: String): Stream? {
+        stand?.let { return it(videoId) }
         known(videoId)?.let { return it }
         return requests.getOrPut(videoId) {
             scope.async {

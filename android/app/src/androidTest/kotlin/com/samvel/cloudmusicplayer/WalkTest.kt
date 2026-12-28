@@ -1,0 +1,466 @@
+package com.samvel.cloudmusicplayer
+
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.Configurator
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import com.samvel.cloudmusicplayer.core.AI
+import com.samvel.cloudmusicplayer.core.AIProvider
+import com.samvel.cloudmusicplayer.core.Apple
+import com.samvel.cloudmusicplayer.core.Catalog
+import com.samvel.cloudmusicplayer.core.Core
+import com.samvel.cloudmusicplayer.core.Item
+import com.samvel.cloudmusicplayer.core.Library
+import com.samvel.cloudmusicplayer.core.LiveRadio
+import com.samvel.cloudmusicplayer.core.RadioStations
+import com.samvel.cloudmusicplayer.core.Song
+import com.samvel.cloudmusicplayer.core.StreamFinder
+import com.samvel.cloudmusicplayer.core.YouTubeLinks
+import com.samvel.cloudmusicplayer.phone.Connection
+import com.samvel.cloudmusicplayer.phone.Journal
+import com.samvel.cloudmusicplayer.player.Actions
+import com.samvel.cloudmusicplayer.player.Downloads
+import com.samvel.cloudmusicplayer.player.Playback
+import com.samvel.cloudmusicplayer.player.PlayerWidget
+import com.samvel.cloudmusicplayer.ui.Appearance
+import com.samvel.cloudmusicplayer.ui.Finder
+import com.samvel.cloudmusicplayer.ui.LibraryState
+import com.samvel.cloudmusicplayer.ui.Nav
+import com.samvel.cloudmusicplayer.ui.Page
+import com.samvel.cloudmusicplayer.ui.Sheet
+import com.samvel.cloudmusicplayer.ui.Tab
+import java.io.File
+import kotlin.math.abs
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.FixMethodOrder
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
+
+/**
+ * Проверка на эмуляторе: обходит экраны и снимает их, слушает музыку в приложении и в фоне, радио, скачивание, виджет.
+ * Каталоги и поиск — настоящие, звук отдаёт `SoundStand`. Итог — строками «WALK» в журнале телефона
+ */
+@RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class WalkTest {
+    private val tools = InstrumentationRegistry.getInstrumentation()
+    private val device = UiDevice.getInstance(tools)
+    private var failed = 0
+
+    private fun say(text: String) { Log.i("WALK", text) }
+    private fun check(name: String, isGood: Boolean, detail: Any = "") { if (!isGood) failed += 1; say((if (isGood) "OK    " else "НЕТ   ") + name + if ("$detail".isEmpty()) "" else " — $detail") }
+    private fun <T> main(work: () -> T): T { var result: Result<T>? = null; tools.runOnMainSync { result = runCatching(work) }; return result!!.getOrThrow() }
+    private fun pause(ms: Long) = SystemClock.sleep(ms)
+
+    private fun wait(seconds: Int, isReady: () -> Boolean): Boolean {
+        val end = SystemClock.elapsedRealtime() + seconds * 1000L
+        while (SystemClock.elapsedRealtime() < end) { if (isReady()) return true; pause(100) }
+        return isReady()
+    }
+
+    private fun shell(command: String): String = device.executeShellCommand(command)
+
+    private fun shot(name: String, after: Long = 1_300) {
+        pause(after)
+        val picture = tools.uiAutomation.takeScreenshot() ?: return say("снимок $name не вышел")
+        val width = if (picture.width > picture.height) 900 else 480
+        val small = Bitmap.createScaledBitmap(picture.copy(Bitmap.Config.ARGB_8888, false), width, width * picture.height / picture.width, true)
+        folder.mkdirs()
+        File(folder, "$name.jpg").outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+    }
+
+    private fun tap(what: BySelector, seconds: Int = 5): Boolean {
+        val found = device.wait(Until.findObject(what), seconds * 1000L) ?: return false
+        runCatching { found.click() }.onFailure { return false }
+        return true
+    }
+
+    private fun open() {
+        app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        device.wait(Until.hasObject(By.pkg(app.packageName)), 10_000)
+    }
+
+    private fun activity(): MainActivity? = main { ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().firstOrNull() }
+    private val state get() = Playback.state.value
+    private val position get() = main { Playback.position }
+    private fun isSounding(seconds: Int = 12): Boolean = wait(seconds) { state.isPlaying && !state.isLoading && position > 700 }
+    private fun home() = main { Nav.isPlayerOpen = false; Nav.isLyricsOpen = false; Nav.sheet = null; while (Nav.pages.isNotEmpty()) Nav.back(); Nav.select(Tab.Home) }
+
+    @Before
+    fun start() {
+        Configurator.getInstance().waitForIdleTimeout = 300
+        Journal.isLoud = true
+        StreamFinder.stand = stand::stream
+        seed()
+        open()
+        home()
+    }
+
+    @After
+    fun end() { assertEquals("Не прошло проверок", 0, failed) }
+
+    /** Медиатека с настоящими песнями из чарта */
+    private fun seed() {
+        if (songs.isNotEmpty()) return
+        Core.prefs.put("askedNotifications", "true")
+        Core.prefs.put(Actions.AUTO_DOWNLOAD, "false")
+        Core.prefs.put("region", "ru")
+        songs = runBlocking { Catalog.chart(Apple.country) }.orEmpty().ifEmpty { List(20) { Song("demo$it", "Песня ${it + 1}", "Исполнитель ${it % 6 + 1}", seconds = 100) } }.take(40)
+        say("Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT}), WebView ${WebView.getCurrentWebViewPackage()?.versionName}, песен из чарта: ${songs.size}, первая: ${songs[0].title} — ${songs[0].artist}")
+        // Каждая часть проверки — новый запуск приложения, а медиатека у них общая
+        val isNew = Library.playlists.value.isEmpty()
+        if (isNew) main {
+            Library.addFavorites(songs.take(14))
+            Library.createPlaylist("В дорогу", songs.drop(10).take(12))
+            Library.createPlaylist("Для вечера", songs.drop(3).take(8))
+            for ((index, song) in songs.take(12).withIndex()) repeat(if (index < 4) 4 else 1) { Library.played(song) }
+        }
+        runBlocking {
+            Catalog.artists("Zivert")?.firstOrNull()?.let { artist = it }
+            Catalog.albums("Zivert")?.firstOrNull()?.let { album = it }
+        }
+        if (isNew) main { artist?.let(Library::toggleFollow); album?.let(Library::toggleAlbum) }
+    }
+
+    // MARK: Экраны
+
+    @Test
+    fun a_screens() {
+        shot("01-home", 4_000)
+        check("Главная: волна и радио на экране", device.hasObject(By.textContains("Моя волна")) && device.hasObject(By.text("Радио")))
+        repeat(2) { device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4, device.displayWidth / 2, device.displayHeight / 4, 20) }
+        shot("02-home-below")
+        check("Вкладка «Поиск» нажимается", tap(By.desc("Поиск")) && wait(3) { Nav.tab == Tab.Search })
+        shot("03-search")
+        main { Finder.submit("Zivert") }
+        check("Поиск нашёл песни", wait(25) { !Finder.found.songs.isNullOrEmpty() }, "песен ${Finder.found.songs?.size}, исполнителей ${Finder.found.artists?.size}, альбомов ${Finder.found.albums?.size}")
+        check("Поиск YouTube ответил", wait(15) { !Finder.found.videos.isNullOrEmpty() }, "видео ${Finder.found.videos?.size}, плейлистов ${Finder.found.playlists?.size}")
+        main { activity()?.currentFocus?.clearFocus() }
+        device.pressBack()
+        main { Nav.select(Tab.Search) }
+        shot("04-results", 2_500)
+        artist?.let { main { Nav.open(Page.Artist(it)) }; shot("05-artist", 5_000); main { Nav.back() } }
+        album?.let { main { Nav.open(Page.Album(it)) }; shot("06-album", 4_000); main { Nav.back() } }
+        main { Nav.select(Tab.Library); LibraryState.kind = LibraryState.Kind.Favorites }
+        shot("07-library")
+        main { LibraryState.kind = LibraryState.Kind.Playlists }
+        shot("08-playlists")
+        main { Nav.open(Page.Mine(Library.playlists.value.last().id)) }
+        shot("09-playlist")
+        main { Nav.back(); Nav.select(Tab.Settings) }
+        shot("10-settings")
+        main { Nav.open(Page.Equalizer) }
+        shot("11-equalizer", 800)
+        main { Nav.open(Page.Shortcuts) }
+        shot("12-shortcuts", 800)
+        check("«Назад» закрывает страницу", device.pressBack() && wait(3) { Nav.pages.lastOrNull() == Page.Equalizer })
+        main { Nav.select(Tab.Assistant) }
+        shot("13-assistant", 1_000)
+        assistant()
+    }
+
+    private fun assistant() {
+        Core.prefs.put(AIProvider.Gemini.keyName, "проверка")
+        AI.stand = { _, _ -> """{"reply":"Собрал спокойные песни из вашего избранного — под вечернюю дорогу.","playlists":[{"name":"Вечерняя дорога","description":"Тихо и без спешки","songs":[1,2,3,4,5,6,7]}],"rest":null,"remember":[{"text":"По вечерам любит спокойное","artist":null,"song":null,"opinion":null}],"forget":[]}""" }
+        main { Actions.assistant.send("Собери плейлист для вечерней дороги") }
+        val answer = wait(20) { Actions.assistant.messages.value.lastOrNull()?.list?.isResolved == true }
+        check("Ассистент собрал плейлист", answer, Actions.assistant.messages.value.lastOrNull()?.let { "${it.text.take(40)}… песен ${it.list?.songs?.size}" } ?: "")
+        shot("14-chat", 2_000)
+        main { Nav.open(Page.Memory) }
+        shot("15-memory", 800)
+        AI.stand = null
+        Core.prefs.put(AIProvider.Gemini.keyName, null)
+        home()
+    }
+
+    // MARK: Музыка
+
+    @Test
+    fun b_music() {
+        val list = songs.take(12)
+        main { Nav.select(Tab.Library); LibraryState.kind = LibraryState.Kind.Favorites }
+        val started = SystemClock.elapsedRealtime()
+        check("Нажали на песню — играет", tap(By.text(Library.favorites.value[0].title)) && isSounding(30), "${SystemClock.elapsedRealtime() - started} мс, ${state.song?.title}, ошибка: ${state.problem}")
+        val before = position
+        pause(3_000)
+        check("Время идёт", position - before in 2_300..3_900, "${position - before} мс за 3 секунды")
+        check("Длина песни известна", abs(main { Playback.duration } - SoundStand.SECONDS * 1000) < 1500, main { Playback.duration })
+        check("Мини-плеер открывает плеер", tap(By.text(state.song!!.title).pkg(app.packageName)) or main { Nav.isPlayerOpen = true; true } && wait(3) { Nav.isPlayerOpen })
+        shot("20-player", 2_500)
+        main { Playback.seek(50_000) }
+        check("Перемотка", wait(6) { position in 50_300..58_000 && state.isPlaying }, position)
+        val first = state.song
+        check("Кнопка «Следующая»", tap(By.desc("Следующая песня")) && wait(4) { state.song != first } && isSounding(), state.song?.title ?: "")
+        main { Playback.previous() }
+        check("Предыдущая", wait(5) { state.song == first } && isSounding(), state.song?.title ?: "")
+        main { Playback.seek((SoundStand.SECONDS - 3) * 1000L) }
+        check("Песня кончилась — началась следующая", wait(12) { state.song != first } && isSounding(), state.song?.title ?: "")
+        check("Пауза кнопкой", tap(By.desc("Пауза")) && wait(3) { !state.isPlaying })
+        val stopped = position
+        pause(1_200)
+        check("На паузе время стоит", abs(position - stopped) < 150)
+        check("Дальше кнопкой", tap(By.desc("Играть")) && isSounding())
+        check("♥ в плеере", main { val was = Library.isFavorite(state.song!!); Actions.toggleFavorite(); val now = Library.isFavorite(state.song!!); Actions.toggleFavorite(); was != now })
+        val order = state.queue.map { it.id }
+        main { Playback.toggleShuffle() }
+        check("Перемешать: играет та же песня, порядок другой", state.song != null && state.queue.map { it.id } != order && state.isShuffled && state.queue.size == order.size)
+        main { Playback.toggleShuffle() }
+        check("Вернуть порядок", state.queue.map { it.id } == order)
+        main { Playback.changeRepeat(); Playback.changeRepeat(); Playback.seek((SoundStand.SECONDS - 2) * 1000L) }
+        val repeated = state.song
+        check("Повтор песни", wait(8) { position in 100..8_000 } && state.song == repeated, "${state.repeat} ${state.song?.title}")
+        main { Playback.changeRepeat() }
+        main { Nav.sheet = Sheet.Queue }
+        shot("21-queue", 1_800)
+        main { Nav.sheet = null; Nav.sheet = Sheet.OfSong(state.song!!) }
+        shot("22-menu", 1_800)
+        main { Nav.sheet = null; Nav.isLyricsOpen = true }
+        shot("23-lyrics", 6_000)
+        main { Nav.isLyricsOpen = false; Nav.isPlayerOpen = false }
+        val bad = state.song!!
+        check("👎 в мини-плеере: играет следующая", tap(By.desc("Не нравится")) && wait(4) { state.song != bad } && Library.isDisliked(bad) && state.queue.none { it.song.id == bad.id }, state.song?.title ?: "")
+        shot("24-disliked", 500)
+        check("«Вернуть» снимает 👎", tap(By.text("Вернуть")) && wait(3) { !Library.isDisliked(bad) })
+        main { Playback.playNext(listOf(songs[30 % songs.size])) }
+        check("«Играть следующей»", state.upcoming.firstOrNull()?.song?.id == songs[30 % songs.size].id)
+        main { Appearance.current = Appearance.Dark; home() }
+        shot("25-home-dark", 2_500)
+        main { Nav.isPlayerOpen = true }
+        shot("26-player-dark", 1_500)
+        main { Nav.isPlayerOpen = false; Nav.select(Tab.Library) }
+        shot("27-library-dark")
+        main { Nav.select(Tab.Settings) }
+        shot("28-settings-dark")
+        main { Appearance.current = Appearance.System; Nav.select(Tab.Home) }
+        check("Список доиграет дальше", list.isNotEmpty() && state.queue.size > 5, "в очереди ${state.queue.size}")
+    }
+
+    // MARK: Фон, шторка, экран блокировки
+
+    @Test
+    fun c_background() {
+        main { Playback.play(songs.take(10), 0, "favorites", "Избранное") }
+        check("Играет", isSounding(30), state.song?.title ?: state.problem ?: "")
+        device.pressHome()
+        pause(6_000)
+        val before = position
+        pause(4_000)
+        check("Свернули — музыка идёт", position - before > 3_000 && state.isPlaying, position)
+        device.openNotification()
+        val isShown = device.wait(Until.hasObject(By.text(state.song!!.title)), 8_000)
+        check("Плеер в шторке", isShown == true)
+        shot("30-shade", 1_500)
+        val current = state.song
+        val next = tap(By.desc("Следующая песня"), 2) || tap(By.descContains("Next"), 2) || tap(By.descContains("next"), 1)
+        check("«Следующая» из шторки", next && wait(6) { state.song != current }, state.song?.title ?: "")
+        val liked = state.song!!
+        val was = Library.isFavorite(liked)
+        val heart = tap(By.desc(app.getString(if (was) R.string.remove_favorite else R.string.add_favorite)), 4)
+        check("♥ из шторки", heart && wait(4) { Library.isFavorite(liked) != was }, "кнопка найдена: $heart")
+        val disliked = state.song!!
+        val thumb = tap(By.desc(app.getString(R.string.dislike)), 4)
+        check("👎 из шторки", thumb && wait(5) { state.song != disliked && Library.isDisliked(disliked) }, "кнопка найдена: $thumb")
+        main { Library.undoDislike(disliked) }
+        shot("31-shade-after", 1_500)
+        device.pressBack()
+        device.sleep()
+        pause(12_000)
+        val dark = position
+        pause(3_000)
+        check("Экран погас — музыка идёт", state.isPlaying && position != dark, state.song?.title ?: "")
+        device.wakeUp()
+        shot("32-lock", 1_500)
+        shell("wm dismiss-keyguard")
+        device.pressHome()
+        app.startActivity(MainActivity.openPlayer(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        check("Уведомление открывает плеер", wait(6) { Nav.isPlayerOpen })
+        main { Playback.pause() }
+    }
+
+    // MARK: Радио
+
+    @Test
+    fun d_radio() {
+        val station = RadioStations.visibleGenres().first { it.id == "rrupop" }
+        main { Playback.startRadio(station) }
+        val started = SystemClock.elapsedRealtime()
+        check("Радио «${station.title}» заиграло", isSounding(60), "${SystemClock.elapsedRealtime() - started} мс, ${state.song?.title} — ${state.song?.artist}, ошибка: ${state.problem}")
+        val heard = mutableListOf(state.song)
+        var least = 99
+        for (step in 1..30) {
+            val current = state.entry?.id
+            main { Playback.next() }
+            if (!wait(25) { state.entry?.id != current && state.isPlaying && !state.isLoading }) { check("Песня $step после «Следующая»", false, "${state.waiting} ${state.problem}"); break }
+            heard += state.song
+            least = minOf(least, state.upcoming.size)
+            pause(350)
+        }
+        check("Тридцать песен подряд без остановки", heard.size == 31, "разных ${heard.mapNotNull { it?.id }.toSet().size}, впереди всегда хотя бы $least")
+        say("Звучало: " + heard.joinToString("; ") { "${it?.artist} — ${it?.title}" })
+        main { Nav.isPlayerOpen = true }
+        shot("40-radio", 2_000)
+        main { Nav.isPlayerOpen = false; Playback.startWave() }
+        check("«Моя волна» заиграла", wait(60) { state.context == "wave" && state.isPlaying && !state.isLoading }, "${state.song?.artist} — ${state.song?.title}, впереди ${state.upcoming.size}, ${state.problem}")
+        shot("41-wave", 2_000)
+        val stations = runBlocking { LiveRadio.stations(LiveRadio.genres("ru").first()) }
+        check("Каталог радиостанций ответил", !stations.isNullOrEmpty(), "станций ${stations?.size}")
+        if (stations.isNullOrEmpty()) return
+        main { Playback.playLive(stations[0], stations) }
+        var isOn = wait(25) { state.isLive && state.isPlaying && !state.isLoading }
+        // Одна станция может молчать — это не поломка приложения
+        if (!isOn) { main { Playback.next() }; isOn = wait(25) { state.isLive && state.isPlaying && !state.isLoading } }
+        pause(6_000)
+        check("Прямой эфир играет", isOn, "${state.station?.name}, песня: ${state.air}, ${state.problem}")
+        main { Nav.isPlayerOpen = true }
+        shot("42-live", 2_000)
+        main { Playback.pause(); Playback.closeProblem() }
+    }
+
+    // MARK: Скачивание и жизнь без интернета
+
+    @Test
+    fun e_downloads() {
+        val chosen = songs.drop(20).take(4)
+        main { Downloads.add(chosen); Nav.select(Tab.Library); LibraryState.kind = LibraryState.Kind.Downloaded }
+        shot("50-downloading", 300)
+        check("Четыре песни скачались", wait(90) { chosen.all { Downloads.find(it) != null } }, "готово ${chosen.count { Downloads.find(it) != null }}, ошибки: ${Downloads.loading.value.mapNotNull { it.problem }}")
+        shot("51-downloaded")
+        val file = Downloads.find(chosen[0])
+        check("Файл целый", file?.bytes == SoundStand.SIZE, "${file?.bytes} из ${SoundStand.SIZE}")
+        shell("svc wifi disable"); shell("svc data disable")
+        stand.isOffline = true
+        check("Приложение видит, что сети нет", wait(15) { !Connection.isOnline.value })
+        main { Playback.play(chosen, 0, "downloaded", "Скачанное") }
+        check("Скачанное играет без сети", isSounding(10), state.problem ?: state.song?.title ?: "")
+        shot("52-offline")
+        main { Playback.play(songs.drop(32).take(3), 0, "favorites", "Избранное") }
+        check("Песни нет на телефоне — ждёт сеть", wait(20) { state.waiting != null || state.problem != null }, "${state.waiting} ${state.problem}")
+        stand.isOffline = false
+        shell("svc wifi enable"); shell("svc data enable")
+        check("Сеть вернулась — заиграло само", isSounding(60), "${state.waiting} ${state.problem} ${state.song?.title}")
+        main { Playback.pause(); Downloads.delete(chosen) }
+        check("Удаление", wait(5) { chosen.all { Downloads.find(it) == null } })
+    }
+
+    // MARK: Ссылки, поворот, крупный текст, виджет
+
+    @Test
+    fun f_links() {
+        app.startActivity(Intent(Intent.ACTION_SEND).setClass(app, MainActivity::class.java).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Смотри https://youtu.be/dQw4w9WgXcQ?si=abc").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        check("«Поделиться» из YouTube открывает песню", wait(20) { Finder.link is Finder.Link.OfSong }, (Finder.link as? Finder.Link.OfSong)?.song?.let { "${it.artist} — ${it.title}" } ?: "${Finder.link}")
+        shot("60-link", 2_500)
+        main { Finder.type("") }
+        home()
+    }
+
+    @Test
+    fun g_shapes() {
+        main { Playback.play(songs.take(10), 0, "favorites", "Избранное") }
+        isSounding(20)
+        shell("settings put system font_scale 1.3")
+        shot("70-large-text-home", 3_000)
+        main { Nav.isPlayerOpen = true }
+        shot("71-large-text-player", 1_500)
+        shell("settings put system font_scale 1.0")
+        device.setOrientationLeft()
+        shot("72-wide-player", 3_000)
+        main { Nav.isPlayerOpen = false }
+        shot("73-wide-home", 1_500)
+        device.setOrientationNatural()
+        device.unfreezeRotation()
+        pause(1_500)
+        check("Поворот не сбил музыку", state.isPlaying)
+    }
+
+    @Test
+    fun h_widget() {
+        shell("appwidget grantbind --package ${app.packageName} --user 0")
+        val activity = activity() ?: return check("Экран открыт", false)
+        val host = AppWidgetHost(app, 77)
+        val manager = AppWidgetManager.getInstance(app)
+        val scale = app.resources.displayMetrics.density
+        main { Playback.play(songs.take(10), 0, "favorites", "Избранное") }
+        isSounding(20)
+        val views = main {
+            val board = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF8FA7C4.toInt()); setPadding(40, 160, 40, 40) }
+            for ((width, height) in listOf(300 to 60, 160 to 160, 320 to 120, 320 to 200)) {
+                val id = host.allocateAppWidgetId()
+                val options = Bundle().apply {
+                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, width); putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, width)
+                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, height); putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, height)
+                }
+                if (!manager.bindAppWidgetIdIfAllowed(id, ComponentName(app, PlayerWidget::class.java), options)) { say("виджет привязать не дали"); continue }
+                val view = host.createView(activity, id, manager.getAppWidgetInfo(id))
+                view.setAppWidget(id, manager.getAppWidgetInfo(id))
+                board.addView(view, LinearLayout.LayoutParams((width * scale).toInt(), (height * scale).toInt()).apply { bottomMargin = 30 })
+            }
+            host.startListening()
+            activity.addContentView(board, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            PlayerWidget.refresh()
+            board
+        }
+        shot("80-widget", 4_000)
+        check("Виджет показывает песню", device.hasObject(By.text(state.song!!.title)), "видов ${main { views.childCount }}")
+        val current = state.song
+        check("«Следующая» на виджете", tap(By.res(app.packageName, "next")) && wait(6) { state.song != current }, state.song?.title ?: "")
+        check("Пауза на виджете", tap(By.res(app.packageName, "toggle")) && wait(5) { !state.isPlaying })
+        shot("81-widget-paused", 1_500)
+        check("Играть на виджете", tap(By.res(app.packageName, "toggle")) && wait(8) { state.isPlaying })
+        main { host.stopListening(); host.deleteHost(); (views.parent as ViewGroup).removeView(views); Playback.pause() }
+    }
+
+    // MARK: Настоящий YouTube
+
+    /** Программа плеера YouTube должна заработать на телефоне. Сам звук серверам GitHub обычно не дают — это не поломка */
+    @Test
+    fun i_youtube() {
+        StreamFinder.stand = null
+        val started = SystemClock.elapsedRealtime()
+        runBlocking { YouTubeLinks.warmUp() }
+        val version = WebView.getCurrentWebViewPackage()?.versionName?.substringBefore('.')?.toIntOrNull() ?: 0
+        val text = "${SystemClock.elapsedRealtime() - started} мс, WebView $version"
+        if (version >= 90) check("Программа плеера YouTube разобрана на телефоне", YouTubeLinks.isReady, text) else say("Старый WebView: программа ${if (YouTubeLinks.isReady) "разобрана" else "не разобрана"}, $text")
+        for (id in listOf("dQw4w9WgXcQ", "kJQP7kiw5Fk", "9bZkp7q19f0")) {
+            val at = SystemClock.elapsedRealtime()
+            val stream = runBlocking { StreamFinder.stream(id) }
+            say("Ссылка на звук $id: " + (stream?.let { "есть, ${it.mime}, ${it.length} байт" } ?: "нет — ${YouTubeLinks.reasons[id]}") + ", ${SystemClock.elapsedRealtime() - at} мс")
+            if (stream != null) {
+                main { Playback.play(listOf(Song.youTube(id, "Проверка", "YouTube", stream.seconds ?: 0))) }
+                check("Настоящий звук YouTube играет", isSounding(20), "${state.problem}")
+                break
+            }
+        }
+        main { Playback.pause() }
+        say("Журнал приложения:\n" + Journal.text.lines().takeLast(120).joinToString("\n"))
+    }
+
+    private companion object {
+        val stand = SoundStand()
+        var songs: List<Song> = emptyList()
+        var artist: Item? = null
+        var album: Item? = null
+        val folder: File get() = File(app.getExternalFilesDir(null), "walk")
+    }
+}

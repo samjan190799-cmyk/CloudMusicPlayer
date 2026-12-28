@@ -1,0 +1,78 @@
+package com.samvel.cloudmusicplayer
+
+import com.samvel.cloudmusicplayer.core.Stream
+import com.samvel.cloudmusicplayer.core.YouTubeLinks
+import java.io.BufferedOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import kotlin.math.PI
+import kotlin.math.pow
+import kotlin.math.sin
+
+/** Вместо googlevideo: простые мелодии по сто секунд, у каждого ролика своя. Отдаёт так же — кусками, с Content-Range */
+class SoundStand {
+    private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    val requests = AtomicInteger()
+    /** «Интернета нет»: ссылок не даём */
+    @Volatile var isOffline = false
+
+    init { thread(isDaemon = true) { while (true) { val socket = server.accept(); thread(isDaemon = true) { runCatching { socket.use(::serve) } } } } }
+
+    fun stream(videoId: String): Stream? {
+        if (isOffline) { YouTubeLinks.reasons[videoId] = "нет связи"; return null }
+        return Stream("http://127.0.0.1:${server.localPort}/$videoId", "audio/wav", RATE * 16, SIZE, SECONDS, 2.0)
+    }
+
+    private fun serve(socket: Socket) {
+        val lines = socket.getInputStream().bufferedReader().let { reader -> generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList() }
+        val id = lines.firstOrNull()?.split(' ')?.getOrNull(1)?.trim('/') ?: return
+        val range = lines.firstOrNull { it.startsWith("Range:", ignoreCase = true) }?.substringAfter('=')?.trim()
+        val from = range?.substringBefore('-')?.toLongOrNull() ?: 0
+        val to = (range?.substringAfter('-')?.toLongOrNull() ?: (SIZE - 1)).coerceAtMost(SIZE - 1)
+        requests.incrementAndGet()
+        val bytes = bytes(id, from, to)
+        BufferedOutputStream(socket.getOutputStream()).run {
+            write("HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nContent-Length: ${bytes.size}\r\nContent-Range: bytes $from-$to/$SIZE\r\nConnection: close\r\n\r\n".toByteArray())
+            write(bytes)
+            flush()
+        }
+    }
+
+    private fun bytes(id: String, from: Long, to: Long): ByteArray {
+        val key = id.hashCode() and 0xFFFF
+        val header = header()
+        return ByteArray((to - from + 1).toInt()) { index ->
+            val place = from + index
+            if (place < header.size) return@ByteArray header[place.toInt()]
+            val sample = (place - header.size) / 2
+            val value = tone(key, sample)
+            (if ((place - header.size) % 2 == 0L) value and 0xFF else value shr 8).toByte()
+        }
+    }
+
+    private fun tone(key: Int, sample: Long): Int {
+        val time = sample.toDouble() / RATE
+        val note = (time * 3).toInt()
+        val step = scale[(key + note * 7 + note * note) % scale.size]
+        val fade = 1 - (time * 3 - note) * 0.7
+        return (sin(2 * PI * 220 * 2.0.pow(step / 12.0) * time) * 6000 * fade).toInt()
+    }
+
+    private fun header(): ByteArray = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).run {
+        put("RIFF".toByteArray()); putInt((SIZE - 8).toInt()); put("WAVEfmt ".toByteArray()); putInt(16); putShort(1); putShort(1)
+        putInt(RATE); putInt(RATE * 2); putShort(2); putShort(16); put("data".toByteArray()); putInt((SIZE - 44).toInt())
+        array()
+    }
+
+    companion object {
+        const val SECONDS = 100
+        private const val RATE = 22_050
+        const val SIZE = 44L + SECONDS * RATE * 2
+        private val scale = intArrayOf(0, 2, 4, 7, 9, 12, 14, 16)
+    }
+}

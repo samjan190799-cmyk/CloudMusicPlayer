@@ -3,6 +3,5 @@
     <color name="widget_text">#FF17181F</color>
     <color name="widget_second">#FF4B4D5C</color>
     <color name="widget_fill">#1F767680</color>
-    <color name="splash_icon">#FF15161D</color>
     <color name="widget_background">#FFFFFFFF</color>
 </resources>

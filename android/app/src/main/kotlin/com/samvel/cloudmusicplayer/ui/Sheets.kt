@@ -26,8 +26,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -247,8 +249,8 @@ private fun Queue() {
 /** Сколько осталось до конца таймера — для кнопки в плеере */
 @Composable
 fun sleepCaption(): String? {
-    val until by androidx.compose.runtime.produceState<Long?>(SleepTimer.until.value) { SleepTimer.until.collect { value = it } }
-    var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+    val until by SleepTimer.until.collectAsState()
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(until) { while (until != null) { now = SystemClock.elapsedRealtime(); delay(5_000) } }
     val end = until ?: return null
     return if (end == SleepTimer.AFTER_SONG) "1 ♪" else "${((end - now).coerceAtLeast(0) / 60_000) + 1} м"

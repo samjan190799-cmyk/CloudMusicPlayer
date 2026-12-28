@@ -1,0 +1,127 @@
+name: Android
+
+# Сборка приложения для Android и проверка на эмуляторах: самый старый Android, на который оно ставится, средний и новый.
+# Проверка (android/app/src/androidTest) обходит экраны, слушает музыку, радио, скачивает песни и снимает экран.
+# Итог — строками «WALK» в шаге «Итог», снимки — артефактом и в base64 в шаге «Снимки» (между SHOT-BEGIN и SHOT-END)
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "claude/**" ]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+      - name: Сборка и проверки без телефона
+        env:
+          LC_ALL: C.UTF-8
+        run: |
+          export JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}"
+          ./gradlew --console=plain :core:test :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --continue 2>&1 | grep -vE '^$|UP-TO-DATE|NO-SOURCE' | tail -80
+          exit "${PIPESTATUS[0]}"
+      - name: Замечания lint
+        if: ${{ !cancelled() }}
+        run: cat app/build/reports/lint-results-debug.txt 2>/dev/null | head -400 || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: apk
+          path: android/app/build/outputs/apk/**/*.apk
+          retention-days: 7
+
+  walk:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: "26", image: "system-images;android-26;default;x86_64" }
+          - { api: "34", image: "system-images;android-34;google_apis;x86_64" }
+          - { api: "37", image: "system-images;android-37.2;google_apis;x86_64" }
+    name: Android ${{ matrix.api }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: apk
+      - name: Эмулятор
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          TOOLS="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$TOOLS/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$TOOLS/sdkmanager" "platform-tools" "emulator" "$IMAGE" 2>&1 | tail -2
+          echo no | "$TOOLS/avdmanager" create avd -n walk -k "$IMAGE" -d pixel_6 --force
+          nohup "$ANDROID_HOME/emulator/emulator" -avd walk -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none -memory 4096 -cores 4 -partition-size 6144 > emulator.log 2>&1 &
+          timeout 300 adb wait-for-device || { tail -40 emulator.log; exit 1; }
+          for i in $(seq 1 100); do [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break; sleep 3; done
+          adb shell getprop ro.build.version.release
+          # Окна «Приложение не отвечает» системы закрывали бы экран: машина медленная
+          adb shell settings put global hide_error_dialogs 1
+          adb shell svc power stayon true
+          adb shell wm dismiss-keyguard || true
+      - name: Проверка
+        run: |
+          adb install -g "$(find apk -name 'app-debug.apk')"
+          adb install "$(find apk -name '*androidTest.apk')"
+          adb logcat -G 16M && adb logcat -c
+          adb logcat -v time > logcat.txt &
+          for part in a_screens b_music c_background d_radio e_downloads f_links g_shapes h_widget i_youtube; do
+            echo "=== $part"
+            timeout 420 adb shell am instrument -w -e class "com.samvel.cloudmusicplayer.WalkTest#$part" com.samvel.cloudmusicplayer.test/androidx.test.runner.AndroidJUnitRunner | grep -vE '^$|INSTRUMENTATION_STATUS' | head -30 || true
+          done | tee instrument.txt
+          adb pull /sdcard/Android/data/com.samvel.cloudmusicplayer/files/walk shots || true
+      - name: Итог
+        if: ${{ !cancelled() }}
+        run: |
+          grep -a "WALK" logcat.txt | sed -E 's/^([0-9-]+ [0-9:.]+) I\/WALK *\( *[0-9]+\): /\1 /' || true
+          echo "=== Сбои"
+          grep -aE "FATAL EXCEPTION|AndroidRuntime|ANR in com.samvel" -A 25 logcat.txt | grep -aE "AndroidRuntime|ANR in" | head -150 || true
+          echo "=== Предупреждения о нашем приложении"
+          grep -aE "com.samvel.cloudmusicplayer" logcat.txt | grep -aE " [EW]/" | grep -avE "WALK|libEGL|cutils-trace" | cut -c1-260 | sort -t: -k4 -u | head -60 || true
+          ! grep -a "WALK" logcat.txt | grep -qa "НЕТ  " && ! grep -qaE "Process crashed|FAILURES" instrument.txt
+      - name: Снимки
+        if: ${{ !cancelled() }}
+        run: |
+          for file in shots/*.jpg; do
+            [ -e "$file" ] || continue
+            echo "SHOT-BEGIN $(basename "$file" .jpg)"
+            base64 -w 160 "$file"
+            echo "SHOT-END"
+          done
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: walk-${{ matrix.api }}
+          path: |
+            shots
+            logcat.txt
+            instrument.txt
+            emulator.log
+          retention-days: 7

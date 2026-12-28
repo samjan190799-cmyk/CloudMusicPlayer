@@ -287,7 +287,7 @@ private fun Transport(state: Playing, palette: CoverPalette, isTight: Boolean) =
     val isLong = !state.isLive && Playback.duration > 20 * 60_000
     // У радио нет порядка и повтора: очередь собирается на ходу
     if (state.isEndless || state.isLive) RoundButton(R.drawable.ic_queue, "Очередь", color = Soft, size = 48.dp) { Nav.sheet = Sheet.Queue }
-    else if (isLong) RoundButton(R.drawable.ic_history, "Назад на 15 секунд", color = White, size = 48.dp) { Playback.seek(Playback.position - 15_000) }
+    else if (isLong) RoundButton(R.drawable.ic_back10, "Назад на 10 секунд", color = White, size = 48.dp) { Playback.seek(Playback.position - 10_000) }
     else Toggle(R.drawable.ic_shuffle, "Перемешать", state.isShuffled, palette) { Playback.toggleShuffle() }
     RoundButton(R.drawable.ic_previous, "Предыдущая песня", color = White, size = 58.dp, iconSize = 34.dp) { Playback.previous() }
     Box(
@@ -299,7 +299,7 @@ private fun Transport(state: Playing, palette: CoverPalette, isTight: Boolean) =
     }
     RoundButton(R.drawable.ic_next, "Следующая песня", color = White, size = 58.dp, iconSize = 34.dp) { Playback.next() }
     if (state.isEndless || state.isLive) RoundButton(R.drawable.ic_share, "Поделиться", color = Soft, size = 48.dp) { share(state) }
-    else if (isLong) RoundButton(R.drawable.ic_refresh, "Вперёд на 30 секунд", color = White, size = 48.dp) { Playback.seek(Playback.position + 30_000) }
+    else if (isLong) RoundButton(R.drawable.ic_ahead30, "Вперёд на 30 секунд", color = White, size = 48.dp) { Playback.seek(Playback.position + 30_000) }
     else Toggle(if (state.repeat == Repeat.One) R.drawable.ic_repeat_one else R.drawable.ic_repeat, when (state.repeat) { Repeat.Off -> "Повтор выключен"; Repeat.All -> "Повтор очереди"; Repeat.One -> "Повтор песни" }, state.repeat != Repeat.Off, palette) { Playback.changeRepeat() }
 }
 

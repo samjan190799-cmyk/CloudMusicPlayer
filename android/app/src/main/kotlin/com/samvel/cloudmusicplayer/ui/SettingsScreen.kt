@@ -41,6 +41,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -246,7 +247,7 @@ fun EqualizerPage() = Frame("Эквалайзер", buttons = { if (Equalizer.pr
 private fun Band(band: Int, modifier: Modifier) {
     val value = Equalizer.gains[band]
     var height by remember { mutableIntStateOf(1) }
-    var held by remember { mutableStateOf(0f) }
+    var held by remember { mutableFloatStateOf(0f) }
     fun at(y: Float) = Equalizer.LIMIT * (1 - 2 * (y / height).coerceIn(0f, 1f))
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Label(if (value == 0f) "0" else (if (value > 0) "+" else "−") + "${kotlin.math.abs(value).toInt()}", Type.caption.copy(fontSize = 10.sp), colors.second, lines = 1)

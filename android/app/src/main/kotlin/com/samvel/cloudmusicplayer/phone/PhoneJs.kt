@@ -42,6 +42,7 @@ class PhoneJs(private val context: Context) : JsEngine {
         return withContext(Dispatchers.Main) { Page(context).also { it.ready.await() } }
     }
 
+    @SuppressLint("RequiresFeature") // Проверяется здесь же, списком
     private suspend fun isolate(isFresh: Boolean): JavaScriptIsolate = lock.withLock {
         if (isFresh) { runCatching { sandbox?.close() }; sandbox = null }
         val ready = sandbox ?: JavaScriptSandbox.createConnectedInstanceAsync(context).await().also { sandbox = it }
@@ -50,6 +51,7 @@ class PhoneJs(private val context: Context) : JsEngine {
         ready.createIsolate(IsolateStartupParameters().apply { maxEvaluationReturnSizeBytes = 64 shl 20 })
     }
 
+    @SuppressLint("RequiresFeature") // Проверено перед созданием, в isolate()
     private class Isolated(private val isolate: JavaScriptIsolate) : JsSession {
         private var number = 0
 

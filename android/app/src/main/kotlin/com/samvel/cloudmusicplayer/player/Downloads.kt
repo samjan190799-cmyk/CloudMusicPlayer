@@ -36,6 +36,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -271,8 +272,7 @@ class DownloadService : Service() {
     override fun onTimeout(startId: Int, type: Int) { stopSelf() }
 
     override fun onDestroy() {
-        scope.launch { }.cancel()
-        scope.coroutineContext[Job]?.cancel()
+        scope.cancel()
         super.onDestroy()
     }
 
