@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// «Память»: что ассистент, радио и волна знают о вкусе. Всё лежит на телефоне, и любую запись можно стереть
+/// «Память»: что ассистент, радио и волна знают о вкусе. Всё лежит на телефоне, со входом — и в аккаунте, и любую запись можно стереть
 struct MemoryView: View {
     @ObservedObject private var memory = MusicMemory.shared
     @ObservedObject private var dislikes = Dislikes.shared
     @ObservedObject private var playlists = PlaylistManager.shared
     @ObservedObject private var radio = RadioMemoryStore.shared
     @ObservedObject private var assistant = MusicAssistant.shared
+    @ObservedObject private var account = Account.shared
     @Environment(\.accent) private var accent
     @Environment(\.dismiss) private var dismiss
     @State private var showsAllDislikes = false
@@ -56,9 +57,15 @@ struct MemoryView: View {
             Text("Вы рассказали")
         } footer: {
             note(assistant.hasAI
-                 ? "Память хранится на этом телефоне. В \(assistant.provider.displayName) она уходит вместе с вашим вопросом и когда ИИ подбирает «Мою волну». С вопросом уходят и названия ваших песен — избранного, медиатеки и плейлистов: иначе ассистент их не знает."
-                 : "Память хранится только на этом телефоне и никуда не отправляется.")
+                 ? "\(place) В \(assistant.provider.displayName) она уходит вместе с вашим вопросом и когда ИИ подбирает «Мою волну». С вопросом уходят и названия ваших песен — избранного, медиатеки и плейлистов: иначе ассистент их не знает."
+                 : place)
         }
+    }
+
+    /// Где лежит память
+    private var place: String {
+        if account.isIn { return "Память общая для ваших устройств: она хранится на них и в вашем аккаунте." }
+        return assistant.hasAI ? "Память хранится на этом телефоне." : "Память хранится только на этом телефоне и никуда не отправляется."
     }
 
     private func caption(of fact: MusicMemory.Fact) -> String {

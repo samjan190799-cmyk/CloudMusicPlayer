@@ -34,7 +34,8 @@ windows=$(echo "$java"/*windows*.d/*)
 linux=$(echo "$java"/*linux*.d/*)
 
 echo "Программа $version"
-(cd "$desktop/.." && ./gradlew --console=plain -q :desktop:program)
+# Классы — с нуля: досборка изменённого даёт чуть другие файлы
+(cd "$desktop/.." && ./gradlew --console=plain -q --no-build-cache :core:cleanCompileKotlin :desktop:cleanCompileKotlin :desktop:program)
 rm -rf "$work"
 mkdir -p "$stage"
 cp -r "$desktop/build/program/." "$stage"
@@ -53,7 +54,8 @@ gcc="x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -DUNICODE -D_UNICODE -D_WI
 cd "$here"
 x86_64-w64-mingw32-windres -c 65001 "-DNUMBERS=${version//./,},0" "-DVERSION=\\\"$version\\\"" launcher.rc -O coff -o "$work/launcher.res"
 $gcc -municode -mwindows launcher.c "$work/launcher.res" -o "$stage/CloudPlayer.exe" -lole32 -luuid -lshell32
-$gcc -shared helper.c -o "$stage/native/helper.dll" -lruntimeobject -lshcore -lshlwapi -ldwmapi -lcrypt32 -lole32 -luuid -ladvapi32
+# Иначе место в памяти компоновщик выбирает по имени папки, и файл у каждого свой
+$gcc -shared -Wl,--disable-auto-image-base helper.c -o "$stage/native/helper.dll" -lruntimeobject -lshcore -lshlwapi -ldwmapi -lcrypt32 -lole32 -luuid -ladvapi32
 
 echo "Установщик"
 find "$stage" -exec chmod u+rw {} + -exec touch -h -d "$(date -u -d "$(sed -n 's/^val day = LocalDate.of(\([0-9]*\), \([0-9]*\), \([0-9]*\)).*/\1-\2-\3/p' "$desktop/build.gradle.kts")" +%F)" {} +

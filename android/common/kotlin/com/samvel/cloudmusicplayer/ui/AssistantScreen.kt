@@ -197,7 +197,14 @@ fun MemoryPage() {
                 RoundButton(R.drawable.ic_close, "Забыть", color = colors.third, size = 40.dp, iconSize = 18.dp) { Library.forget(listOf(note)) }
             })
         }
-        item(key = "where") { Hint(if (AI.isReady) "Память хранится ${Words.ON_THIS}. В ${AI.provider.title} она уходит вместе с вашим вопросом и когда ИИ подбирает «Мою волну»." else "Память хранится только ${Words.ON_THIS} и никуда не отправляется.") }
+        item(key = "where") {
+            val place = when {
+                Live.account.login != null -> "Память общая для ваших устройств: она хранится на них и в вашем аккаунте."
+                AI.isReady -> "Память хранится ${Words.ON_THIS}."
+                else -> "Память хранится только ${Words.ON_THIS} и никуда не отправляется."
+            }
+            Hint(if (AI.isReady) "$place В ${AI.provider.title} она уходит вместе с вашим вопросом и когда ИИ подбирает «Мою волну»." else place)
+        }
         item(key = "likes") {
             Section("♥ Избранное")
             val artists = remember(Live.favorites) { AssistantPrompt.favoriteArtists().take(6).map { it.first } }
