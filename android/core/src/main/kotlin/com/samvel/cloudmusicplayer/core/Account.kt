@@ -42,7 +42,7 @@ object Account {
     @Volatile var server = SERVER
 
     data class State(
-        /** null — не вошли */
+        /** null — не вошли. Пустой — аккаунт из «Входа с Apple» на iPhone: логина у него нет, пока его не зададут */
         val login: String? = null,
         val devices: List<SharedDevice> = emptyList(),
         val elsewhere: List<Elsewhere> = emptyList(),
@@ -202,6 +202,9 @@ object Account {
 
     suspend fun changePassword(password: String): String? =
         ask("password", buildJsonObject { put("password", password) }, isIn = true).run { if (isOk) null else problem }
+
+    /** Для аккаунта из «Входа с Apple»: с логином и паролем войти можно и там, где iPhone нет под рукой */
+    suspend fun setLogin(login: String, password: String): String? = manage("password", buildJsonObject { put("login", login); put("password", password) })
 
     suspend fun rename(device: SharedDevice, name: String): String? = manage("device/rename", buildJsonObject { put("id", device.id); put("name", name) })
     suspend fun remove(device: SharedDevice): String? = manage("device/remove", buildJsonObject { put("id", device.id) })

@@ -389,6 +389,36 @@ class AccountTest {
         car { assertEquals(login to listOf("bad guy"), Account.state.value.login to names(Library.favorites.value)) }
     }
 
+    @Test fun `аккаунт из «Входа с Apple» — по коду, а логин ему можно задать`() {
+        val iPhone = server!!.enterWithApple("человек-${Random.nextInt(1_000_000_000)}")
+        val wire = """{"video":"${video.videoId}","title":"${video.title}","artist":"${video.artist}","seconds":213,"at":${System.currentTimeMillis()}}"""
+        server!!.ask("sync", """{"have":"","now":${System.currentTimeMillis()},"changes":{"favorites":{"add":[$wire]}}}""", iPhone)
+        val car = Phone("Магнитола", "car")
+        val code = car { Account.askCode().code!! }
+        server!!.ask("link/confirm", """{"code":"${code.digits}"}""", iPhone)
+        car {
+            assertEquals(Account.Claim.Done, Account.claim(code))
+            assertTrue(Account.sync())
+            assertEquals("" to listOf(video.title), Account.state.value.login to names(Library.favorites.value))
+        }
+        car.save(); car.open()
+        car {
+            assertEquals("приложение открыли заново", "", Account.state.value.login)
+            assertEquals("Логин — не короче 3 символов: почта, телефон или любое имя", Account.setLogin("", password))
+            assertEquals("Пароль — не короче 8 символов", Account.setLogin(login, "123"))
+            assertEquals("", Account.state.value.login)
+            assertNull(Account.setLogin(login, password))
+            assertTrue(Account.sync())
+            assertEquals(login, Account.state.value.login)
+        }
+        val phone = Phone("Телефон")
+        phone.signIn()
+        phone {
+            assertEquals(login to listOf(video.title), Account.state.value.login to names(Library.favorites.value))
+            assertEquals(setOf("iPhone", "Магнитола", "Телефон"), Account.state.value.devices.map { it.name }.toSet())
+        }
+    }
+
     @Test fun `нет связи — всё остаётся и отправляется потом`() {
         val (phone, car) = two { Library.addFavorites(listOf(apple)) }
         val address = Account.server

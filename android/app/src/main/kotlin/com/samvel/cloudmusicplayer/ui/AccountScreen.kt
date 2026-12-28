@@ -191,7 +191,7 @@ private fun ByCode(isWide: Boolean) {
     var isOn by rememberSaveable { mutableStateOf(isWide) }
     if (isOn) { CodeView(); return }
     Label("Уже вошли на другом устройстве?", Type.row)
-    Label("Тогда пароль здесь не нужен: появится код, а разрешите вход на том устройстве", Type.sub, colors.second)
+    Label("Хоть с паролем, хоть через Apple на iPhone. Здесь появится код, а разрешите вход на том устройстве", Type.sub, colors.second)
     Capsule("Войти по коду", R.drawable.ic_qr, modifier = Modifier.fillMaxWidth()) { isOn = true }
 }
 
@@ -255,7 +255,7 @@ private fun QrView(text: String, modifier: Modifier) {
 @Composable
 fun AccountRow() = Column(Modifier.padding(horizontal = EDGE).clip(RoundedCornerShape(24.dp)).background(colors.card).padding(vertical = 6.dp)) {
     val login = Live.account.login
-    MenuRow(if (login != null) "Аккаунт · $login" else "Вход", R.drawable.ic_person, if (login != null) accountStatus().second else "Свои песни на всех устройствах", trailing = { Next() }) { Nav.open(Page.Account) }
+    MenuRow(if (login != null) "Аккаунт · ${login.ifEmpty { "Apple" }}" else "Вход", R.drawable.ic_person, if (login != null) accountStatus().second else "Свои песни на всех устройствах", trailing = { Next() }) { Nav.open(Page.Account) }
 }
 
 /** Что с общей медиатекой: значок и слова. Видно и в настройках, и на странице аккаунта */
@@ -312,7 +312,8 @@ private fun MyAccountPage() {
         elsewhere()
         item(key = "account") {
             Group("Пароль и выход", "Общие ♥, плейлисты, «Не нравится», подписки, альбомы, история и память ассистента. Ключи ИИ и сами файлы остаются на своём устройстве") {
-                MenuRow("Сменить пароль", R.drawable.ic_key) { changePassword() }
+                if (state.login == "") MenuRow("Задать логин и пароль", R.drawable.ic_key, "Чтобы войти и там, где iPhone нет под рукой") { setLogin() }
+                else MenuRow("Сменить пароль", R.drawable.ic_key) { changePassword() }
                 MenuRow("Выйти", R.drawable.ic_logout) { askToSignOut() }
                 MenuRow("Удалить аккаунт", R.drawable.ic_trash, color = colors.danger) { askToDelete() }
             }
@@ -327,7 +328,7 @@ private fun Summary(state: Account.State) = Card {
         Box(Modifier.size(52.dp).background(colors.accent.copy(alpha = 0.14f), CircleShape), Alignment.Center) { Icon(R.drawable.ic_person, colors.accent, 28.dp) }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
-            Label(state.login ?: "", Type.headline, lines = 1)
+            Label(state.login?.ifEmpty { "Вход с Apple" } ?: "", Type.headline, lines = 1)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (state.isBusy) Spinner(size = 14.dp) else Icon(icon, if (state.problem != null) colors.danger else colors.second, 16.dp)
                 Spacer(Modifier.width(6.dp))
@@ -389,6 +390,12 @@ private fun changePassword() {
     Nav.sheet = Sheet.Name("Новый пароль", "", "Сменить", "От 8 символов", isSecret = true) { password -> ask("Пароль изменён. На других устройствах входить заново не нужно") { Account.changePassword(password) } }
 }
 
+private fun setLogin() {
+    Nav.sheet = Sheet.Name("Логин", "", "Дальше", "Любое имя, почта или телефон") { login ->
+        Nav.sheet = Sheet.Name("Пароль для «$login»", "", "Сохранить", "От 8 символов", isSecret = true) { password -> ask("Теперь можно входить и с логином") { Account.setLogin(login, password) } }
+    }
+}
+
 private fun askToSignOut() {
     Nav.sheet = Sheet.Menu("Выйти из аккаунта? На других устройствах всё останется", listOf(
         Sheet.Row("Выйти, а песни оставить здесь", R.drawable.ic_logout) { ask("Вы вышли") { Account.signOut(keeps = true) } },
@@ -401,7 +408,7 @@ private fun askToSignOut() {
 }
 
 private fun askToDelete() {
-    Nav.sheet = Sheet.Ask("Удалить аккаунт?", "Логин и общая медиатека исчезнут с сервера, вернуть их нельзя. На самих устройствах песни останутся.", "Удалить") { ask("Аккаунт удалён") { Account.delete(keeps = true) } }
+    Nav.sheet = Sheet.Ask("Удалить аккаунт?", "Аккаунт и общая медиатека исчезнут с сервера, вернуть их нельзя. На самих устройствах песни останутся.", "Удалить") { ask("Аккаунт удалён") { Account.delete(keeps = true) } }
 }
 
 // MARK: Подключить устройство

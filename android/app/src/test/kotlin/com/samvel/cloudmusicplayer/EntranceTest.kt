@@ -156,6 +156,37 @@ class EntranceTest : Entrance() {
     }
 }
 
+/** На iPhone вошли через Apple: у такого аккаунта нет логина, а на Android он открывается кодом */
+class EntranceAppleTest : Entrance() {
+    @Test
+    fun apple() {
+        val server = server!!
+        val iPhone = server.enterWithApple("человек")
+        Nav.select(Tab.Settings); live(500)
+        tap("Вход"); shot("apple-out")
+        tap("Войти по коду")
+        until("код") { words().any { Regex("\\d{4}\u00A0\\d{4}") matches it } }
+        server.ask("link/confirm", """{"code":"${words().first { Regex("\\d{4}\u00A0\\d{4}") matches it }.filter(Char::isDigit)}"}""", iPhone)
+        until("вход") { Account.isIn && Account.state.value.at > 0 && !Account.state.value.isBusy }
+        assertTrue("Вход с Apple" in words())
+        shot("apple-in", 500)
+        while ("Удалить аккаунт" !in words()) { swipe(0.7f, 0.3f); live(300) }
+        assertFalse("Менять ещё нечего", "Сменить пароль" in words())
+        shot("apple-bottom", 300)
+
+        // Листы — отдельные окна, нажать в них отсюда нельзя
+        tap("Задать логин и пароль"); shot("apple-login")
+        (Nav.sheet as Sheet.Name).onDone("samvel"); shot("apple-password")
+        (Nav.sheet as Sheet.Name).onDone("очень тайный пароль"); Nav.sheet = null
+        until("логин") { Account.state.value.login == "samvel" }
+        assertTrue("Теперь это обычный пароль", "Сменить пароль" in words() && "Задать логин и пароль" !in words())
+        Nav.back(); live(300)
+        assertTrue("Аккаунт · samvel" in words())
+        val other = server.ask("signin", """{"login":"samvel","password":"очень тайный пароль","device":$car}""")
+        assertTrue("С логином вошли в машине", other["token"].str != null)
+    }
+}
+
 /** Магнитола: сразу код, набирать ничего не нужно */
 @Config(qualifiers = "ru-rRU-w1024dp-h600dp-land-mdpi")
 class EntranceCarShots : Entrance() {
