@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -24,16 +25,35 @@ import com.samvel.cloudmusicplayer.ui.Page
 import com.samvel.cloudmusicplayer.ui.Tab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.robolectric.annotation.Config
 
 private fun all(view: View): Sequence<View> = sequence { yield(view); if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(all(view.getChildAt(index))) }
 
+/** Поле, которое ждёт текст: пока оно есть, система держит на экране клавиатуру */
+private fun field(view: View, info: EditorInfo = EditorInfo()): InputConnection? = all(view).firstNotNullOfOrNull { it.onCreateInputConnection(info) }
+
+/** Видимые части экрана с их надписями */
+private fun nodes(view: View): Sequence<SemanticsNode> {
+    fun inside(node: SemanticsNode): Sequence<SemanticsNode> = sequence { if (!node.boundsInWindow.isEmpty) yield(node); for (child in node.children) yieldAll(inside(child)) }
+    return all(view).filterIsInstance<RootForTest>().flatMap { inside(it.semanticsOwner.unmergedRootSemanticsNode) }
+}
+
+private val SemanticsNode.words get() = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+
 /** Поле поиска и клавиатура: «Найти» ищет и убирает клавиатуру, с экранной кнопки и с настоящего Enter */
-class KeyboardTest : Shots() {
-    private fun field(info: EditorInfo = EditorInfo()): InputConnection? = all(view).firstNotNullOfOrNull { it.onCreateInputConnection(info) }
+abstract class Keyboard : Shots() {
+    private val canvas by lazy { Canvas(Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)) }
+    private fun field(info: EditorInfo = EditorInfo()) = field(view, info)
+    private fun tap(text: String) {
+        view.draw(canvas); live(200)
+        val place = nodes(view).first { text in it.words }.boundsInWindow.center
+        touch(MotionEvent.ACTION_DOWN, place.x, place.y); live(50); touch(MotionEvent.ACTION_UP, place.x, place.y)
+    }
 
     @Test
     fun search() {
@@ -56,8 +76,27 @@ class KeyboardTest : Shots() {
         live(600)
         assertEquals("Вернулись к поиску — дописываем в конец", "Zivert life", Finder.query)
         assertNull("После Enter клавиатура тоже ушла", field())
+        swipe(0.8f, 0.5f); live(500)
+        assertNull("Потянули список — клавиатура не вернулась", field())
+        Nav.select(Tab.Assistant); live(1_000)
+        assertNull("Открыли ассистента — клавиатура сама не открылась", field())
+
+        Nav.select(Tab.Library); live(1_000)
+        tap("Поиск в медиатеке"); live(500)
+        val filter = EditorInfo().let { field(it)!! to it }
+        assertEquals("В медиатеке на клавиатуре — «Готово»", EditorInfo.IME_ACTION_DONE, filter.second.imeOptions and EditorInfo.IME_MASK_ACTION)
+        filter.first.commitText(songs[0].title.take(4), 1); live(300)
+        filter.first.performEditorAction(EditorInfo.IME_ACTION_DONE); live(500)
+        assertEquals(songs[0].title.take(4), LibraryState.filter)
+        assertNull("«Готово» убирает клавиатуру", field())
     }
 }
+
+class KeyboardTest : Keyboard()
+
+/** До Android 9 поле, отпустившее курсор, тут же получало его обратно от системы — клавиатура открывалась сама */
+@Config(sdk = [26])
+class OldKeyboardTest : Keyboard()
 
 /** Кнопка «Назад», подсказки внизу экрана, повторы в списках и списки, которые наполняются по частям */
 class BackTest : Shots() {
@@ -70,7 +109,7 @@ class BackTest : Shots() {
     @Test
     fun habits() {
         val began = System.currentTimeMillis()
-        for ((name, part) in listOf("назад" to ::back, "подсказки" to ::messages, "повторы" to ::repeats, "по частям" to ::parts)) { part(); println("$name: ${System.currentTimeMillis() - began} мс") }
+        for ((name, part) in listOf("назад" to ::back, "подсказки" to ::messages, "вкладки" to ::tabs, "повторы" to ::repeats, "по частям" to ::parts)) { part(); println("$name: ${System.currentTimeMillis() - began} мс") }
     }
 
     private fun back() {
@@ -107,6 +146,29 @@ class BackTest : Shots() {
         assertTrue("У новой подсказки отсчёт свой, а с кнопкой она дольше: $withButton мс", withButton in 5_900..8_000 && Messages.current.value == null)
     }
 
+    /** Ещё одно нажатие на открытую вкладку — наверх. После этого вкладки, как и раньше, открываются там, где их оставили, и без клавиатуры */
+    private fun tabs() {
+        // Иначе в мини-плеере успеет смениться песня, а с ней и текст на экране
+        Playback.pause()
+        LibraryState.kind = LibraryState.Kind.Favorites
+        Nav.select(Tab.Library); look(1_000)
+        val top = texts()
+        swipe(0.8f, 0.3f); look(1_500)
+        val middle = texts()
+        assertNotEquals("Список сдвинулся", top, middle)
+        Nav.select(Tab.Home); look(1_000); Nav.select(Tab.Library); look(1_500)
+        assertEquals("Вернулись на вкладку — список там же", middle, texts())
+        Nav.select(Tab.Library); look(1_500)
+        assertEquals("Нажали ещё раз — наверх", top, texts())
+        swipe(0.8f, 0.3f); look(1_500)
+        Nav.select(Tab.Home); look(1_000); Nav.select(Tab.Library); look(1_500)
+        assertEquals("И после этого вкладка помнит место", middle, texts())
+        Nav.select(Tab.Search); look(1_500)
+        assertNull("Открыли поиск вкладкой — клавиатуры нет", field(view))
+        Nav.select(Tab.Search); look(1_500)
+        assertNotNull("Нажали на поиск ещё раз — можно печатать", field(view))
+    }
+
     /** Повторов в медиатеке быть не должно, но если они попадут туда из каталога или старой версии, экран обязан открыться */
     private fun repeats() {
         Library.dislike(songs[20])
@@ -122,10 +184,7 @@ class BackTest : Shots() {
     }
 
     /** Всё, что написано на экране и видно */
-    private fun texts(): String {
-        fun read(node: SemanticsNode): List<String> = (if (node.boundsInWindow.isEmpty) emptyList() else node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }) + node.children.flatMap(::read)
-        return all(view).filterIsInstance<RootForTest>().flatMap { read(it.semanticsOwner.unmergedRootSemanticsNode) }.joinToString("; ")
-    }
+    private fun texts(): String = nodes(view).flatMap { it.words }.joinToString("; ")
 
     /** Песни нашлись раньше исполнителя: его карточка встаёт выше них, и её должно быть видно */
     private fun parts() {

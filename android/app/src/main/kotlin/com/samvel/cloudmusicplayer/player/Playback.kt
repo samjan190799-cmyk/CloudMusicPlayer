@@ -510,8 +510,15 @@ object Playback : Deck {
                 problem = null
                 SoundShaper.volume = Loudness.volume(current?.let { SongSource.playing[it.id] ?: it.videoId })
             }
+            if (state == Player.STATE_IDLE) PlaybackService.commander?.let { Core.log("Стоп: $it") }
         }
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            val who = when (reason) {
+                Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> "звук взяло другое приложение"
+                Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> "наушники отключились"
+                else -> PlaybackService.commander
+            }
+            if (who != null) Core.log("${if (playWhenReady) "Играть" else "Пауза"}: $who")
             if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && stations.isNotEmpty()) { player.stop(); reconnect() }
         }
         override fun onIsPlayingChanged(isPlaying: Boolean) {

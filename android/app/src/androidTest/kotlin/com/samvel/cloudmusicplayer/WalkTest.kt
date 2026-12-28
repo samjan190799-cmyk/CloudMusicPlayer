@@ -1,5 +1,6 @@
 package com.samvel.cloudmusicplayer
 
+import android.app.NotificationManager
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
@@ -22,6 +23,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.core.app.NotificationCompat
 import androidx.media3.common.Timeline
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -87,11 +89,12 @@ class WalkTest {
     private var failed = 0
 
     private fun say(text: String) { Log.i("WALK", text) }
-    private fun check(name: String, isGood: Boolean, detail: Any = "") {
+    private fun check(name: String, isGood: Boolean, detail: Any = ""): Boolean {
         say((if (isGood) "OK    " else "НЕТ   ") + name + if ("$detail".isEmpty()) "" else " — $detail")
-        if (isGood) return
+        if (isGood) return true
         failed += 1
         say("       журнал: " + Journal.text.lines().takeLast(6).joinToString(" | "))
+        return false
     }
     /** В главном потоке; если мы уже в нём — сразу */
     private fun <T> main(work: () -> T): T {
@@ -127,17 +130,18 @@ class WalkTest {
         fun views(view: View): Sequence<View> = sequence { yield(view); if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(views(view.getChildAt(index))) }
         fun nodes(node: SemanticsNode): Sequence<SemanticsNode> = sequence { yield(node); for (child in node.children) yieldAll(nodes(child)) }
         fun words(node: SemanticsNode) = node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() + node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-        activity()?.window?.decorView?.let(::views).orEmpty().filterIsInstance<RootForTest>().flatMap { nodes(it.semanticsOwner.rootSemanticsNode) }
+        activity()?.takeIf { it.hasWindowFocus() }?.window?.decorView?.let(::views).orEmpty().filterIsInstance<RootForTest>().flatMap { nodes(it.semanticsOwner.rootSemanticsNode) }
             .filter { SemanticsActions.OnClick in it.config && about in words(it) }.map { it.boundsInWindow }.filterNot { it.isEmpty }.maxByOrNull { it.top }?.center
     }
 
     /**
      * Нажатие пальцем: место кнопки говорит само приложение. Поиск снаружи (`tap`) перебирает весь список и на новых Android
-     * идёт секундами: подсказка с кнопкой за это время исчезает. Он остаётся для шторки, виджета и чужих окон
+     * идёт секундами: подсказка с кнопкой за это время исчезает. Он остаётся для шторки, виджета и чужих окон.
+     * Пока экран открывается или кнопка едет, нажатие пропало бы — ждём, чтобы она постояла на месте
      */
     private fun press(about: String, seconds: Int = 5): Boolean {
         var place: Offset? = null
-        return wait(seconds) { place = spot(about); place != null } && place!!.run { device.click(x.toInt(), y.toInt()) }
+        return wait(seconds) { val before = place; place = spot(about); place != null && place == before } && place!!.run { device.click(x.toInt(), y.toInt()) }
     }
 
     @Volatile private var isWatching = true
@@ -294,7 +298,9 @@ class WalkTest {
         val list = songs.take(12)
         main { Nav.select(Tab.Library); LibraryState.kind = LibraryState.Kind.Favorites }
         val started = SystemClock.elapsedRealtime()
-        check("Нажали на песню — играет", press(Library.favorites.value[0].title) && isSounding(30), "${SystemClock.elapsedRealtime() - started} мс, ${state.song?.title}, ошибка: ${state.problem}")
+        val isOn = check("Нажали на песню — играет", press(Library.favorites.value[0].title) && isSounding(30), "${SystemClock.elapsedRealtime() - started} мс, ${state.song?.title}, ошибка: ${state.problem}")
+        // Остальное проверяем в любом случае
+        if (!isOn) { main { Playback.play(list, 0, "favorites", "Избранное") }; isSounding(30) }
         val before = position
         pause(3_000)
         check("Время идёт", position - before in 2_300..3_900, "${position - before} мс за 3 секунды")
@@ -499,7 +505,11 @@ class WalkTest {
     fun f_links() {
         fun share(text: String) = app.startActivity(Intent(Intent.ACTION_SEND).setClass(app, MainActivity::class.java).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         share("Смотри https://youtu.be/dQw4w9WgXcQ?si=abc")
-        check("«Поделиться» из YouTube открывает песню", wait(20) { Finder.link is Finder.Link.OfSong }, (Finder.link as? Finder.Link.OfSong)?.song?.let { "${it.artist} — ${it.title}" } ?: "${Finder.link}")
+        val isOpen = wait(20) { Finder.link is Finder.Link.OfSong }
+        // Серверу GitHub YouTube порой отказывает: это его защита, а не наша поломка
+        val refusal = Journal.text.lines().lastOrNull { "YouTube: " in it && "HTTP 403" in it }
+        if (!isOpen && refusal != null) say("«Поделиться» из YouTube: YouTube серверу отказал — $refusal")
+        else check("«Поделиться» из YouTube открывает песню", isOpen, (Finder.link as? Finder.Link.OfSong)?.song?.let { "${it.artist} — ${it.title}" } ?: "${Finder.link}")
         shot("60-link", 2_500)
         share("I used Shazam to discover bad guy by Billie Eilish. https://www.shazam.com/song/1450695739/bad-guy")
         check("«Поделиться» из Shazam открывает песню", wait(25) { (Finder.link as? Finder.Link.OfSong)?.song?.title == "bad guy" }, (Finder.link as? Finder.Link.OfSong)?.song?.let { "${it.artist} — ${it.title}" } ?: (Finder.link as? Finder.Link.Problem)?.text ?: "${Finder.link}")
@@ -535,7 +545,7 @@ class WalkTest {
     @Test
     fun h_widget() {
         shell("appwidget grantbind --package ${app.packageName} --user 0")
-        val activity = activity() ?: return check("Экран открыт", false)
+        val activity = activity() ?: run { check("Экран открыт", false); return }
         val host = AppWidgetHost(app, 77)
         val manager = AppWidgetManager.getInstance(app)
         val scale = app.resources.displayMetrics.density
@@ -561,14 +571,31 @@ class WalkTest {
         }
         shot("80-widget", 4_000)
         check("Виджет показывает песню", device.hasObject(By.text(state.song!!.title)), "видов ${main { views.childCount }}")
-        val current = state.song
-        check("«Следующая» на виджете", tap(By.res(app.packageName, "next")) && wait(8) { state.song != current } && isSounding(20), state.song?.title ?: "")
-        // Новая песня и её обложка перерисовывают виджет: нажатие в тот же миг эмулятор теряет
-        pause(1_500)
-        check("Пауза на виджете", tap(By.res(app.packageName, "toggle")) && wait(8) { !state.isPlaying })
+        check("«Следующая» на виджете", tap(By.res(app.packageName, "next")) && wait(8) { state.song?.id == songs[1].id } && isSounding(20), state.song?.title ?: "")
+        // Здесь Android 14 считал плеер закрытым и через миг останавливал музыку
+        pause(4_000)
+        check("«Следующая» на виджете: музыка не встала", state.isPlaying && state.song?.id == songs[1].id, state.song?.title ?: "")
+        check("Пауза на виджете", state.isPlaying && tap(By.res(app.packageName, "toggle")) && wait(8) { !state.isPlaying })
         shot("81-widget-paused", 1_500)
-        check("Играть на виджете", tap(By.res(app.packageName, "toggle")) && wait(8) { state.isPlaying })
+        check("Играть на виджете", !state.isPlaying && tap(By.res(app.packageName, "toggle")) && wait(8) { state.isPlaying } && isSounding(20))
+        pause(4_000)
+        check("Играть на виджете: музыка не встала", state.isPlaying && state.song?.id == songs[1].id, state.song?.title ?: "")
+        checkDismissal()
         main { host.stopListening(); host.deleteHost(); (views.parent as ViewGroup).removeView(views); Playback.pause() }
+    }
+
+    /**
+     * Почему «Подбираю музыку…» — тоже уведомление плеера. Ставим на его место простое и тут же возвращаем настоящее:
+     * Android 14 после этого останавливает музыку. Ничего не проверяет, только записывает, как ведёт себя эта система
+     */
+    private fun checkDismissal() {
+        val plain = NotificationCompat.Builder(app, "player").setSmallIcon(R.drawable.ic_status).setContentTitle("Простое уведомление").setSilent(true).build()
+        app.getSystemService(NotificationManager::class.java).notify(1001, plain)
+        // Сердечко в шторке меняется — плеер показывает своё уведомление заново
+        main { Actions.toggleFavorite() }
+        pause(4_000)
+        say("Простое уведомление на месте плеера: музыка ${if (state.isPlaying) "играет дальше" else "встала"}; журнал: ${Journal.text.lines().takeLast(3).joinToString(" | ")}")
+        main { Actions.toggleFavorite() }
     }
 
     // MARK: Настоящий YouTube

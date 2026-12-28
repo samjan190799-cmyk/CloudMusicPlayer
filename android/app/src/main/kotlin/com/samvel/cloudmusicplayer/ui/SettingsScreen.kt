@@ -94,7 +94,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SettingsScreen() {
     val list = rememberLazyListState()
-    LaunchedEffect(Nav.tops) { if (Nav.tops > 0) list.animateScrollToItem(0) }
+    OnTabAgain { list.animateScrollToItem(0) }
     LazyColumn(state = list, contentPadding = PaddingValues(bottom = LocalBottomSpace.current), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         item { TopBar("Настройки", isLarge = true) }
         item { Look() }

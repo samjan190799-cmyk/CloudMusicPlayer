@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -27,6 +28,14 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
         setContent { Root() }
+        // До Android 9 поле, которое отпустило курсор, тут же получает его обратно: система отдаёт курсор первому полю на экране,
+        // и клавиатура открывается сама — после «Найти», при прокрутке, на другой вкладке. Пусть курсор забирает экран целиком
+        if (Build.VERSION.SDK_INT < 28) findViewById<View>(android.R.id.content).run {
+            isFocusableInTouchMode = true
+            defaultFocusHighlightEnabled = false
+            // Говорящему помощнику (TalkBack) весь экран одной кнопкой не нужен
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         if (savedInstanceState == null) follow(intent)
         Downloads.resume()
     }

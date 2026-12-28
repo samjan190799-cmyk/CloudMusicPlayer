@@ -86,10 +86,14 @@ class SmokeTest {
         check("Поиск открывается", tap(By.desc("Поиск")) && sees(By.clazz("android.widget.EditText")))
         device.findObject(By.clazz("android.widget.EditText"))?.let { it.click(); it.text = "Zivert" }
         pause(500)
-        submit()
+        val key = submit()
+        check("«Найти» убирает клавиатуру", !isTyping(), "нажали ${if (key) "на клавиатуре" else "Enter"}")
+        hideKeyboard()
         check("Поиск нашёл Zivert", wait(30) { device.findObjects(By.textContains("Zivert")).size >= 3 }, "строк ${device.findObjects(By.textContains("Zivert")).size}")
         shot("91-release-search", 2_500)
         smoothness("поиск")
+        check("Листаем найденное — клавиатура сама не открылась", !isTyping())
+        hideKeyboard()
 
         tap(By.desc("Главная"))
         var isRadio = tap(By.text("Эфир"), 2)
@@ -129,13 +133,17 @@ class SmokeTest {
         assertEquals("Не прошло проверок", 0, failed)
     }
 
-    /** «Найти» нажимаем на самой клавиатуре, а если её кнопок не видно — Enter. Оставшись открытой, она закрыла бы нижние кнопки: тогда убираем её «Назад», как человек */
-    private fun submit() {
+    /** «Найти» нажимаем на самой клавиатуре, а если её кнопок не видно — Enter. Отвечает, нашлась ли кнопка */
+    private fun submit(): Boolean {
         val key = device.wait(Until.findObject(By.pkg(Pattern.compile(".*(inputmethod|latin).*")).desc(Pattern.compile("(?i)(search|поиск|найти)"))), 3_000)
-        if (key == null || runCatching { key.click() }.isFailure) device.pressEnter()
+        val isPressed = key != null && runCatching { key.click() }.isSuccess
+        if (!isPressed) device.pressEnter()
         pause(1_000)
-        if (isTyping()) { say("Клавиатура осталась на экране, кнопка «Найти» ${if (key == null) "не найдена" else "нажата"}"); device.pressBack(); pause(800) }
+        return isPressed
     }
+
+    /** Оставшись открытой, клавиатура закрыла бы нижние кнопки: дальше проверялась бы уже она, а не приложение */
+    private fun hideKeyboard() { if (isTyping()) { device.pressBack(); pause(800) } }
 
     private fun isTyping(): Boolean = tools.uiAutomation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
 

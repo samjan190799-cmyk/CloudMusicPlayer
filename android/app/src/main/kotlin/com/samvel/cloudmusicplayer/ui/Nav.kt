@@ -1,10 +1,13 @@
 package com.samvel.cloudmusicplayer.ui
 
 import androidx.annotation.DrawableRes
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.samvel.cloudmusicplayer.R
 import com.samvel.cloudmusicplayer.core.Item
@@ -73,7 +76,7 @@ object Nav {
     var sheet by mutableStateOf<Sheet?>(null)
     /** Ссылка или слова, с которыми открыть поиск */
     var searchFor by mutableStateOf<String?>(null)
-    /** Нажали на открытую вкладку ещё раз — экран уезжает наверх */
+    /** Сколько раз нажимали на открытую вкладку ещё раз: `OnTabAgain` */
     var tops by mutableIntStateOf(0)
         private set
 
@@ -114,6 +117,13 @@ object Nav {
             else -> tab = Tab.Home
         }
     }
+}
+
+/** Нажали на открытую вкладку ещё раз — экран уезжает наверх. Нажатия до того, как экран открылся, — не его: иначе вкладки забывали бы своё место */
+@Composable
+fun OnTabAgain(work: suspend () -> Unit) {
+    val before = remember { Nav.tops }
+    LaunchedEffect(Nav.tops) { if (Nav.tops != before) work() }
 }
 
 /** Плеер и медиатека для экранов: прочитал — экран сам обновится, когда изменится */

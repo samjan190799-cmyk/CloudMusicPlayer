@@ -19,6 +19,7 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaButtonReceiver
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.MediaStyleNotificationHelper
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
@@ -57,13 +58,20 @@ class PlaybackService : MediaSessionService() {
             runCatching { ServiceCompat.startForeground(this, NOTIFICATION, starting(), if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0) }
                 .onFailure { Core.log("Плеер: уведомление не показалось — ${it.message}") }
             perform(action.removePrefix(PREFIX))
+            // Музыка уже играет — в шторке снова она со своими кнопками, а не «Подбираю музыку…»
+            if (isPlaybackOngoing && Playback.player.playWhenReady) triggerNotificationUpdate()
         }
         super.onStartCommand(intent, flags, startId)
         return START_NOT_STICKY
     }
 
+    /**
+     * Пока музыки нет, в шторке «Подбираю музыку…». Это тоже уведомление плеера: стоит простому хоть на миг появиться на его месте,
+     * и Android 14 считает плеер закрытым — убирает его из шторки и останавливает музыку
+     */
     private fun starting(): Notification = NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_status)
-        .setContentTitle(getString(R.string.starting_music)).setSilent(true).setOngoing(true).build()
+        .setContentTitle(getString(R.string.starting_music)).setSilent(true).setOngoing(true)
+        .apply { session?.let { setStyle(MediaStyleNotificationHelper.MediaStyle(it)) } }.build()
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Приложение смахнули: музыка играет дальше, а на паузе держать службу незачем
@@ -146,11 +154,16 @@ class PlaybackService : MediaSessionService() {
             if (Playback.loading.value == null && !Playback.state.value.isPlaying) release()
         }
 
-        /** Включить ничего не вышло — уведомление «Подбираю музыку…» больше не нужно */
+        /** Включить ничего не вышло — «Подбираю музыку…» больше не нужно: в шторке снова песня, которая стояла на паузе, а не было её — ничего */
         fun release() {
             val service = active ?: return
-            if (!Playback.state.value.isPlaying && !Playback.player.playWhenReady) ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            if (Playback.state.value.isPlaying || Playback.player.playWhenReady) return
+            if (Playback.state.value.song != null && service.isPlaybackOngoing) service.triggerNotificationUpdate()
+            else ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
+
+        /** Кто сейчас командует плеером не из приложения: шторка, наушники, часы, сама система. Без этого в журнале не видно, почему музыка встала */
+        val commander: String? get() = active?.session?.controllerForCurrentRequest?.packageName
     }
 }
 

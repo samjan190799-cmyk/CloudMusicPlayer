@@ -9,6 +9,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.net.ConnectivityManager
+import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
 import android.util.SizeF
@@ -121,17 +122,22 @@ abstract class Shots {
         view = activity.window.decorView
         // Полоски часов и жестов — как на настоящем телефоне. Сначала экран раскладывает себя сам, иначе его полоски затёрли бы наши
         live(200)
-        view.dispatchApplyWindowInsets(WindowInsets.Builder().setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 52, 0, 0)).setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, 40)).build())
+        if (Build.VERSION.SDK_INT >= 30) view.dispatchApplyWindowInsets(WindowInsets.Builder().setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 52, 0, 0)).setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, 40)).build())
     }
 
     /** Палец ведёт по экрану от одной высоты до другой (доли экрана) */
     protected fun swipe(from: Float, to: Float) {
-        val began = SystemClock.uptimeMillis()
-        fun touch(action: Int, place: Float) = MotionEvent.obtain(began, SystemClock.uptimeMillis(), action, view.width / 2f, view.height * place, 0).let { view.dispatchTouchEvent(it); it.recycle() }
+        fun touch(action: Int, place: Float) = touch(action, view.width / 2f, view.height * place)
         touch(MotionEvent.ACTION_DOWN, from)
         for (step in 1..20) { live(50); touch(MotionEvent.ACTION_MOVE, from + (to - from) * step / 20) }
         live(200)
         touch(MotionEvent.ACTION_UP, to)
+    }
+
+    private var pressed = 0L
+    protected fun touch(action: Int, x: Float, y: Float) {
+        if (action == MotionEvent.ACTION_DOWN) pressed = SystemClock.uptimeMillis()
+        MotionEvent.obtain(pressed, SystemClock.uptimeMillis(), action, x, y, 0).let { view.dispatchTouchEvent(it); it.recycle() }
     }
 }
 

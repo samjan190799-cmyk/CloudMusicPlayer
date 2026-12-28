@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -30,17 +31,19 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.samvel.cloudmusicplayer.R
 
+/** `onDone` — нажали «Найти» или «Отправить» на клавиатуре. Делать больше нечего — «Готово» просто убирает клавиатуру */
 @Composable
 fun Field(
     text: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier, icon: Int? = null, action: ImeAction = ImeAction.Done, isSecret: Boolean = false, lines: Int = 1,
-    capitals: KeyboardCapitalization = KeyboardCapitalization.Sentences, onDone: () -> Unit = {},
+    capitals: KeyboardCapitalization = KeyboardCapitalization.Sentences, onDone: (() -> Unit)? = null,
 ) = Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(colors.fill).heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
     if (icon != null) { Icon(icon, colors.second, 20.dp); Spacer(Modifier.width(10.dp)) }
     // Вернулись к полю с текстом или текст поменялся сам (вставили ссылку) — курсор в конце, а не перед ним
     var typed by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    val keyboard = LocalFocusManager.current
     BasicTextField(
         if (typed.text == text) typed else TextFieldValue(text, TextRange(text.length)), { value -> typed = value; if (value.text != text) onChange(value.text) }, modifier.weight(1f).padding(vertical = 12.dp), textStyle = Type.body.copy(color = colors.text), singleLine = lines == 1, maxLines = lines, cursorBrush = SolidColor(colors.accent),
-        keyboardOptions = KeyboardOptions(capitals, imeAction = action), keyboardActions = KeyboardActions(onAny = { onDone() }),
+        keyboardOptions = KeyboardOptions(capitals, imeAction = action), keyboardActions = KeyboardActions(onAny = { if (onDone != null) onDone() else keyboard.clearFocus() }),
         visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
         decorationBox = { field -> Box { if (text.isEmpty()) Label(hint, Type.body, colors.third, lines = 1); field() } },
     )

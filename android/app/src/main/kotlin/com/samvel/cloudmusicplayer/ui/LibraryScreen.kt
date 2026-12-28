@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,7 +68,7 @@ object LibraryState {
 fun LibraryScreen() {
     val list = rememberLazyListState()
     val kind = LibraryState.kind
-    LaunchedEffect(Nav.tops) { if (Nav.tops > 0) list.animateScrollToItem(0) }
+    OnTabAgain { list.animateScrollToItem(0) }
     Column {
         TopBar("Медиатека", isLarge = true) {
             if (kind == LibraryState.Kind.Playlists) RoundButton(R.drawable.ic_add, "Новый плейлист") { newPlaylist(open = true) }

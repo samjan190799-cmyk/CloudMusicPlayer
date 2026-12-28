@@ -218,7 +218,7 @@ fun SearchScreen() {
     val list = rememberLazyListState()
     val focus = remember { FocusRequester() }
     val keyboard = LocalFocusManager.current
-    LaunchedEffect(Nav.tops) { if (Nav.tops > 0) { list.animateScrollToItem(0); focus.requestFocus() } }
+    OnTabAgain { list.animateScrollToItem(0); focus.requestFocus() }
     LaunchedEffect(Nav.searchFor) {
         val asked = Nav.searchFor ?: return@LaunchedEffect
         Nav.searchFor = null
