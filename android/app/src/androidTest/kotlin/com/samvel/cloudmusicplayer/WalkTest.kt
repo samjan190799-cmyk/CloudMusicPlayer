@@ -7,13 +7,21 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.media3.common.Timeline
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -53,6 +61,9 @@ import com.samvel.cloudmusicplayer.ui.Page
 import com.samvel.cloudmusicplayer.ui.Sheet
 import com.samvel.cloudmusicplayer.ui.Tab
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -111,6 +122,51 @@ class WalkTest {
     /** Между «нашли» и «нажали» экран мог смениться — тогда ищем заново */
     private fun tap(what: BySelector, seconds: Int = 5): Boolean = wait(seconds) { runCatching { device.findObject(what)?.click() }.getOrNull() != null }
 
+    /** Где на экране кнопка с этой надписью. Если их несколько — самая нижняя: мини-плеер, а не строка списка */
+    private fun spot(about: String): Offset? = main {
+        fun views(view: View): Sequence<View> = sequence { yield(view); if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(views(view.getChildAt(index))) }
+        fun nodes(node: SemanticsNode): Sequence<SemanticsNode> = sequence { yield(node); for (child in node.children) yieldAll(nodes(child)) }
+        fun words(node: SemanticsNode) = node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() + node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+        activity()?.window?.decorView?.let(::views).orEmpty().filterIsInstance<RootForTest>().flatMap { nodes(it.semanticsOwner.rootSemanticsNode) }
+            .filter { SemanticsActions.OnClick in it.config && about in words(it) }.map { it.boundsInWindow }.filterNot { it.isEmpty }.maxByOrNull { it.top }?.center
+    }
+
+    /**
+     * Нажатие пальцем: место кнопки говорит само приложение. Поиск снаружи (`tap`) перебирает весь список и на новых Android
+     * идёт секундами: подсказка с кнопкой за это время исчезает. Он остаётся для шторки, виджета и чужих окон
+     */
+    private fun press(about: String, seconds: Int = 5): Boolean {
+        var place: Offset? = null
+        return wait(seconds) { place = spot(about); place != null } && place!!.run { device.click(x.toInt(), y.toInt()) }
+    }
+
+    @Volatile private var isWatching = true
+
+    /** Экран замер дольше секунды — записываем, на чём: человек увидел бы это как зависание */
+    private fun watch() = thread(isDaemon = true) {
+        val screen = Handler(Looper.getMainLooper())
+        while (isWatching) {
+            val asked = SystemClock.elapsedRealtime()
+            val answer = CountDownLatch(1)
+            screen.post(answer::countDown)
+            if (!answer.await(1, TimeUnit.SECONDS)) {
+                val place = Looper.getMainLooper().thread.stackTrace.take(16).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}" }
+                answer.await()
+                say("Экран замер на ${SystemClock.elapsedRealtime() - asked} мс: $place")
+            }
+            pause(300)
+        }
+    }
+
+    /** Сколько длится кадр. Видеокарты у эмулятора нет, поэтому важны не сами числа, а сравнение экранов между собой */
+    private fun frames(name: String) {
+        shell("dumpsys gfxinfo ${app.packageName} reset")
+        pause(2_000)
+        val report = shell("dumpsys gfxinfo ${app.packageName}").lines().map { it.trim() }
+        fun line(start: String) = report.firstOrNull { it.startsWith(start) }?.substringAfter(": ") ?: "?"
+        say("Кадры, $name: за 2 секунды ${line("Total frames rendered")}, половина быстрее ${line("50th percentile")}, 90% быстрее ${line("90th percentile")}")
+    }
+
     /** Интернет телефона целиком. До Android 9 оболочке это не позволено, а суперпользователю — можно */
     private fun internet(isOn: Boolean) {
         val word = if (isOn) "enable" else "disable"
@@ -143,10 +199,12 @@ class WalkTest {
         seed()
         open()
         home()
+        watch()
     }
 
     @After
     fun end() {
+        isWatching = false
         val surprises = Journal.text.lines().filter { Core.UNEXPECTED in it }
         check("Неожиданных ошибок в журнале нет", surprises.isEmpty(), surprises.joinToString("; "))
         assertEquals("Не прошло проверок", 0, failed)
@@ -180,6 +238,7 @@ class WalkTest {
     @Test
     fun a_screens() {
         shot("01-home", 4_000)
+        frames("главная")
         check("Главная: волна и радио на экране", device.hasObject(By.textContains("Моя волна")) && device.hasObject(By.text("Радио")))
         repeat(2) { device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4, device.displayWidth / 2, device.displayHeight / 4, 20) }
         shot("02-home-below")
@@ -235,13 +294,19 @@ class WalkTest {
         val list = songs.take(12)
         main { Nav.select(Tab.Library); LibraryState.kind = LibraryState.Kind.Favorites }
         val started = SystemClock.elapsedRealtime()
-        check("Нажали на песню — играет", tap(By.text(Library.favorites.value[0].title)) && isSounding(30), "${SystemClock.elapsedRealtime() - started} мс, ${state.song?.title}, ошибка: ${state.problem}")
+        check("Нажали на песню — играет", press(Library.favorites.value[0].title) && isSounding(30), "${SystemClock.elapsedRealtime() - started} мс, ${state.song?.title}, ошибка: ${state.problem}")
         val before = position
         pause(3_000)
         check("Время идёт", position - before in 2_300..3_900, "${position - before} мс за 3 секунды")
         check("Длина песни известна", abs(main { Playback.duration } - SoundStand.SECONDS * 1000) < 1500, main { Playback.duration })
-        check("Мини-плеер открывает плеер", tap(By.text(state.song!!.title).pkg(app.packageName)) or main { Nav.isPlayerOpen = true; true } && wait(3) { Nav.isPlayerOpen })
+        frames("медиатека, играет песня")
+        // Мини-плеер — одна большая кнопка с названием песни; в настройках других таких надписей нет
+        val title = main { Nav.select(Tab.Settings); state.song!!.title }
+        pause(1_000)
+        check("Мини-плеер открывает плеер", press(title) && wait(3) { Nav.isPlayerOpen })
+        main { Nav.select(Tab.Library); Nav.isPlayerOpen = true }
         shot("20-player", 2_500)
+        frames("плеер")
         main { Playback.seek(50_000) }
         check("Перемотка", wait(6) { position in 50_300..58_000 && state.isPlaying }, position)
         val first = state.song
@@ -274,11 +339,21 @@ class WalkTest {
         shot("23-lyrics", 6_000)
         main { Nav.isLyricsOpen = false; Nav.isPlayerOpen = false }
         // Плеер ещё уезжает вниз, а на нём такая же кнопка
-        pause(1_500)
+        wait(5) { spot("Свернуть плеер") == null }
         val bad = state.song!!
-        check("👎 в мини-плеере: играет следующая", tap(By.desc("Не нравится")) && wait(8) { state.song != bad && Library.isDisliked(bad) } && state.queue.none { it.song.id == bad.id }, state.song?.title ?: "")
+        // Всё вместе: на миг песня уже новая, а из очереди старую ещё не убрали
+        fun isGone() = state.song != bad && Library.isDisliked(bad) && state.queue.none { it.song.id == bad.id }
+        val asked = SystemClock.elapsedRealtime()
+        check("👎 в мини-плеере: играет следующая", press("Не нравится") && wait(8, ::isGone), "${state.song?.title}, ${SystemClock.elapsedRealtime() - asked} мс")
+        // Сразу: подсказка с кнопкой живёт шесть секунд, а снимок на медленном эмуляторе может идти дольше
+        check("«Вернуть» снимает 👎 и возвращает песню", press("Вернуть") && wait(5) { !Library.isDisliked(bad) && state.song == bad }, state.song?.title ?: "")
+        // Ещё раз — для снимка. Два 👎 подряд приложение считает двойным нажатием
+        pause(1_000)
+        press("Не нравится")
+        wait(5, ::isGone)
+        val message = Messages.current.value
         shot("24-disliked", 500)
-        check("«Вернуть» снимает 👎", tap(By.text("Вернуть")) && wait(5) { !Library.isDisliked(bad) })
+        main { message?.action?.invoke(); Messages.hide(message) }
         main { Playback.playNext(listOf(songs[30 % songs.size])) }
         check("«Играть следующей»", state.upcoming.firstOrNull()?.song?.id == songs[30 % songs.size].id)
         main { Appearance.current = Appearance.Dark; home() }

@@ -57,6 +57,15 @@ class SmokeTest {
 
     private fun swipeUp() = device.swipe(device.displayWidth / 2, device.displayHeight * 7 / 10, device.displayWidth / 2, device.displayHeight * 3 / 10, 24)
 
+    /** Плавность: сколько кадров опоздало, пока палец листает экран. Видеокарты у эмулятора нет, поэтому важно сравнение экранов и версий, а не сами числа */
+    private fun smoothness(name: String) {
+        shell("dumpsys gfxinfo $APP reset")
+        repeat(4) { swipeUp() }
+        val report = shell("dumpsys gfxinfo $APP").lines().map { it.trim() }
+        fun line(start: String) = report.firstOrNull { it.startsWith(start) }?.substringAfter(": ") ?: "?"
+        say("Плавность, $name: кадров ${line("Total frames rendered")}, опоздали ${line("Janky frames")}, половина быстрее ${line("50th percentile")}, 90% быстрее ${line("90th percentile")}")
+    }
+
     /** Играет ли — спрашиваем у системы: она показывает это в шторке и на экране блокировки */
     private fun isPlaying(): Boolean = shell("dumpsys media_session").substringAfter("package=$APP", "").take(2_500).let { Regex("""state=(PLAYING\(3\)|3)[,)]""").containsMatchIn(it) }
 
@@ -70,6 +79,9 @@ class SmokeTest {
         say("Готовая сборка, первый запуск: ${launch()}")
         check("Готовая сборка открылась", sees(By.textContains("Моя волна"), 25) && sees(By.text("Радио")))
         shot("90-release-home", 5_000)
+        smoothness("главная")
+        // Нажали на вкладку, которая уже открыта, — список уезжает в начало
+        tap(By.desc("Главная"))
 
         check("Поиск открывается", tap(By.desc("Поиск")) && sees(By.clazz("android.widget.EditText")))
         device.findObject(By.clazz("android.widget.EditText"))?.let { it.click(); it.text = "Zivert" }
@@ -77,6 +89,7 @@ class SmokeTest {
         submit()
         check("Поиск нашёл Zivert", wait(30) { device.findObjects(By.textContains("Zivert")).size >= 3 }, "строк ${device.findObjects(By.textContains("Zivert")).size}")
         shot("91-release-search", 2_500)
+        smoothness("поиск")
 
         tap(By.desc("Главная"))
         var isRadio = tap(By.text("Эфир"), 2)
