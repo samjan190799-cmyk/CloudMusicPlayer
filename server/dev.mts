@@ -1,0 +1,38 @@
+import { createServer } from "node:http"
+import { readFile } from "node:fs/promises"
+import { handle, PREFIX } from "./src/api.mts"
+import { MemoryStore } from "./src/store.mts"
+
+/**
+ * Сервер на своём компьютере, без Netlify: `node dev.mts 8787`. Всё хранится в памяти и пропадает при остановке.
+ * С ним проверяются приложения
+ */
+const store = new MemoryStore()
+const pages: Record<string, [string, string]> = {
+  "/": ["index.html", "text/html"],
+  "/connect": ["connect/index.html", "text/html"],
+  "/style.css": ["style.css", "text/css"],
+}
+
+const server = createServer(async (incoming, outgoing) => {
+  const url = new URL(incoming.url ?? "/", "http://localhost")
+  if (!url.pathname.startsWith(PREFIX)) {
+    const page = pages[url.pathname]
+    outgoing.writeHead(page ? 200 : 404, { "content-type": `${page?.[1] ?? "text/plain"}; charset=utf-8` })
+    outgoing.end(page ? await readFile(new URL(`public/${page[0]}`, import.meta.url)) : "")
+    return
+  }
+  const chunks: Buffer[] = []
+  for await (const chunk of incoming) chunks.push(chunk as Buffer)
+  const headers = Object.entries(incoming.headers).flatMap(([name, value]) => (typeof value === "string" ? [[name, value] as [string, string]] : []))
+  const body = incoming.method === "GET" || incoming.method === "HEAD" ? null : new Uint8Array(Buffer.concat(chunks))
+  const response = await handle(new Request(url, { method: incoming.method ?? "GET", headers, body }), store)
+  outgoing.writeHead(response.status, Object.fromEntries(response.headers))
+  outgoing.end(Buffer.from(await response.arrayBuffer()))
+  if (process.env.LOG) console.log(incoming.method, url.pathname, response.status)
+})
+
+server.listen(Number(process.argv[2] ?? 8787), "127.0.0.1", () => {
+  const address = server.address()
+  console.log(`Сервер: http://127.0.0.1:${typeof address === "object" && address ? address.port : ""}`)
+})

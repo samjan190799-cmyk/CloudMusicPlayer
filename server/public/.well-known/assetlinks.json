@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.samvel.cloudmusicplayer",
+      "sha256_cert_fingerprints": [
+        "1C:45:1D:F8:ED:DE:1E:31:B4:8B:AC:42:40:0F:75:FB:31:08:5E:C8:50:EF:CF:4B:97:59:BA:9B:51:93:59:C1"
+      ]
+    }
+  }
+]
