@@ -135,6 +135,17 @@ object Library {
     val albums = Saved("Albums.json", Item.serializer())
     val dislikes = Saved("Dislikes.json", Mark.serializer())
     val notes = Saved("MusicMemory.json", Note.serializer())
+    /** Когда поставили ♥: у самой песни этого нет, а порядок списка — ещё не время */
+    internal val likes = Saved("Likes.json", Like.serializer())
+
+    @Serializable
+    internal data class Like(val id: String, val at: Long)
+
+    /**
+     * По этому времени песни встают на других устройствах, а из ♥ и 👎 остаётся то, что позже: в машине без интернета
+     * до сверки проходят часы. Времени до выхода приложения не верим — у магнитол сбиваются часы
+     */
+    val likedAt: Map<String, Long> get() = likes.value.filter { it.at > Core.released }.associate { it.id to it.at }
 
     @Volatile private var liked = SongSet(emptyList())
     @Volatile private var disliked = SongSet(emptyList())
@@ -144,11 +155,11 @@ object Library {
     var onTasteChanged: () -> Unit = {}
 
     fun load() {
-        listOf(favorites, playlists, history, follows, albums, dislikes, notes).forEach { it.load() }
+        listOf(favorites, playlists, history, follows, albums, dislikes, notes, likes).forEach { it.load() }
         rebuild()
     }
 
-    fun writeAll() = listOf(favorites, playlists, history, follows, albums, dislikes, notes).forEach { it.write() }
+    fun writeAll() = listOf(favorites, playlists, history, follows, albums, dislikes, notes, likes).forEach { it.write() }
 
     /** Всё сразу: то, что сравнивает и меняет синхронизация */
     data class Contents(
@@ -204,18 +215,28 @@ object Library {
 
     /** Добавить; того, что уже есть, не повторяем. Сколько добавилось */
     fun addFavorites(songs: List<Song>): Int {
-        var added = 0
+        var fresh = emptyList<Song>()
         favorites.update { list ->
             val known = SongSet(list)
-            val fresh = unique(songs).filter { it !in known }
-            added = fresh.size
+            fresh = unique(songs).filter { it !in known }
             fresh + list
         }
+        rememberLikes(fresh)
         // Песне поставили ♥ — отметка «не нравится» больше не нужна
         val set = SongSet(songs)
         dislikes.update { marks -> marks.filter { it.song !in set } }
         rebuild()
-        return added
+        return fresh.size
+    }
+
+    private fun rememberLikes(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        val now = Core.now()
+        val fresh = songs.mapIndexed { index, song -> Like(song.id, now - index) }
+        likes.update { list ->
+            val kept = favorites.value.map { it.id }.toSet() - fresh.map { it.id }.toSet()
+            fresh + list.filter { it.id in kept }
+        }
     }
 
     fun removeFavorite(song: Song) {
@@ -241,6 +262,7 @@ object Library {
         dislikes.update { marks -> marks.filterNot { SongSet.same(it.song, song) } }
         val returned = removed.filter { it.wasFavorite }.map { it.song }
         if (returned.isNotEmpty()) favorites.update { returned + it }
+        rememberLikes(returned)
         rebuild()
         return returned.isNotEmpty()
     }

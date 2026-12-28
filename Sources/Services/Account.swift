@@ -288,6 +288,8 @@ final class Account: ObservableObject {
         watch(SavedAlbumsManager.shared.$collections, .albums)
         watch(MusicMemory.shared.$facts, .notes)
         watch(ListeningHistory.shared.$entries, .history)
+        // На других устройствах очищенная история тоже должна исчезнуть
+        ListeningHistory.shared.$entries.dropFirst().filter { $0.isEmpty }.sink { [weak self] _ in self?.changed(nil) }.store(in: &subscriptions)
         watch(DownloadManager.shared.$localTracks, nil)
         // ♥ ставят и по нескольку подряд — отправляем вместе
         edited.debounce(for: .seconds(3), scheduler: DispatchQueue.main).sink { [weak self] in
@@ -320,7 +322,7 @@ final class Account: ObservableObject {
     private func changed(_ part: LibraryPart?) {
         if let part = part { versions[part, default: 0] += 1 }
         guard !isInstalling else { return }
-        // Историю отдельно не отправляем: она уйдёт со следующей сверкой
+        // Историю отдельно не отправляем: она уйдёт со следующей сверкой. Очищенную — сразу, см. ниже
         guard part != .history else { return }
         hasUnsent = true
         edited.send()

@@ -240,7 +240,7 @@ class AccountTest {
         val list = Item(Item.Kind.Playlist, "VLPL123", "Рок", "YouTube", count = 30)
         val (phone, car) = two {
             Library.toggleFollow(artist); Library.toggleFollow(nobody); Library.toggleAlbum(album); Library.toggleAlbum(list)
-            Library.remember(Note("Любит Кино", "Кино", null, Note.Opinion.Love)); Library.dislike(song(7)); Library.dislike(song(8))
+            Library.remember(Note("Любит Кино", "Кино", null, Note.Opinion.Love)); Library.dislike(song(7)); Thread.sleep(2); Library.dislike(song(8))
             repeat(3) { Library.played(apple); Thread.sleep(2) }
             Library.played(video)
         }
@@ -269,6 +269,40 @@ class AccountTest {
         phone { Library.history.update { emptyList() } }
         phone.sync(); car.sync()
         car { assertEquals(0, Library.history.value.size) }
+    }
+
+    @Test fun `прослушивания не удваиваются, а очищенная история не возвращается`() {
+        fun heard() = Library.history.value.map { it.song.title to it.count }
+        val (phone, car) = two { repeat(3) { Library.played(video); Thread.sleep(2) }; Library.played(song(1)) }
+        // Ту же песню включили из каталога Apple: строка одна, а номер у неё уже другой
+        car { Library.played(Song("77", video.title, video.artist, seconds = 213)); assertEquals(listOf(video.title to 4, "Песня 1" to 1), heard()) }
+        car.sync(); phone.sync(); car.sync()
+        for (one in listOf(phone, car)) one { assertEquals(listOf(video.title to 4, "Песня 1" to 1), heard()) }
+        // Очистили и тут же включили одну из прежних песен
+        car { Library.history.update { emptyList() }; Thread.sleep(2); Library.played(song(1)) }
+        car.sync(); phone.sync()
+        for (one in listOf(phone, car)) one { assertEquals(listOf("Песня 1" to 1), heard()) }
+        // Всё, что было в истории, включили ещё раз — это не очистка
+        phone { Library.played(song(2)) }
+        car { Library.played(song(1)) }
+        phone.sync(); car.sync(); phone.sync()
+        for (one in listOf(phone, car)) one { assertEquals(mapOf("Песня 1" to 2, "Песня 2" to 1), heard().toMap()) }
+    }
+
+    @Test fun `из ♥ и 👎 остаётся то, что поставили позже`() {
+        val (phone, car) = two()
+        // В машине нет интернета: ♥ поставили раньше, чем 👎 на телефоне, а отправили позже
+        car { Library.addFavorites(listOf(song(1))) }
+        Thread.sleep(5)
+        phone { Library.dislike(song(1)); Library.dislike(song(2)) }
+        phone.sync()
+        Thread.sleep(5)
+        car { Library.addFavorites(listOf(song(2))) }
+        car.sync(); phone.sync()
+        for (one in listOf(phone, car)) one {
+            assertEquals(listOf("Песня 2"), names(Library.favorites.value))
+            assertEquals(listOf("Песня 1"), Library.dislikes.value.map { it.song.title })
+        }
     }
 
     @Test fun `скачанное видно на других устройствах`() {

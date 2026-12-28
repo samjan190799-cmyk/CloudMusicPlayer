@@ -91,7 +91,7 @@ struct SettingsView: View {
                     history.clear()
                 }
             } message: {
-                Text("Разделы «Продолжить слушать» и «Часто слушаете» начнутся заново.")
+                Text("Разделы «Продолжить слушать» и «Часто слушаете» начнутся заново\(Account.shared.isIn ? " на всех ваших устройствах" : "").")
             }
             .sheet(isPresented: $showSurpriseSetup) {
                 SurpriseSetupView()

@@ -190,8 +190,9 @@ struct SharedChanges: Encodable {
         follows = Self.change(was.follows, now.follows, isLost: lost.contains(.follows))
         albums = Self.change(was.albums, now.albums, isLost: lost.contains(.albums))
         notes = Self.change(was.notes, now.notes, isLost: lost.contains(.notes))
-        history = Self.history(was.history, now.history)
-        clearsHistory = !was.history.isEmpty && now.history.isEmpty && !lost.contains(.history) ? true : nil
+        let isCleared = !lost.contains(.history) && Self.isCleared(was.history, now.history)
+        history = Self.history(isCleared ? [] : was.history, now.history)
+        clearsHistory = isCleared ? true : nil
         playlists = Self.playlists(was.playlists, now.playlists, isLost: lost.contains(.playlists))
         self.found = found.isEmpty ? nil : found
     }
@@ -226,6 +227,14 @@ struct SharedChanges: Encodable {
             return song
         }
         return add.isEmpty ? nil : SharedChange(add: add)
+    }
+
+    /// Историю очистили — и, может быть, уже успели что-то включить. Поодиночке записи не исчезают, а тут из прежних
+    /// не осталось ни одной нетронутой, и не потому, что все эти песни включили ещё раз
+    private static func isCleared(_ was: [ShownRow<SharedSong>], _ now: [ShownRow<SharedSong>]) -> Bool {
+        let new = index(now)
+        return !was.isEmpty && !was.contains { new[$0.key]?.at == $0.item.at }
+            && was.contains { (new[$0.key]?.count ?? 0) <= ($0.item.count ?? 1) }
     }
 
     private static func playlists(_ was: [ShownRow<SharedPlaylist>], _ now: [ShownRow<SharedPlaylist>], isLost: Bool) -> SharedPlaylistChange? {

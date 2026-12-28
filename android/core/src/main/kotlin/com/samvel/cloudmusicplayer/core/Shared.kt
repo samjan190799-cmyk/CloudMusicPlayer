@@ -162,17 +162,20 @@ data class Changes(
 
     companion object {
         /** `lost` — разделы, чьи файлы на устройстве пропали: из них ничего не удаляем */
-        fun between(was: Shown, now: Shown, lost: Set<Part> = emptySet()): Changes = Changes(
-            songs(was.favorites, now.favorites, Part.Favorites in lost),
-            songs(was.dislikes, now.dislikes, Part.Dislikes in lost),
-            songs(was.songs, now.songs, false),
-            change(was.follows, now.follows, Part.Follows in lost),
-            change(was.albums, now.albums, Part.Albums in lost),
-            change(was.notes, now.notes, Part.Notes in lost),
-            history(was.history, now.history),
-            true.takeIf { was.history.isNotEmpty() && now.history.isEmpty() && Part.History !in lost },
-            playlists(was.playlists, now.playlists, Part.Playlists in lost),
-        )
+        fun between(was: Shown, now: Shown, lost: Set<Part> = emptySet()): Changes {
+            val isCleared = Part.History !in lost && isCleared(was.history, now.history)
+            return Changes(
+                songs(was.favorites, now.favorites, Part.Favorites in lost),
+                songs(was.dislikes, now.dislikes, Part.Dislikes in lost),
+                songs(was.songs, now.songs, false),
+                change(was.follows, now.follows, Part.Follows in lost),
+                change(was.albums, now.albums, Part.Albums in lost),
+                change(was.notes, now.notes, Part.Notes in lost),
+                history(if (isCleared) emptyMap() else was.history, now.history),
+                true.takeIf { isCleared },
+                playlists(was.playlists, now.playlists, Part.Playlists in lost),
+            )
+        }
 
         private fun <T> change(was: Map<String, T>, now: Map<String, T>, isLost: Boolean, isRicher: (T, T) -> Boolean = { _, _ -> false }): Change<T>? {
             val change = Change(
@@ -188,12 +191,29 @@ data class Changes(
             (old.video == null && new.video != null) || (old.apple == null && new.apple != null) || (old.cover == null && new.cover != null)
         }
 
-        /** Прослушивания складываются: отправляем, сколько прибавилось */
-        private fun history(was: Map<String, SharedSong>, now: Map<String, SharedSong>): Change<SharedSong>? = now.mapNotNull { (key, song) ->
-            val before = was[key]
-            val more = (song.count ?: 1) - (before?.count ?: 0)
-            song.copy(count = more).takeIf { more > 0 && song.at != before?.at }
-        }.takeIf { it.isNotEmpty() }?.let { Change(it) }
+        /**
+         * Прослушивания складываются: отправляем, сколько прибавилось. Ту же песню могли включить из другого источника:
+         * строка в истории остаётся одна, а номер у неё уже новый — прежние прослушивания серверу известны
+         */
+        private fun history(was: Map<String, SharedSong>, now: Map<String, SharedSong>): Change<SharedSong>? {
+            val renamed = was.filterKeys { it !in now }.values.groupBy { SongSet.identity(it.open()) }
+            return now.mapNotNull { (key, song) ->
+                val before = listOfNotNull(was[key]) + SongSet.identity(song.open())?.let(renamed::get).orEmpty()
+                val more = (song.count ?: 1) - before.sumOf { it.count ?: 1 }
+                song.copy(count = more).takeIf { more > 0 && before.none { it.at == song.at } }
+            }.takeIf { it.isNotEmpty() }?.let { Change(it) }
+        }
+
+        /**
+         * Историю очистили — и, может быть, уже успели что-то включить. Поодиночке записи не исчезают, а тут из прежних
+         * не осталось ни одной нетронутой, и не потому, что все эти песни включили ещё раз
+         */
+        private fun isCleared(was: Map<String, SharedSong>, now: Map<String, SharedSong>): Boolean {
+            if (was.isEmpty()) return false
+            val named = now.values.mapNotNull { song -> SongSet.identity(song.open())?.let { it to song } }.toMap()
+            val pairs = was.map { (key, song) -> song to (now[key] ?: SongSet.identity(song.open())?.let(named::get)) }
+            return pairs.none { (old, new) -> new != null && new.at == old.at } && pairs.any { (old, new) -> (new?.count ?: 0) <= (old.count ?: 1) }
+        }
 
         private fun playlists(was: Map<String, SharedPlaylist>, now: Map<String, SharedPlaylist>, isLost: Boolean): PlaylistChange? {
             val edit = now.mapNotNull { (id, playlist) ->

@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -229,8 +230,10 @@ object Account {
     @OptIn(FlowPreview::class)
     fun follow(downloaded: Flow<*>, isOnline: StateFlow<Boolean>, isActive: () -> Boolean) {
         val lists: List<Flow<*>> = with(Library) { listOf(favorites.flow, playlists.flow, follows.flow, albums.flow, dislikes.flow, notes.flow) } + downloaded
-        // Человек ставит ♥ подряд — отправляем вместе. Историю отдельно не шлём: она уйдёт со следующей сверкой
-        scope.launch { merge(*lists.map { it.drop(1) }.toTypedArray()).debounce(3_000).collect { ready(); if (isIn && !changes().isEmpty) sync() } }
+        // Человек ставит ♥ подряд — отправляем вместе. Историю отдельно не шлём: она уйдёт со следующей сверкой.
+        // А вот очищенную — сразу: на других устройствах она тоже должна исчезнуть
+        val edits = lists.map { it.drop(1) } + Library.history.flow.drop(1).filter { it.isEmpty() }
+        scope.launch { merge(*edits.toTypedArray()).debounce(3_000).collect { ready(); if (isIn && !changes().isEmpty) sync() } }
         scope.launch { isOnline.drop(1).collect { if (it) syncSoon(1_000) } }
         scope.launch {
             while (true) {
@@ -256,8 +259,11 @@ object Account {
     internal fun changesForTests() = changes()
 
     private fun changes(): Changes {
-        return Changes.between(memory.shown, show(Library.contents, memory.shown.favorites.mapValues { it.value.at ?: 0 }), memory.lost)
+        return Changes.between(memory.shown, show(Library.contents, dates(memory.shown)), memory.lost)
     }
+
+    /** Когда поставили ♥: о чём сервер уже знает — как у него, новое — как запомнил телефон */
+    private fun dates(known: Shown): Map<String, Long> = Library.likedAt + known.favorites.mapValues { it.value.at ?: 0 }
 
     /** true — всё совпало */
     suspend fun sync(): Boolean = withContext(Dispatchers.Default) {
@@ -283,7 +289,7 @@ object Account {
         repeat(6) {
             val was = Library.contents
             val known = memory
-            val shown = show(was, known.shown.favorites.mapValues { it.value.at ?: 0 })
+            val shown = show(was, dates(known.shown))
             val answer = ask("sync", buildJsonObject {
                 put("have", known.have)
                 put("now", Core.now())
@@ -346,7 +352,7 @@ object Account {
         return result
     }
 
-    /** Когда поставили ♥. Даты у песни нет, но порядок известен: свежие — первыми */
+    /** Когда поставили ♥. У песен из прежних версий даты нет, но порядок известен: свежие — первыми */
     internal fun ages(songs: List<Song>, dates: Map<String, Long>, now: Long): Map<String, Long> {
         val result = HashMap<String, Long>(songs.size * 2)
         var limit = maxOf(now, dates.values.maxOrNull() ?: 0)

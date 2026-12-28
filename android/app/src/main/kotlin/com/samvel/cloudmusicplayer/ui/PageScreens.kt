@@ -382,7 +382,8 @@ private fun HistoryPage() {
 }
 
 fun askToClearHistory() {
-    Nav.sheet = Sheet.Ask("Очистить историю прослушиваний?", "Разделы «Недавно» и «Часто слушаете» начнутся заново.", "Очистить") { Library.history.update { emptyList() } }
+    val where = if (Account.isIn) " на всех ваших устройствах" else ""
+    Nav.sheet = Sheet.Ask("Очистить историю прослушиваний?", "Разделы «Недавно» и «Часто слушаете» начнутся заново$where.", "Очистить") { Library.history.update { emptyList() } }
 }
 
 @Composable
