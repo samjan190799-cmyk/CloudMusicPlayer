@@ -66,7 +66,7 @@ open CloudMusicPlayer.xcodeproj
 
 ### Вход и общая медиатека
 
-Один аккаунт на iPhone, Android и в машине. На iPhone — «Вход с Apple» или логин с паролем, на Android и в машине — логин или код, который подтверждают на уже вошедшем телефоне. Сервер аккаунтов — папка `server/`, как его запустить — в [`server/README.md`](server/README.md).
+Один аккаунт на iPhone, Android, компьютере и в машине. На iPhone — «Вход с Apple» или логин с паролем, на остальных — логин или код, который подтверждают на уже вошедшем телефоне. Сервер аккаунтов — папка `server/`, как его запустить — в [`server/README.md`](server/README.md).
 
 ### Android
 
@@ -77,5 +77,16 @@ cd android
 ./gradlew :app:assembleDebug      # для разработки
 ./gradlew :core:test              # проверки без телефона
 ```
+
+### Компьютер (Windows)
+
+Та же программа для Windows 10 и 11 — в `android/desktop/`, экраны и плеер у неё общие с Android (`android/common/`). Установщик собирается на Linux:
+
+```bash
+sudo apt install nsis gcc-mingw-w64-x86-64
+android/desktop/windows/build.sh  # → android/desktop/build/CloudPlayer-<версия>-Setup.exe
+```
+
+`.github/workflows/windows.yml` ставит его на настоящие Windows и проверяет: окно, поиск, звук, кнопки мультимедиа, обновление и удаление.
 
 CI (`.github/workflows/swift-ci.yml`) собирает неподписанный IPA на каждый push в `main`; `deploy-testflight.yml` отправляет сборку в TestFlight.

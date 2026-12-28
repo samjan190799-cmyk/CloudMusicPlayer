@@ -21,7 +21,14 @@ function Check([string]$what, $isGood, [string]$detail = '') {
 }
 function Part([string]$name, [scriptblock]$work) {
     Say "== $name"
-    try { . $work } catch { $script:failed++; Say "НЕТ   $name — сценарий прервался: $($_.Exception.Message) ($($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))" }
+    try { . $work } catch {
+        $script:failed++
+        Say "НЕТ   $name — сценарий прервался: $($_.Exception.Message) ($($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))"
+        Shot "прервался-$($_.InvocationInfo.ScriptLineNumber)"
+        # Следующая часть начинается с чистого листа
+        Get-Process CloudPlayer -ErrorAction SilentlyContinue | Stop-Process -Force
+        $script:window = $null
+    }
 }
 function Wait-For([scriptblock]$what, [double]$seconds = 10, [int]$step = 50) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -36,17 +43,23 @@ $none = [IntPtr]::Zero
 $script:window = $null
 $script:log = $null
 
-# Открыть и дождаться окна. Журнал программы — в файле: `cloudplayer.loud` дописан в start.txt
+# Просим программу повторять журнал наружу: файл `start.txt` читает CloudPlayer.exe
+function Set-Loud([string]$more = '') {
+    $file = "$place\app\start.txt"
+    Text $file ("-Dcloudplayer.loud=1`n-Dstdout.encoding=UTF-8`n-Dstderr.encoding=UTF-8`n$more`n" + [IO.File]::ReadAllText($file))
+}
+
+# Открыть и дождаться окна. Журнал программы — в файле, если его попросили (Set-Loud)
 function Open-Program([string]$name, [string]$file = "$place\CloudPlayer.exe") {
     $script:log = "$Shots\log-$name.txt"
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $script:program = Start-Process $file -PassThru -RedirectStandardOutput $script:log -RedirectStandardError "$Shots\log-$name-errors.txt"
     $null = $script:program.Handle
     $script:window = Wait-For { $found = [Desk]::Program(); if ($found -ne $none) { $found } } 60 20
+    if (-not $script:window) { throw "окно не появилось. $((Journal) -join ' | ') $([IO.File]::ReadAllText("$Shots\log-$name-errors.txt"))" }
     $isThere = $clock.ElapsedMilliseconds
     $null = Wait-For { [Desk]::Colors($script:window) -gt 60 } 30 20
     Say "      $name`: окно через $isThere мс, картинка через $($clock.ElapsedMilliseconds) мс"
-    if (-not $script:window) { throw 'окно не появилось' }
     $null = [Desk]::Front($script:window)
 }
 
@@ -59,7 +72,12 @@ function Close-Program {
     $script:window = $null
 }
 
-function Journal { if (Test-Path $script:log) { [IO.File]::ReadAllLines($script:log) } else { @() } }
+function Journal {
+    if (-not (Test-Path $script:log)) { return @() }
+    # Программа файл ещё пишет, поэтому открываем его, не мешая ей
+    $reader = New-Object IO.StreamReader (New-Object IO.FileStream $script:log, 'Open', 'Read', 'ReadWrite'), ([Text.Encoding]::UTF8)
+    try { $reader.ReadToEnd() -split "`r?`n" } finally { $reader.Dispose() }
+}
 function Saved { [IO.File]::ReadAllText("$env:APPDATA\CloudPlayer\Queue.json") | ConvertFrom-Json }
 
 # ---- Карточка с песней: то, что Windows показывает рядом с громкостью и на экране блокировки
@@ -156,9 +174,7 @@ Part 'Закрытие и ускорение запуска' {
     Close-Program
     Check 'Программа подготовила себе быстрый запуск' (Test-Path -LiteralPath "$place\app\classes.jsa")
     foreach ($file in "$place\crash.log", "$env:APPDATA\CloudPlayer\errors.txt") { Check "Нет файла с ошибками $(Split-Path $file -Leaf)" (-not (Test-Path -LiteralPath $file)) $(if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) }) }
-    # Журнал программы нужен проверке: просим повторять его наружу
-    $start = "$place\app\start.txt"
-    Text $start ("-Dcloudplayer.loud=1`n" + [IO.File]::ReadAllText($start))
+    Set-Loud
     foreach ($n in 1..3) { Open-Program "запуск-$n"; Start-Sleep 2; Close-Program }
 }
 
@@ -319,7 +335,7 @@ Part 'Обновление, пока программа открыта' {
     Check 'Установщик сам закрыл программу и обновил её' ($setup.ExitCode -eq 0 -and $script:program.HasExited -and (Test-Path -LiteralPath "$place\CloudPlayer.exe")) ("{0:0} с" -f $clock.Elapsed.TotalSeconds)
     Check 'Ярлык, убранный со стола, не вернулся' (-not (Test-Path $desktop))
     Check 'Песни и настройки на месте' ((Test-Path "$env:APPDATA\CloudPlayer\Downloads.json") -and (Test-Path "$env:LOCALAPPDATA\CloudPlayer\songs\tone-aac.m4a"))
-    Text "$place\app\start.txt" ("-Dcloudplayer.loud=1`n-Dsun.java2d.uiScale=1.5`n" + [IO.File]::ReadAllText("$place\app\start.txt"))
+    Set-Loud '-Dsun.java2d.uiScale=1.5'
     Open-Program 'после-обновления'
     Start-Sleep 5
     Shot '13-scale-150'
