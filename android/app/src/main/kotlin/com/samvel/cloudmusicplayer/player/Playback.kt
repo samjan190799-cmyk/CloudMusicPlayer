@@ -27,6 +27,7 @@ import com.samvel.cloudmusicplayer.core.Endless
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.LiveRadio
 import com.samvel.cloudmusicplayer.core.LiveStation
+import com.samvel.cloudmusicplayer.core.RadioMemoryStore
 import com.samvel.cloudmusicplayer.core.RadioSession
 import com.samvel.cloudmusicplayer.core.RadioStation
 import com.samvel.cloudmusicplayer.core.RadioStations
@@ -234,6 +235,12 @@ object Playback : Deck {
         }
     }
 
+    /** Станция забывает, что на ней звучало, и снова может включить эти песни */
+    fun forget(station: RadioStation) {
+        (endless as? RadioSession)?.takeIf { it.context == station.context }?.forget()
+        RadioMemoryStore.save(station.id, null)
+    }
+
     fun startWave(style: WaveStyle? = null) {
         if (style != null && style != wave.style) wave.style = style
         else if (context == Wave.CONTEXT && queue.isNotEmpty()) { toggle(); return }
@@ -315,6 +322,17 @@ object Playback : Deck {
         stopWaiting()
         player.seekTo(place, 0)
         resume()
+        changed()
+    }
+
+    /** Открыть песню заново с начала: у неё теперь другая запись */
+    fun reload() {
+        val entry = queue.getOrNull(index)?.takeIf { stations.isEmpty() } ?: return
+        val isOn = player.playWhenReady
+        player.stop()
+        player.replaceMediaItem(index, item(entry))
+        player.seekTo(index, 0)
+        if (isOn) resume()
         changed()
     }
 

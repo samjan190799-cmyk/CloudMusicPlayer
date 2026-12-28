@@ -29,6 +29,7 @@ import com.samvel.cloudmusicplayer.phone.PhoneJs
 import com.samvel.cloudmusicplayer.phone.PhonePrefs
 import com.samvel.cloudmusicplayer.player.Downloads
 import com.samvel.cloudmusicplayer.player.Playback
+import com.samvel.cloudmusicplayer.ui.Live
 import java.util.Locale
 
 @SuppressLint("StaticFieldLeak") // контекст всего приложения, а не экрана
@@ -49,6 +50,8 @@ class App : Application(), SingletonImageLoader.Factory {
         SoundFinder.load()
         Downloads.load()
         Playback.restore()
+        Library.onTasteChanged = { Playback.tasteChanged() }
+        Live.start()
         registerActivityLifecycleCallbacks(Screens)
         // Программа плеера YouTube готовится несколько секунд — начинаем, как только приложение открылось
         Handler(Looper.getMainLooper()).postDelayed({ YouTubeLinks.warmUpInBackground() }, 1_200)

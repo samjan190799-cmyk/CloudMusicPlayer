@@ -2,15 +2,54 @@ package com.samvel.cloudmusicplayer
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.core.net.toUri
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import com.samvel.cloudmusicplayer.player.Actions
+import com.samvel.cloudmusicplayer.player.Downloads
+import com.samvel.cloudmusicplayer.player.Playback
+import com.samvel.cloudmusicplayer.ui.Nav
+import com.samvel.cloudmusicplayer.ui.Page
+import com.samvel.cloudmusicplayer.ui.Root
+import com.samvel.cloudmusicplayer.ui.Tab
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
+        val clear = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
+        enableEdgeToEdge(clear, clear)
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
+        setContent { Root() }
+        if (savedInstanceState == null) follow(intent)
+        Downloads.resume()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        follow(intent)
+    }
+
+    /** Виджет, плитка, уведомление, значок приложения и «Поделиться» из YouTube */
+    private fun follow(intent: Intent) {
+        // Открыли из списка недавних: старое намерение уже исполнено
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        if (intent.action == Intent.ACTION_SEND) { intent.getStringExtra(Intent.EXTRA_TEXT)?.let(Nav::search); return }
+        when (intent.data?.takeIf { it.scheme == "cloudplayer" }?.host) {
+            "player" -> if (Playback.state.value.song != null) Nav.isPlayerOpen = true
+            "downloads" -> { Nav.select(Tab.Library); Nav.open(Page.Downloaded) }
+            "wave" -> Playback.startWave()
+            "favorites" -> Actions.playFavorites()
+            "search" -> Nav.search("")
+            "assistant" -> Nav.select(Tab.Assistant)
+        }
     }
 
     companion object {

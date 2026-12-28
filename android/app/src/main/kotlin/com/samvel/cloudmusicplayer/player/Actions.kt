@@ -6,6 +6,7 @@ import android.os.SystemClock
 import com.samvel.cloudmusicplayer.R
 import com.samvel.cloudmusicplayer.core.Assistant
 import com.samvel.cloudmusicplayer.core.Catalog
+import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Item
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.Names
@@ -22,6 +23,9 @@ import kotlinx.coroutines.launch
 /** Что можно сделать с песней — одинаково в плеере, строках, виджете и шторке. Каждое действие говорит, что получилось */
 object Actions {
     private var lastDislike = 0L
+    /** Песни с ♥ сами скачиваются */
+    const val AUTO_DOWNLOAD = "autoDownloadFavorites"
+
     private fun short(text: String) = if (text.length > 28) text.take(27).trim() + "…" else text
 
     /** ♥ у песни, которая играет, или у той, что в строке */
@@ -31,6 +35,7 @@ object Actions {
         val chosen = song ?: state.song
         if (chosen == null) { Messages.show("Сейчас ничего не играет, ♥ ставить нечему", R.drawable.ic_heart); return }
         val isFavorite = Library.toggleFavorite(chosen)
+        if (isFavorite && Core.prefs.bool(AUTO_DOWNLOAD, true)) Downloads.add(listOf(chosen))
         val isRadio = Playback.favoriteChanged(chosen, isFavorite)
         when {
             isFavorite && isRadio -> Messages.show("В избранном — дальше будет больше похожего", R.drawable.ic_heart_fill)
