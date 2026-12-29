@@ -1,0 +1,170 @@
+# Временная проба: почему программа на Windows не слышит клавиатуру до первого щелчка и где рвётся звук. Уйдёт вместе с исправлением
+name: Probe
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths: [".github/workflows/probe.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: android/desktop/windows/check
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: installer
+          run-id: 52410934927
+          github-token: ${{ github.token }}
+      - name: Probe
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $ProgressPreference = 'SilentlyContinue'
+          [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+          Add-Type -Path android/desktop/windows/check/Desk.cs -ReferencedAssemblies System.Drawing, System.Core
+          Add-Type -ReferencedAssemblies System.Drawing, System.Core -TypeDefinition @'
+          using System; using System.Text; using System.Runtime.InteropServices;
+          public static class Gui {
+            [StructLayout(LayoutKind.Sequential)] struct INFO { public int Size, Flags; public IntPtr Active, Focus, Capture, Menu, Move, Caret; public int L, T, R, B; }
+            [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref INFO info);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint p);
+            [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
+            static string Name(IntPtr w) { if (w == IntPtr.Zero) return "-"; StringBuilder s = new StringBuilder(200); GetClassName(w, s, 200); return w.ToInt64().ToString("X") + ":" + s; }
+            public static string Info(IntPtr w) { uint p; uint t = GetWindowThreadProcessId(w, out p); INFO i = new INFO(); i.Size = Marshal.SizeOf(typeof(INFO)); GetGUIThreadInfo(t, ref i); return "window " + Name(w) + " | active " + Name(i.Active) + " | focus " + Name(i.Focus) + " | foreground " + Name(GetForegroundWindow()); }
+          }
+          '@
+          function Say($t) { Write-Host "WIN $t" }
+          New-Item -ItemType Directory -Force C:\probe, shots | Out-Null
+          $setup = (Get-ChildItem installer -Recurse -Filter *-Setup.exe).FullName
+          Start-Process $setup '/S' -Wait
+          $place = "$env:LOCALAPPDATA\Programs\CloudPlayer"
+          $start = "$place\app\start.txt"
+          $usual = [IO.File]::ReadAllText($start)
+          $utf = New-Object Text.UTF8Encoding $false
+          [IO.File]::WriteAllText('C:\probe\log.txt', "handlers=java.util.logging.FileHandler`njava.util.logging.FileHandler.pattern=C:/probe/focus.log`njava.util.logging.FileHandler.level=ALL`njava.util.logging.FileHandler.formatter=java.util.logging.SimpleFormatter`njava.util.logging.SimpleFormatter.format=%1`$tT.%1`$tL %3`$s %5`$s%n`njava.awt.focus.level=ALL`nsun.awt.windows.focus.level=ALL`n", $utf)
+          New-Item -ItemType Directory -Force "$env:APPDATA\CloudPlayer" | Out-Null
+          function Go($name, $text) {
+            [IO.File]::WriteAllText($start, "-Dcloudplayer.loud=1`n-Dstdout.encoding=UTF-8`n-Dstderr.encoding=UTF-8`n" + $text, $utf)
+            [IO.File]::WriteAllText("$env:APPDATA\CloudPlayer\settings.json", '{"window":"60.0 40.0 1240.0 800.0"}', $utf)
+            $script:process = Start-Process "$place\CloudPlayer.exe" -PassThru -RedirectStandardOutput "C:\probe\$name.txt" -RedirectStandardError "C:\probe\$name-errors.txt"
+            for ($i = 0; $i -lt 400; $i++) { $script:window = [Desk]::Titled('CloudPlayer'); if ($script:window -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 25 }
+            Say "== $name"
+            Say "     opened: $([Gui]::Info($window))"
+          }
+          function Look-At($what) {
+            [Desk]::Shot($window, "$pwd\shots\now.jpg")
+            $picture = New-Object Drawing.Bitmap "$pwd\shots\now.jpg"
+            $home1 = $picture.GetPixel(218, 115); $search = $picture.GetPixel(218, 159)
+            $picture.Dispose()
+            Say "     $what -> $(if ($search.R -lt $home1.R - 4) { 'SEARCH' } else { 'home' }) (home row $($home1.R), search row $($search.R)); $([Gui]::Info($window))"
+          }
+          function Stop-It { $null = [Desk]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); if (-not $process.WaitForExit(15000)) { $process.Kill() } }
+
+          Go 'as-is' ("-Djava.util.logging.config.file=C:\probe\log.txt`n" + $usual)
+          Start-Sleep 3
+          Look-At 'after 3 s'
+          [Desk]::Key(0x46, 0x11); Start-Sleep 1
+          Look-At 'Ctrl+F'
+          [Desk]::Click($window, 100, 600); Start-Sleep 1
+          Look-At 'clicked'
+          [Desk]::Key(0x46, 0x11); Start-Sleep 1
+          Look-At 'Ctrl+F after click'
+          Stop-It
+          Get-Content C:\probe\focus.log -TotalCount 140 -Encoding UTF8 | ForEach-Object { Say "  | $($_.Substring(0, [Math]::Min(330, $_.Length)))" }
+
+          Go 'no-splash' ($usual -replace '(?m)^-splash:.*$', '')
+          Start-Sleep 3
+          [Desk]::Key(0x46, 0x11); Start-Sleep 1
+          Look-At 'Ctrl+F'
+          Stop-It
+
+          Go 'no-helper' ($usual -replace '(?m)^-Dcloudplayer.helper=.*$', '-Dcloudplayer.helper=none.dll')
+          Start-Sleep 3
+          [Desk]::Key(0x46, 0x11); Start-Sleep 1
+          Look-At 'Ctrl+F'
+          Stop-It
+
+          Go 'minimized-and-back' $usual
+          Start-Sleep 2
+          $null = [Desk]::ShowWindow($window, 6); Start-Sleep 1; $null = [Desk]::ShowWindow($window, 9); Start-Sleep 1
+          [Desk]::Key(0x46, 0x11); Start-Sleep 1
+          Look-At 'Ctrl+F'
+          Stop-It
+      - name: Sound
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $ProgressPreference = 'SilentlyContinue'
+          [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+          Add-Type -Path android/desktop/windows/check/Desk.cs -ReferencedAssemblies System.Drawing, System.Core
+          function Say($t) { Write-Host "WIN $t" }
+          $utf = New-Object Text.UTF8Encoding $false
+          $place = "$env:LOCALAPPDATA\Programs\CloudPlayer"
+          $cable = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\cable"
+          Invoke-WebRequest 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip' -OutFile "$cable\pack.zip" -UseBasicParsing
+          Expand-Archive "$cable\pack.zip" $cable -Force
+          $installer = Get-Item "$cable\VBCABLE_Setup_x64.exe"
+          if ((Get-AuthenticodeSignature $installer).Status -ne 'Valid') { throw 'bad signature' }
+          $store = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher', 'LocalMachine'
+          $store.Open('ReadWrite')
+          foreach ($file in Get-ChildItem $cable -Filter *.cat) { $signer = (Get-AuthenticodeSignature $file.FullName).SignerCertificate; if ($signer) { $store.Add($signer) } }
+          $store.Close()
+          Set-Service Audiosrv -StartupType Automatic; Start-Service Audiosrv
+          $null = (Start-Process $installer.FullName '-i -h' -PassThru).WaitForExit(60000)
+          for ($i = 0; $i -lt 60 -and [Ear]::Count -eq 0; $i++) { Start-Sleep -Milliseconds 500 }
+          Restart-Service Audiosrv -Force
+          for ($i = 0; $i -lt 60 -and [Ear]::Count -eq 0; $i++) { Start-Sleep -Milliseconds 500 }
+          Say "== sound devices $([Ear]::Count)"
+          $songs = "$pwd\installer\songs"
+          $all = @(
+            @{ song = @{ id = '900000001'; title = 'AAC'; artist = 'CloudPlayer'; album = 'a'; seconds = 60 }; file = 'tone-aac.m4a'; videoId = 'toneaac0001' },
+            @{ song = @{ id = '900000002'; title = 'Opus'; artist = 'CloudPlayer'; album = 'a'; seconds = 60 }; file = 'tone-opus.webm'; videoId = 'toneopus001' })
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\CloudPlayer\songs" | Out-Null
+          foreach ($one in $all) { Copy-Item "$songs\$($one.file)" "$env:LOCALAPPDATA\CloudPlayer\songs"; $one.bytes = (Get-Item "$songs\$($one.file)").Length; $one.at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+          [IO.File]::WriteAllText("$env:APPDATA\CloudPlayer\Downloads.json", (ConvertTo-Json $all -Depth 6), $utf)
+          [IO.File]::WriteAllText("$env:APPDATA\CloudPlayer\Queue.json", (ConvertTo-Json @{ songs = @($all.song); index = 0; position = 0; context = 'downloads'; title = 'a' } -Depth 6), $utf)
+          $start = "$place\app\start.txt"
+          [IO.File]::WriteAllText($start, "-Xlog:gc,safepoint:file=C:\probe\gc.log:uptime`n" + [IO.File]::ReadAllText($start), $utf)
+          $process = Start-Process "$place\CloudPlayer.exe" -PassThru -RedirectStandardOutput C:\probe\sound.txt -RedirectStandardError C:\probe\sound-errors.txt
+          Start-Sleep 5
+          $window = [Desk]::Program()
+          function Hear($name, [int[]]$keys, $milliseconds) {
+            # Клавишу нажимает другой поток, пока этот записывает
+            $press = [PowerShell]::Create()
+            $null = $press.AddScript({ param($keys) Start-Sleep -Milliseconds 700; foreach ($key in $keys) { [Desk]::Key($key); Start-Sleep -Milliseconds 400 } }).AddArgument($keys)
+            $going = $press.BeginInvoke()
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $process.Refresh(); $cpu = $process.TotalProcessorTime.TotalMilliseconds
+            $sound = [Ear]::Record($milliseconds)
+            $process.Refresh()
+            $spent = $process.TotalProcessorTime.TotalMilliseconds - $cpu
+            $null = $press.EndInvoke($going)
+            $size = [Ear]::Rate / 50
+            $line = New-Object Text.StringBuilder
+            for ($at = 0; $at + $size -le $sound.Length; $at += $size) { $most = 0; for ($i = 0; $i -lt $size; $i += 7) { $one = [Math]::Abs($sound[$at + $i]); if ($one -gt $most) { $most = $one } }; $null = $line.Append($(if ($most -gt 0.02) { '#' } elseif ($most -gt 0.0005) { '-' } else { '.' })) }
+            Say "== $name (one mark = 20 ms; processor $([Math]::Round($spent / $clock.ElapsedMilliseconds * 100)) % of one core)"
+            $text = $line.ToString()
+            for ($i = 0; $i -lt $text.Length; $i += 100) { Say "     $($text.Substring($i, [Math]::Min(100, $text.Length - $i)))" }
+          }
+          Hear 'play' @(0xB3) 7000
+          Hear 'pause and play' @(0xB3, 0xB3) 5000
+          Hear 'next' @(0xB0) 5000
+          Hear 'nothing pressed' @() 8000
+          Hear 'back to start' @(0xB1) 5000
+          $null = [Desk]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+          if (-not $process.WaitForExit(15000)) { $process.Kill() }
+          Say '== journal'
+          Get-Content C:\probe\sound.txt -Encoding UTF8 | Select-Object -Last 40 | ForEach-Object { Say "  | $_" }
+          Say '== pauses'
+          Select-String -Path C:\probe\gc.log -Pattern 'Pause' | ForEach-Object { Say "  | $($_.Line)" }
+          Get-Content C:\probe\gc.log | Where-Object { $_ -match 'Total: +(\d+) ns' -and [long]$Matches[1] -gt 15000000 } | ForEach-Object { Say "  > $_" }
