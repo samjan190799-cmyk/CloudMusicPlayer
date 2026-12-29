@@ -146,7 +146,8 @@ internal class Speaker(private val output: Output, /** Зовётся из по�
         written = 0
         isStarted = false
         gain = 0f
-        adjust()
+        level = volume * Volume.gain
+        if (isOpen) isTheirs = output.volume(level)
         stretcher.reset()
         shaper.start(Sound.RATE, 2)
     }
@@ -182,17 +183,22 @@ internal class Speaker(private val output: Output, /** Зовётся из по�
         }
     }
 
-    /** Громкость меняем понемногу: иначе слышен щелчок. Пока музыка стоит, щёлкать нечему */
+    /** Громкость меняем понемногу: иначе слышен щелчок */
     private fun adjust() {
         val goal = volume * Volume.gain
-        if (!isOpen || (goal == level && isTheirs)) return
-        level = if (isStarted) level + (goal - level).coerceIn(-0.08f, 0.08f) else goal
-        isTheirs = output.volume(level)
+        if (!isTheirs || goal == level) return
+        level += (goal - level).coerceIn(-0.08f, 0.08f)
+        output.volume(level)
     }
 
     /** Музыка стоит. Если надолго — колонки отдаём: незачем держать их открытыми */
     private fun pause() {
-        if (isStarted) { output.stop(); isStarted = false }
+        if (isStarted) {
+            // Затихаем за мгновение, а потом так же нарастаем: обрыв на полном звуке слышен как щелчок
+            while (isTheirs && level > 0 && !mustFlush && !isClosed && !output.isLost) { level = (level - 0.25f).coerceAtLeast(0f); output.volume(level); lock.wait(8) }
+            output.stop()
+            isStarted = false
+        }
         val since = Time.now
         while (!isClosed && !mustFlush && !(isOn && track != null)) {
             if (isOpen && Time.now - since > REST) shut()
@@ -204,7 +210,7 @@ internal class Speaker(private val output: Output, /** Зовётся из по�
     private fun open(isAgain: Boolean = false): Boolean {
         for (rest in (if (isAgain) 6 else 0) downTo 0) try {
             output.open()
-            synchronized(lock) { isOpen = true; isTheirs = false; forget() }
+            synchronized(lock) { isOpen = true; forget() }
             return true
         } catch (e: Exception) {
             if (rest > 0) { synchronized(lock) { lock.wait(300); if (isClosed || mustFlush || !isOn) return false }; continue }

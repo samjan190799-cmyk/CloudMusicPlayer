@@ -179,7 +179,7 @@ private struct SignIn: View {
                 Text("Свои песни на всех устройствах")
                     .font(.appHeadline)
                     .foregroundColor(Palette.textPrimary)
-                Text("♥, плейлисты и история — одни и те же на iPhone, на Android и в машине. То, что уже есть здесь, добавится к ним")
+                Text("♥, плейлисты и история — одни и те же на iPhone, на Android, на компьютере и в машине. То, что уже есть здесь, добавится к ним")
                     .font(.appSubheadline)
                     .foregroundColor(Palette.textSecondary)
             }
@@ -221,7 +221,7 @@ private struct ByApple: View {
                     .foregroundColor(Palette.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            AccountHint("Логин и пароль придумывать не нужно. Машину и Android подключите потом кодом, прямо с этого iPhone")
+            AccountHint("Логин и пароль придумывать не нужно. Машину, компьютер и Android подключите потом кодом, прямо с этого iPhone")
         }
         .padding(16)
         .cardBackground()
