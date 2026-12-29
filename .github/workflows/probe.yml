@@ -1,4 +1,4 @@
-# Временная проба: перемотка, процессор, смена колонок на Windows. Уйдёт вместе с исправлением
+# Временная проба: почему после паузы и перемотки карта молчит дольше, и переходит ли музыка на другие колонки. Уйдёт вместе с исправлением
 name: Probe
 
 on:
@@ -33,5 +33,4 @@ jobs:
       - name: Probe
         shell: powershell
         run: |
-          Copy-Item android/desktop/windows/check/Desk.cs .github/probe/
           ./.github/probe/probe.ps1 -Setup (Get-ChildItem installer -Recurse -Filter *-Setup.exe).FullName -Songs installer/songs -Shots shots
