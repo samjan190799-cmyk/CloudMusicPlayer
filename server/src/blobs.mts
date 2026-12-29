@@ -21,6 +21,10 @@ export class BlobStore implements Store {
     return { value: entry.data as T, etag: entry.etag }
   }
 
+  async tag(key: string): Promise<string | null> {
+    return (await this.blobs.getMetadata(key, { consistency: "strong" }))?.etag ?? null
+  }
+
   async create(key: string, value: unknown): Promise<string | null> {
     return this.written(await this.blobs.set(key, JSON.stringify(value), { onlyIfNew: true }))
   }

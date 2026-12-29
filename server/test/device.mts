@@ -1,9 +1,12 @@
-import type { Library, Playlist, Song } from "../src/library.mts"
+import type { Heard, Library, Playlist, Song, Station } from "../src/library.mts"
 
 export type Api = (name: string, body?: unknown, token?: string) => Promise<{ status: number; body: any }>
 
 export const song = (n: number | string, more: Partial<Song> = {}): Song =>
   ({ video: `video${String(n).padStart(6, "0")}`, title: `Песня ${n}`, artist: "Кино", ...more })
+
+export const station = (n: number | string, more: Partial<Station> = {}): Station =>
+  ({ id: `station-${n}`, name: `Радио ${n}`, url: `http://radio.example/${n}.mp3`, ...more })
 
 /** То, что приложение видит как свою медиатеку */
 interface Local {
@@ -11,9 +14,12 @@ interface Local {
   dislikes: Song[]
   playlists: Playlist[]
   songs: Song[]
+  stations: Station[]
+  heard: Heard[]
+  extras: Record<string, string>
 }
 
-const empty = (): Local => ({ favorites: [], dislikes: [], playlists: [], songs: [] })
+const empty = (): Local => ({ favorites: [], dislikes: [], playlists: [], songs: [], stations: [], heard: [], extras: {} })
 export const key = (song: Song) => song.video ?? song.apple ?? `${song.artist}|${song.title}`
 
 /**
@@ -56,7 +62,8 @@ export class Device {
   }
 
   private install(library: Library): void {
-    this.now = structuredClone({ favorites: library.favorites, dislikes: library.dislikes, playlists: library.playlists, songs: this.now.songs })
+    const { favorites, dislikes, playlists, stations, heard, extras } = library
+    this.now = structuredClone({ favorites, dislikes, playlists, songs: this.now.songs, stations, heard, extras })
     this.synced = structuredClone(this.now)
   }
 
@@ -74,6 +81,19 @@ export class Device {
     this.now.dislikes = [{ ...song, at }, ...this.now.dislikes.filter((other) => key(other) !== key(song))]
   }
 
+  /** ★ — новые станции первыми */
+  star(station: Station): void {
+    if (!this.now.stations.some(({ id }) => id === station.id)) this.now.stations.unshift(station)
+  }
+
+  unstar({ id }: Station): void {
+    this.now.stations = this.now.stations.filter((station) => station.id !== id)
+  }
+
+  get stations(): string {
+    return this.now.stations.map(({ name }) => name.replace("Радио ", "")).join(" ")
+  }
+
   playlist(id: string): Playlist {
     return this.now.playlists.find((playlist) => playlist.id === id)!
   }
@@ -89,7 +109,17 @@ export function diff(was: Local, now: Local) {
     return { add: after.filter((song) => !old.has(key(song))), remove: before.filter((song) => !next.has(key(song))) }
   }
   const old = new Map(was.playlists.map((playlist) => [playlist.id, playlist]))
+  const heard = (song: Heard) => `${song.text}|${song.station}|${song.at}`
   return {
+    ...(JSON.stringify(was.stations) === JSON.stringify(now.stations) ? {} : { stations: { was: was.stations.map(({ id }) => id), now: now.stations } }),
+    heard: {
+      add: now.heard.filter((song) => !was.heard.some((other) => heard(other) === heard(song))),
+      remove: was.heard.filter((song) => !now.heard.some((other) => heard(other) === heard(song))),
+    },
+    extras: {
+      set: Object.fromEntries(Object.entries(now.extras).filter(([key, value]) => was.extras[key] !== value)),
+      remove: Object.keys(was.extras).filter((key) => !(key in now.extras)),
+    },
     favorites: change(was.favorites, now.favorites),
     dislikes: change(was.dislikes, now.dislikes),
     songs: change(was.songs, now.songs),

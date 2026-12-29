@@ -2,6 +2,7 @@ import { gzipSync } from "node:zlib"
 import * as accounts from "./accounts.mts"
 import { appleCheck, type AppleCheck } from "./apple.mts"
 import { sync } from "./library.mts"
+import { news } from "./news.mts"
 import { Refusal } from "./refusal.mts"
 import type { Store } from "./store.mts"
 
@@ -25,6 +26,7 @@ const closed: Record<string, (store: Store, visitor: Visitor, body: Body, now: n
     ...(await sync(store, visitor.account.id, visitor.device.id, body, now)),
     ...accounts.describe(visitor),
   }),
+  news: (store, visitor, { have }, now) => news(store, visitor, have, now),
   signout: (store, visitor) => accounts.removeDevice(store, visitor, visitor.device.id),
   "device/remove": (store, visitor, { id }) => accounts.removeDevice(store, visitor, String(id)),
   "device/rename": (store, visitor, { id, name }) => accounts.renameDevice(store, visitor, id, name),

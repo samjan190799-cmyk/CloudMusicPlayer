@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer"
 import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "node:crypto"
 import { forgetDevices } from "./library.mts"
 import { Refusal } from "./refusal.mts"

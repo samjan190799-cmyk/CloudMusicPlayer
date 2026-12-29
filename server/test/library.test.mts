@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { identity, mergeSongs, type Song } from "../src/library.mts"
-import { Device, key, song } from "./device.mts"
+import { Device, key, song, station } from "./device.mts"
 import { connect, OpenStore } from "./helpers.mts"
 
 const HOUR = 3_600_000
@@ -280,6 +280,128 @@ test("общая медиатека пропала с сервера — уст�
   assert.ok(store.names.some((name) => name.startsWith("library/")))
 })
 
+test("★ с телефона появляются на компьютере в том же порядке, снятые пропадают", async () => {
+  const { devices: [iphone, computer] } = await start()
+  iphone.star(station(1, { url: "https://radio.example/1.m3u8", logo: "https://radio.example/1.png", country: "Россия", code: "RU", codec: "AAC", bitrate: 64, hls: true }))
+  iphone.star(station(2))
+  iphone.star(station(3))
+  await iphone.sync()
+  await computer.sync()
+  assert.equal(computer.stations, "3 2 1")
+  assert.deepEqual(computer.now.stations, iphone.now.stations, "адрес, логотип и остальное — те же")
+  computer.unstar(station(2))
+  computer.star(station(4))
+  await computer.sync()
+  await iphone.sync()
+  assert.equal(iphone.stations, "4 3 1")
+})
+
+test("на обоих устройствах уже были свои станции: складываются, одинаковая остаётся одна", async () => {
+  const { devices: [iphone, computer] } = await start()
+  for (const n of [1, 2, 3]) iphone.star(station(n))
+  for (const n of [2, 4]) computer.star(station(n))
+  await iphone.sync()
+  await computer.sync()
+  await iphone.sync()
+  assert.equal(computer.stations, "4 3 2 1")
+  assert.equal(iphone.stations, computer.stations)
+})
+
+test("станции переставили на телефоне, а на компьютере в это время добавили и убрали", async () => {
+  const { devices: [iphone, computer] } = await start()
+  for (const n of [4, 3, 2, 1]) iphone.star(station(n))
+  await iphone.sync()
+  await computer.sync()
+  iphone.now.stations.reverse()
+  computer.unstar(station(3))
+  computer.star(station(5))
+  await computer.sync()
+  await iphone.sync()
+  await computer.sync()
+  assert.equal(iphone.stations, "5 4 2 1")
+  assert.equal(computer.stations, iphone.stations)
+})
+
+test("прежние версии приложений о станциях не знают — и не портят их", async () => {
+  const { api, devices: [iphone, old] } = await start()
+  iphone.star(station(1))
+  iphone.now.heard = [{ text: "Кино — Кукушка", station: "Радио 1", at: 1000 }]
+  iphone.now.extras = { "filter.explicit": "false" }
+  await iphone.sync()
+  const first = await api("sync", { have: "", changes: { favorites: { add: [song(1)] } } }, old.token)
+  const second = await api("sync", { have: first.body.etag, changes: { favorites: { add: [song(2)] } } }, old.token)
+  assert.deepEqual(second.body.library.stations, [station(1)])
+  assert.equal(second.body.library.heard.length, 1)
+  // Приложение обновили: своих станций общая медиатека ещё не видела, поэтому они добавляются, а не заменяют её
+  const third = await api("sync", { have: second.body.etag, changes: { stations: { was: [], now: [station(2)] } } }, old.token)
+  assert.deepEqual(third.body.library.stations.map(({ name }: { name: string }) => name), ["Радио 2", "Радио 1"])
+  assert.equal((await api("sync", { have: third.body.etag, wantsAll: true, changes: {} }, old.token)).body.library.stations.length, 2)
+})
+
+test("адрес станции изменился: верен тот, что пришёл последним", async () => {
+  const { devices: [iphone, computer] } = await start()
+  iphone.star(station(1, { logo: "https://radio.example/1.png" }))
+  await iphone.sync()
+  await computer.sync()
+  computer.now.stations = [station(1, { url: "https://new.example/1.mp3" })]
+  await computer.sync()
+  await iphone.sync()
+  assert.deepEqual(iphone.now.stations, [station(1, { url: "https://new.example/1.mp3", logo: "https://radio.example/1.png" })])
+})
+
+test("«Что играло»: записи складываются, повтор и вторая такая же из той же минуты — нет", async () => {
+  const { devices: [iphone, car] } = await start()
+  const now = Date.now() - HOUR
+  const heard = (text: string, at: number) => ({ text, station: "Радио 1", at })
+  iphone.now.heard = [heard("Кино — Кукушка", now)]
+  // Машина слушала ту же станцию, а час назад на ней звучала ещё одна песня — и та же «Кукушка»
+  car.now.heard = [heard("Кино — Кукушка", now + 40_000), heard("Сплин — Выхода нет", now - 100_000), heard("Кино — Кукушка", now - HOUR)]
+  await iphone.sync()
+  await car.sync()
+  await iphone.sync()
+  assert.deepEqual(iphone.now.heard, [heard("Кино — Кукушка", now), heard("Сплин — Выхода нет", now - 100_000), heard("Кино — Кукушка", now - HOUR)])
+  assert.deepEqual(car.now.heard, iphone.now.heard)
+  // Одну запись стёрли
+  iphone.now.heard.splice(1, 1)
+  await iphone.sync()
+  await car.sync()
+  assert.equal(car.now.heard.length, 2)
+  // «Очистить» и сразу новая песня
+  iphone.now.heard = [heard("Земфира — Искала", now + HOUR)]
+  await iphone.sync()
+  await car.sync()
+  assert.deepEqual(car.now.heard, iphone.now.heard)
+  assert.equal(car.now.heard.length, 1)
+})
+
+test("мелочи: верно последнее, а новое устройство чужих настроек не меняет", async () => {
+  const { devices: [iphone, car] } = await start()
+  iphone.now.extras = { "order.radio.genres": '["g14","g18"]', "filter.explicit": "false" }
+  await iphone.sync()
+  car.now.extras = { "filter.explicit": "true", "filter.dark": "false" }
+  const joined = await connectChange(car, { extras: { set: car.now.extras, isFirst: true } })
+  assert.deepEqual(joined.body.library.extras, { "order.radio.genres": '["g14","g18"]', "filter.explicit": "false", "filter.dark": "false" })
+  await car.sync()
+  assert.equal(car.now.extras["filter.explicit"], "true", "а дальше решает тот, кто менял последним")
+  delete car.now.extras["order.radio.genres"]
+  await car.sync()
+  await iphone.sync()
+  assert.deepEqual(iphone.now.extras, { "filter.dark": "false", "filter.explicit": "true" })
+})
+
+test("мелочей слишком много: забываются самые старые", async () => {
+  const { devices: [iphone] } = await start(1)
+  for (let n = 0; n < 1000; n++) iphone.now.extras[`note.${n}`] = `заметка ${n}`
+  await iphone.sync()
+  iphone.now.extras["note.0"] = "исправили"
+  iphone.now.extras["note.1000"] = "новая"
+  await iphone.sync()
+  assert.equal(Object.keys(iphone.now.extras).length, 1000)
+  assert.equal(iphone.now.extras["note.0"], "исправили")
+  assert.equal(iphone.now.extras["note.1000"], "новая")
+  assert.equal(iphone.now.extras["note.1"], undefined)
+})
+
 test("все пишут одновременно — не теряется ни одна песня", async () => {
   const { devices } = await start(8)
   for (const [n, device] of devices.entries()) device.like(song(n), 1000 + n)
@@ -305,8 +427,18 @@ test("мусор в запросе не портит медиатеку", async 
     favorites: { add: [null, 5, "x", {}, { title: 7 }, { title: "Есть", artist: null, seconds: "x", cover: "javascript:1", video: "../..", at: Infinity, лишнее: 1 }] },
     playlists: { add: [{ name: "без номера" }, { id: "p", songs: "x" }], edit: [{}], remove: [{}, null] },
     history: "x", notes: [1], albums: { add: { a: 1 } }, follows: null,
+    stations: {
+      was: [null, 5, "нет такой"],
+      now: [null, {}, { id: "a", name: "Файл", url: "file:///etc/passwd" }, { id: "b", name: "Скрипт", url: "javascript:1" }, { id: "c", name: "", url: "https://c.ru/1" },
+        { id: "d", name: "Есть", url: "HTTP://D.ru:8000/1", logo: "http://d.ru/1.png", code: "Россия", bitrate: "много", hls: 1, лишнее: 1 }, { id: "d", name: "Повтор", url: "https://d.ru/2" }],
+    },
+    heard: { add: [null, {}, { text: "  " }, { text: "Песня", station: 5, at: "вчера" }], remove: "x" },
+    extras: { set: { "": "x", "1": "x", "с пробелом": "x", "../x": "x", __proto__: "x", number: 5, long: "x".repeat(4001), "order.radio": "[]" }, remove: { a: 1 } },
   })
   assert.equal(status, 200)
+  assert.deepEqual(body.library.stations, [{ id: "d", name: "Есть", url: "HTTP://D.ru:8000/1" }])
+  assert.deepEqual(body.library.heard.map(({ text, station }: any) => [text, station]), [["Песня", ""]])
+  assert.deepEqual(body.library.extras, { "order.radio": "[]" })
   const { at, ...clean } = body.library.favorites[0]
   assert.deepEqual([clean, typeof at, body.library.favorites.length], [{ title: "Есть", artist: "" }, "number", 1])
   assert.deepEqual(body.library.playlists.map(({ id, name, songs }: any) => [id, name, songs]), [["p", "Плейлист", []]])
@@ -324,6 +456,8 @@ test("как узнаётся песня", () => {
 
 test("случайные правки с пяти устройств: все приходят к одному и тому же, лишнего и пропавшего нет", async () => {
   const signed = await start(5)
+  /** Порядок важен только у станций и песен плейлиста, у остального он один на всех */
+  const shared = ({ songs: _, ...local }: Device["now"]) => local
   for (let seed = 1; seed <= 300; seed++) {
     const random = generator(seed)
     const pick = (limit: number) => Math.floor(random() * limit)
@@ -338,7 +472,7 @@ test("случайные правки с пяти устройств: все п�
       const some = song(pick(12))
       const at = (time += 10)
       const list = device.now.playlists[pick(device.now.playlists.length)]
-      const act = pick(10)
+      const act = pick(16)
       if (act <= 1) device.like(some, at)
       else if (act === 2) device.unlike(some)
       else if (act === 3) device.dislike(some, at)
@@ -349,11 +483,17 @@ test("случайные правки с пяти устройств: все п�
       else if (act === 6 && list) list.songs.splice(pick(list.songs.length), 1)
       else if (act === 7 && list) list.songs.sort(() => random() - 0.5)
       else if (act === 8 && list) names.get(list.id)!.push((list.name = `Имя ${step}`))
+      else if (act === 9) device.star(station(pick(12)))
+      else if (act === 10) device.unstar(station(pick(12)))
+      else if (act === 11) device.now.stations.sort(() => random() - 0.5)
+      else if (act === 12) device.now.extras[`order.${pick(3)}`] = `${step}`
+      else if (act === 13) delete device.now.extras[`order.${pick(3)}`]
       else await device.sync(random() < 0.3 ? () => device.like(song(pick(12)), (time += 10)) : undefined)
     }
     for (let round = 0; round < 2; round++) for (const device of devices) await device.sync()
-    const { favorites, dislikes, playlists } = devices[0].now
-    for (const device of devices) assert.deepEqual({ ...device.now, songs: [] }, { favorites, dislikes, playlists, songs: [] }, `вариант ${seed}`)
+    const { favorites, dislikes, playlists, stations } = devices[0].now
+    for (const device of devices) assert.deepEqual(shared(device.now), shared(devices[0].now), `вариант ${seed}`)
+    assert.equal(new Set(stations.map(({ id }) => id)).size, stations.length, "станции не двоятся")
     const hearts = favorites.map(key)
     assert.equal(new Set(hearts).size, hearts.length, "повторов нет")
     assert.ok(!dislikes.some((mark) => hearts.includes(key(mark))), "у песни не бывает и ♥, и 👎")

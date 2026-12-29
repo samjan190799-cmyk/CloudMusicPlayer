@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer"
 import { Refusal } from "./refusal.mts"
 import { pause, update, type Store } from "./store.mts"
 
@@ -59,6 +60,29 @@ export interface Note {
   at: number
 }
 
+/** Любимая радиостанция (★). Порядок в списке — свой: станции переставляют пальцем */
+export interface Station {
+  /** Номер в каталоге Radio Browser, один на всех устройствах. У станций, которых там нет, — «builtin-…» */
+  id: string
+  name: string
+  /** Адрес эфира. У многих станций он без https */
+  url: string
+  logo?: string
+  country?: string
+  code?: string
+  codec?: string
+  bitrate?: number
+  /** Эфир не сплошным потоком, а кусками по списку */
+  hls?: true
+}
+
+/** Песня, которую назвала радиостанция («Что играло») */
+export interface Heard {
+  text: string
+  station: string
+  at: number
+}
+
 export interface Library {
   format: 1
   /** Свежие — первыми */
@@ -71,6 +95,10 @@ export interface Library {
   history: Song[]
   /** Скачанное и свои файлы — у каждого устройства свои */
   songs: Record<string, Song[]>
+  stations: Station[]
+  heard: Heard[]
+  /** Мелочи, настроенные под себя: порядок жанров, фильтры песен, заметки. Что они значат, знают сами приложения */
+  extras: Record<string, string>
   /** За какой день уже есть копия */
   day?: string
 }
@@ -101,15 +129,24 @@ interface Changes {
   playlists: { add: Playlist[]; remove: { id: string }[]; edit: (Playlist & { before: Song[] })[] }
   /** Устройство нашло ролики для песен, у которых их не было */
   found: Song[]
+  /** Какими станции видело устройство и какими сделало. Нет — их не трогали */
+  stations?: { was: string[]; now: Station[] }
+  heard: Change<Heard>
+  /** `isFirst` — устройство общих настроек ещё не видело: оно их принимает, а не меняет */
+  extras: { set: [string, string][]; remove: string[]; isFirst: boolean }
 }
 
-const LIMITS = { favorites: 10_000, dislikes: 3000, songs: 5000, follows: 1000, albums: 1000, notes: 100, history: 300, playlists: 500, tracks: 3000 }
+const LIMITS = {
+  favorites: 10_000, dislikes: 3000, songs: 5000, follows: 1000, albums: 1000, notes: 100, history: 300, playlists: 500, tracks: 3000,
+  stations: 500, heard: 300, extras: 1000,
+}
 /** Ответ сервера не может быть больше 6 МБ */
 const MAX_BYTES = 5_000_000
 const BACKUPS = 7
 
 export const emptyLibrary = (): Library => ({
   format: 1, favorites: [], playlists: [], dislikes: [], follows: [], albums: [], notes: [], history: [], songs: {},
+  stations: [], heard: [], extras: {},
 })
 
 // MARK: Синхронизация
@@ -200,6 +237,9 @@ export function apply(library: Library, changes: Changes, device: string, isFirs
     notes: newest(changeItems(library.notes, changes.notes, (note) => [plain(note.text)]), LIMITS.notes),
     history: complete(changeHistory(changes.clearsHistory ? [] : library.history, changes.history)),
     songs,
+    stations: changeStations(library.stations, changes.stations),
+    heard: changeHeard(library.heard, changes.heard),
+    extras: changeExtras(library.extras, changes.extras),
     ...(library.day ? { day: library.day } : {}),
   }
 }
@@ -353,6 +393,42 @@ function changeItems<T extends { at: number }>(list: T[], change: Change<T>, key
   return result
 }
 
+/** Любимые станции меняют, как плейлист: чужие добавления и удаления остаются, порядок — того, кто переставлял последним */
+function changeStations(list: Station[], change: Changes["stations"]): Station[] {
+  if (!change) return list
+  const known = new Map(list.map((station) => [station.id, station]))
+  // Адрес эфира меняется: верен тот, что у устройства, где станцию только что трогали
+  for (const station of change.now) known.set(station.id, { ...known.get(station.id), ...station })
+  const ids = mergeOrder(list.map(({ id }) => id), change.was, change.now.map(({ id }) => id))
+  return ids.slice(0, LIMITS.stations).map((id) => known.get(id)!)
+}
+
+/**
+ * Одну песню записали два устройства, которые слушали вместе, или одно, но ответ до него не дошёл и оно прислало её ещё раз.
+ * За эти минуты станция ту же песню не повторит
+ */
+const SAME_TIME = 10 * 60_000
+
+function changeHeard(list: Heard[], change: Change<Heard>): Heard[] {
+  const isSame = (first: Heard, second: Heard) =>
+    first.text === second.text && first.station === second.station && Math.abs(first.at - second.at) < SAME_TIME
+  const result = list.filter((song) => !change.remove.some((gone) => isSame(song, gone)))
+  for (const song of change.add) if (!result.some((known) => isSame(known, song))) result.push(song)
+  return newest(result, LIMITS.heard)
+}
+
+/** Верно то, что записали последним. Свежее — в конце: не помещается — забываем самое старое */
+function changeExtras(extras: Library["extras"], change: Changes["extras"]): Library["extras"] {
+  const result = new Map(Object.entries(extras))
+  for (const key of change.remove) result.delete(key)
+  for (const [key, value] of change.set) {
+    if (result.get(key) === value || (change.isFirst && result.has(key))) continue
+    result.delete(key)
+    result.set(key, value)
+  }
+  return Object.fromEntries([...result].slice(-LIMITS.extras))
+}
+
 const artistKeys = (artist: Artist) => [`${artist.kind}:${artist.id}`, `${artist.kind}/${plain(artist.title)}`]
 const albumKeys = (album: Album) => [`${album.kind}:${album.id}`, `${album.kind}/${plain(album.artist)}/${plain(album.title)}`]
 
@@ -400,28 +476,33 @@ export function mergeSongs(current: Song[], before: Song[], after: Song[]): Song
       return same
     }),
   )
-  const [inShared, inWas, inNow] = [new Set(shared), new Set(was), new Set(now)]
-  const isMoved = !isEqual(was.filter((song) => inNow.has(song)), now.filter((song) => inWas.has(song)))
-  if (isMoved) {
-    const result = now.filter((song) => inShared.has(song) || !inWas.has(song))
-    return insert(result, shared, (song) => !inWas.has(song) && !inNow.has(song))
-  }
-  const result = shared.filter((song) => inNow.has(song) || !inWas.has(song))
-  return insert(result, now, (song) => !inWas.has(song) && !inShared.has(song))
+  return mergeOrder(shared, was, now)
 }
 
-/** Недостающие песни встают туда, где стояли: сразу после той, что была перед ними */
-function insert(result: Song[], source: Song[], isMissing: (song: Song) => boolean): Song[] {
+/** Список меняли с двух сторон. `shared` — общий, `was` и `now` — каким его видело устройство и каким сделало */
+function mergeOrder<T>(shared: T[], was: T[], now: T[]): T[] {
+  const [inShared, inWas, inNow] = [new Set(shared), new Set(was), new Set(now)]
+  const isMoved = !isEqual(was.filter((item) => inNow.has(item)), now.filter((item) => inWas.has(item)))
+  if (isMoved) {
+    const result = now.filter((item) => inShared.has(item) || !inWas.has(item))
+    return insert(result, shared, (item) => !inWas.has(item) && !inNow.has(item))
+  }
+  const result = shared.filter((item) => inNow.has(item) || !inWas.has(item))
+  return insert(result, now, (item) => !inWas.has(item) && !inShared.has(item))
+}
+
+/** Недостающее встаёт туда, где стояло: сразу после того, что было перед ним */
+function insert<T>(result: T[], source: T[], isMissing: (item: T) => boolean): T[] {
   let place = 0
-  for (const song of source) {
-    if (isMissing(song)) result.splice(place++, 0, song)
-    else if (result.includes(song)) place = result.indexOf(song) + 1
+  for (const item of source) {
+    if (isMissing(item)) result.splice(place++, 0, item)
+    else if (result.includes(item)) place = result.indexOf(item) + 1
   }
   return result
 }
 
-const unique = (songs: Song[]) => [...new Set(songs)]
-const isEqual = (first: Song[], second: Song[]) => first.length === second.length && first.every((song, index) => song === second[index])
+const unique = <T,>(items: T[]) => [...new Set(items)]
+const isEqual = <T,>(first: T[], second: T[]) => first.length === second.length && first.every((item, index) => item === second[index])
 
 // MARK: Названия
 
@@ -488,6 +569,51 @@ export function readChanges(source: Record<string, unknown>, time: Clock): Chang
       }),
     },
     found: readSongs(source.found).filter((song) => song.video),
+    ...(source.stations ? { stations: readStations(record(source.stations)) } : {}),
+    heard: change(source.heard, LIMITS.heard, (item) => readHeard(item, time)),
+    extras: readExtras(record(source.extras)),
+  }
+}
+
+function readStations({ was, now }: Record<string, unknown>): { was: string[]; now: Station[] } {
+  const known = new Set<string>()
+  return {
+    was: unique(strings(was, LIMITS.stations, 100)),
+    now: list(now, LIMITS.stations, readStation).filter(({ id }) => !known.has(id) && known.add(id)),
+  }
+}
+
+function readStation(item: Record<string, unknown>): Station | null {
+  const [id, name, url] = [string(item.id, 100), string(item.name, 200), string(item.url, 2001)]
+  const code = string(item.code, 2).toUpperCase()
+  // Обрезанный адрес не сыграл бы
+  if (!id || !name || url.length > 2000 || !/^https?:\/\/[^\s/]/i.test(url)) return null
+  return tidy<Station>({
+    id,
+    name,
+    url,
+    logo: link(item.logo),
+    country: string(item.country, 100) || undefined,
+    code: /^[A-Z]{2}$/.test(code) ? code : undefined,
+    codec: string(item.codec, 20) || undefined,
+    bitrate: number(item.bitrate, 10_000),
+    hls: item.hls === true || undefined,
+  })
+}
+
+function readHeard(item: Record<string, unknown>, time: Clock): Heard | null {
+  const text = string(item.text, 300)
+  return text ? { text, station: string(item.station, 200), at: time(item.at) } : null
+}
+
+/** О ключах приложения договариваются сами, здесь следим только за размером */
+function readExtras({ set, remove, isFirst }: Record<string, unknown>): Changes["extras"] {
+  const isKey = (key: string) => /^[a-z][\w.:-]{0,99}$/i.test(key)
+  const isValue = (entry: [string, unknown]): entry is [string, string] => typeof entry[1] === "string" && entry[1].length <= 4000
+  return {
+    set: Object.entries(record(set)).slice(0, LIMITS.extras).filter(isValue).filter(([key]) => isKey(key)),
+    remove: strings(remove, LIMITS.extras, 100).filter(isKey),
+    isFirst: isFirst === true,
   }
 }
 
@@ -574,6 +700,10 @@ function record(source: unknown): Record<string, unknown> {
 function list<T>(source: unknown, limit: number, read: (item: Record<string, unknown>) => T | null): T[] {
   if (!Array.isArray(source)) return []
   return source.slice(0, limit).flatMap((item) => read(record(item)) ?? [])
+}
+
+function strings(source: unknown, limit: number, length: number): string[] {
+  return Array.isArray(source) ? source.slice(0, limit).map((item) => string(item, length)).filter(Boolean) : []
 }
 
 function string(source: unknown, limit: number): string {
