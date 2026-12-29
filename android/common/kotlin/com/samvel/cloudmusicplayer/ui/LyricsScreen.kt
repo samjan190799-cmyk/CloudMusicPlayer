@@ -82,7 +82,9 @@ fun LyricsScreen(song: Song, top: Color, bottom: Color, palette: CoverPalette, m
         isLoading = false
     }
     KeepAwake()
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(top, bottom))).statusBarsPadding().navigationBarsPadding().padding(horizontal = margin)) {
+    // Где плееру нужен отступ, там текст встаёт по краям страницы: 24 dp — это собственный отступ плеера
+    val side = if (margin > 0.dp) margin + 24.dp else 0.dp
+    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(top, bottom))).statusBarsPadding().navigationBarsPadding().padding(horizontal = side)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Cover(song, Modifier.size(46.dp), RoundedCornerShape(12.dp))
             Spacer(Modifier.width(12.dp))

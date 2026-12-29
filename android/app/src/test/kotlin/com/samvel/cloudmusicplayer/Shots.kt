@@ -356,9 +356,10 @@ class BigCarShots : Shots() {
     @Test
     fun big() {
         assertEquals(1.745f, ThisDevice.zoom, 0.001f)
-        // Текст песни LRCLIB «присылает» той же длины, что и запись
+        // Текст LRCLIB «присылает» для той песни, о которой спросили, и той же длины: пока идёт проверка, песни успевают смениться
         Http.gate = { url, _ ->
-            if ("lrclib" !in url.host) source(url) else Http.Answer(200, url.queryParameter("duration")?.let { """{"trackName":"Дорога","artistName":"Исполнитель","duration":$it,"syncedLyrics":"[00:00.00]Первая строка\n[00:30.00]Вторая строка, подлиннее: видно, как она ложится на экран машины\n[00:50.00]Третья строка"}""" } ?: "[]")
+            fun asked(name: String) = url.queryParameter(name).orEmpty().replace("\\", "\\\\").replace("\"", "\\\"")
+            if ("lrclib" !in url.host) source(url) else Http.Answer(200, url.queryParameter("duration")?.let { """{"trackName":"${asked("track_name")}","artistName":"${asked("artist_name")}","duration":$it,"syncedLyrics":"[00:00.00]Первая строка\n[00:30.00]Вторая строка, подлиннее: видно, как она ложится на экран машины\n[00:50.00]Третья строка"}""" } ?: "[]")
         }
         val road = Song.youTube("demo0000099", "Дорога", "Исполнитель", 180)
         Playback.play(ready.take(2) + road + ready.drop(2), 2, "favorites", "Избранное")
@@ -377,7 +378,7 @@ class BigCarShots : Shots() {
         val page = seen()
         Nav.isPlayerOpen = true; look("big-car-player", 2_000, below = 96, under = page)
         assertTrue("Кнопки плеера крупные: ${place("Следующая песня", page)}", place("Следующая песня", page).height > 95)
-        Nav.isLyricsOpen = true; look("big-car-lyrics", 6_000, under = page)
+        Playback.pause(); Nav.isLyricsOpen = true; look("big-car-lyrics", 6_000, under = page)
         assertTrue("Текст песни на экране: ${words()}", "Первая строка" in words())
         Nav.isLyricsOpen = false; Nav.isPlayerOpen = false; Appearance.current = Appearance.Dark
         Nav.select(Tab.Home); look("big-car-home-dark")
