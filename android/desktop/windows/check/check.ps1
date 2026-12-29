@@ -34,6 +34,7 @@ function Wait-For([scriptblock]$what, [double]$seconds = 10, [int]$step = 50) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do { $answer = & $what; if ($answer) { return $answer }; Start-Sleep -Milliseconds $step } while ($clock.Elapsed.TotalSeconds -lt $seconds)
 }
+function At { $at = [Desk]::Place($script:window); "$($at.Left), $($at.Top) — $($at.Right), $($at.Bottom)" }
 function Shot([string]$name) { if ($script:window) { [Desk]::Shot($script:window, "$Shots\$name.jpg") } }
 function Text([string]$path, $value) { New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null; [IO.File]::WriteAllText($path, $value, (New-Object Text.UTF8Encoding $false)) }
 
@@ -180,11 +181,13 @@ Part 'Второй запуск выносит вперёд первое окн�
 }
 
 Part 'Закрытие и ускорение запуска' {
+    $before = At
     Close-Program
     Check 'Программа подготовила себе быстрый запуск' (Test-Path -LiteralPath "$place\app\classes.jsa")
     foreach ($file in "$place\crash.log", "$env:APPDATA\CloudPlayer\errors.txt") { Check "Нет файла с ошибками $(Split-Path $file -Leaf)" (-not (Test-Path -LiteralPath $file)) $(if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) }) }
     Set-Loud
-    foreach ($n in 1..3) { Open-Program "запуск-$n"; Start-Sleep 2; Close-Program }
+    foreach ($n in 1..3) { Open-Program "запуск-$n"; Start-Sleep 2; $after = At; Close-Program }
+    Check 'После трёх запусков окно там же и того же размера' ($after -eq $before) "$before → $after"
 }
 
 Part 'По ярлыку щёлкнули дважды' {

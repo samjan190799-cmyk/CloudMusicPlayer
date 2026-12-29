@@ -6,6 +6,8 @@ ManifestSupportedOS Win10
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 SetCompressorDictSize 64
+; Дату рисунков в файл не пишем: на каждом компьютере она своя, а установщик из одного кода должен выходить одинаковым
+SetDateSave off
 
 !include MUI2.nsh
 !include LogicLib.nsh
@@ -99,6 +101,7 @@ Section
     RMDir /r "$INSTDIR\native"
     RMDir /r "$INSTDIR\runtime"
     SetOutPath "$INSTDIR"
+    SetDateSave on
     File /r "${STAGE}\*"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 
