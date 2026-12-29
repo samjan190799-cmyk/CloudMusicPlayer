@@ -171,12 +171,15 @@ abstract class Shots {
     /** Что на экране можно прочитать. Списки раскладывают строки, только когда экран рисуют */
     protected fun words(): List<String> { view.draw(paper); return nodes(view).flatMap { it.words }.toList() }
 
+    /** Всё, что сейчас на экране. Плеер ложится поверх страницы, и без этого проверка нашла бы и то, что под ним */
+    protected fun seen() = nodes(view).map { it.id }.toSet()
+
     /** Где на экране эта надпись или кнопка */
-    protected fun place(text: String) = nodes(view).first { text in it.words + it.about }.boundsInWindow
+    protected fun place(text: String, under: Set<Int> = emptySet()) = nodes(view).first { it.id !in under && text in it.words + it.about }.boundsInWindow
 
     /** Всё, что читают и нажимают, — не ближе стольких точек к краям экрана: там бывает занято */
-    protected fun checkInside(name: String, side: Int, above: Int = 0, below: Int = 0) {
-        val lost = nodes(view).filter { it.words.isNotEmpty() || it.about.isNotEmpty() }
+    protected fun checkInside(name: String, side: Int, above: Int = 0, below: Int = 0, under: Set<Int> = emptySet()) {
+        val lost = nodes(view).filter { it.id !in under && (it.words.isNotEmpty() || it.about.isNotEmpty()) }
             .filter { it.boundsInWindow.run { left < side || right > view.width - side || top < above || bottom > view.height - below } }.map { "${it.words + it.about} ${it.boundsInWindow}" }.toList()
         assertTrue("$name: не на месте $lost", lost.isEmpty())
     }
@@ -348,7 +351,7 @@ class CarShots : Shots() {
 @Config(qualifiers = "ru-rRU-w1920dp-h1080dp-land-mdpi")
 class BigCarShots : Shots() {
     override val bars get() = 93 to 96
-    private fun look(name: String, after: Long = 1_200, below: Int = 0) { shot(name, after); checkInside(name, 96, below = below) }
+    private fun look(name: String, after: Long = 1_200, below: Int = 0, under: Set<Int> = emptySet()) { shot(name, after); checkInside(name, 96, below = below, under = under) }
 
     @Test
     fun big() {
@@ -371,9 +374,10 @@ class BigCarShots : Shots() {
         fun row(title: String) = menu.first { title in it.words }.boundsInWindow.center.y
         assertEquals("Строки меню крупные", 54 * ThisDevice.zoom, row("В очередь") - row("Играть следующей"), 2f)
         Nav.sheet = null; live(400)
-        Nav.isPlayerOpen = true; look("big-car-player", 2_000, below = 96)
-        assertTrue("Кнопки плеера крупные: ${place("Следующая песня")}", place("Следующая песня").height > 95)
-        Nav.isLyricsOpen = true; look("big-car-lyrics", 6_000)
+        val page = seen()
+        Nav.isPlayerOpen = true; look("big-car-player", 2_000, below = 96, under = page)
+        assertTrue("Кнопки плеера крупные: ${place("Следующая песня", page)}", place("Следующая песня", page).height > 95)
+        Nav.isLyricsOpen = true; look("big-car-lyrics", 6_000, under = page)
         assertTrue("Текст песни на экране: ${words()}", "Первая строка" in words())
         Nav.isLyricsOpen = false; Nav.isPlayerOpen = false; Appearance.current = Appearance.Dark
         Nav.select(Tab.Home); look("big-car-home-dark")
@@ -391,8 +395,9 @@ class LongCarShots : Shots() {
         Http.gate = { url, _ -> source(url) }
         Playback.play(ready, 2, "favorites", "Избранное")
         shot("long-car-home", 2_000); checkInside("Главная", 96)
-        Nav.isPlayerOpen = true; shot("long-car-player", 2_000); checkInside("Плеер", 96, bars.first, bars.second)
-        assertEquals("Нижние кнопки плеера не сжаты", 44 * ThisDevice.zoom, place("Скорость").height, 1.5f)
+        val page = seen()
+        Nav.isPlayerOpen = true; shot("long-car-player", 2_000); checkInside("Плеер", 96, bars.first, bars.second, page)
+        assertEquals("Нижние кнопки плеера не сжаты", 44 * ThisDevice.zoom, place("Скорость", page).height, 1.5f)
     }
 }
 
