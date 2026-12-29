@@ -109,14 +109,15 @@ function Card-Text {
     $time = $card.GetTimelineProperties()
     '{0} — {1}, {2}, {3:0} из {4:0} с{5}' -f $song.Title, $song.Artist, $card.GetPlaybackInfo().PlaybackStatus, $time.Position.TotalSeconds, $time.EndTime.TotalSeconds, $(if ($song.Thumbnail) { ', с обложкой' })
 }
-# Карточку показывает служба Windows. Если карточки нет, видно, кто виноват: программа или служба
-function About-Cards {
-    if (Card) { return }
-    $services = @(Get-Service 'NPSMSvc*' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Status) $($_.StartType)" })
-    Say "      карточки: $(@($script:cards.GetSessions() | ForEach-Object SourceAppUserModelId) -join ', '); служба: $($services -join ', ')"
-}
-function Status { $card = Card; if ($card) { "$($card.GetPlaybackInfo().PlaybackStatus)" } }
 function Card-Press($operation) { Await $operation ([bool]) }
+# Карточку показывает служба Windows, а на Windows Server 2022 её нет. Там о песне судим по заголовку окна, а играет ли она — по колонкам
+$hasCards = [bool](Get-Service 'NPSMSvc*' -ErrorAction SilentlyContinue)
+function Now { if ($hasCards) { Card-Text } else { [Desk]::Title($script:window) } }
+function Status {
+    if (-not $hasCards) { return $(if ([Ear]::Loudest([Ear]::Record(200)) -gt 0.01) { 'Playing' } else { 'Paused' }) }
+    $card = Card
+    if ($card) { "$($card.GetPlaybackInfo().PlaybackStatus)" }
+}
 
 # ---- Начало
 
@@ -272,27 +273,35 @@ Part 'Компьютер без колонок' {
     Close-Program
 }
 
-Part 'Виртуальная звуковая карта' {
-    if ([Ear]::Count -gt 0) { return }
-    # На серверах звука нет. Подписанный драйвер VB-CABLE заменяет колонки; нужен он только здесь
-    $cable = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\cable"
-    foreach ($pack in 45, 43) { try { Invoke-WebRequest "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack$pack.zip" -OutFile "$cable\pack.zip" -UseBasicParsing; break } catch { Say "      набор $pack не скачался: $($_.Exception.Message)" } }
-    Expand-Archive "$cable\pack.zip" $cable -Force
-    $installer = Get-Item "$cable\VBCABLE_Setup_x64.exe"
-    $signature = Get-AuthenticodeSignature $installer
-    Say "      подпись: $($signature.Status), $($signature.SignerCertificate.Subject)"
+# На серверах звука нет. Колонки заменяют подписанные драйверы VB-Audio, две карты — чтобы их менять; нужны они только здесь
+function Add-Speakers([string]$pack, [string]$installer) {
+    $folder = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\$pack"
+    Invoke-WebRequest "https://download.vb-audio.com/Download_CABLE/$pack.zip" -OutFile "$folder\pack.zip" -UseBasicParsing
+    Expand-Archive "$folder\pack.zip" $folder -Force
+    $program = Get-ChildItem $folder -Recurse -Filter $installer | Select-Object -First 1
+    $signature = Get-AuthenticodeSignature $program.FullName
+    Say "      $($program.Name), подпись: $($signature.Status), $($signature.SignerCertificate.Subject -replace ',.*')"
     if ($signature.Status -ne 'Valid') { throw 'драйвер без правильной подписи не ставим' }
     $store = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher', 'LocalMachine'
     $store.Open('ReadWrite')
-    foreach ($file in Get-ChildItem $cable -Filter *.cat) { $signer = (Get-AuthenticodeSignature $file.FullName).SignerCertificate; if ($signer) { $store.Add($signer) } }
+    foreach ($file in Get-ChildItem $folder -Recurse -Filter *.cat) { $signer = (Get-AuthenticodeSignature $file.FullName).SignerCertificate; if ($signer) { $store.Add($signer) } }
     $store.Close()
+    $before = [Ear]::Count
+    $setup = Start-Process $program.FullName '-i -h' -PassThru
+    if (-not $setup.WaitForExit(60000)) { $setup.Kill() }
+    $null = Wait-For { [Ear]::Count -gt $before } 30 500
+    Restart-Service Audiosrv -Force
+    $null = Wait-For { [Ear]::Count -gt $before } 30 500
+}
+function Name-Of([string]$id) { (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\$($id -replace '^.*\.')\Properties" -ErrorAction SilentlyContinue).'{a45c254e-df1c-4efd-8020-67d146a850e0},2' }
+
+Part 'Виртуальные звуковые карты' {
+    if ([Ear]::Count -gt 0) { return }
     Set-Service Audiosrv -StartupType Automatic
     Start-Service Audiosrv
-    $null = (Start-Process $installer.FullName '-i -h' -PassThru).WaitForExit(60000)
-    $null = Wait-For { [Ear]::Count -gt 0 } 30 500
-    Restart-Service Audiosrv -Force
-    $null = Wait-For { [Ear]::Count -gt 0 } 30 500
-    Say "      звуковых устройств: $([Ear]::Count)"
+    Add-Speakers 'VBCABLE_Driver_Pack45' 'VBCABLE_Setup_x64.exe'
+    Add-Speakers 'HiFiCableAsioBridgeSetup_v1007' 'HiFiCableAsioBridgeSetup.exe'
+    foreach ($id in [Ear]::All()) { Say "      $(Name-Of $id)$(if ($id -eq [Ear]::Chosen()) { ' — выбраны' })" }
 }
 $hasSound = [Ear]::Count -gt 0
 
@@ -308,27 +317,42 @@ Part 'Звук, карточка Windows и кнопки на клавиатур
     Put-Songs
     Open-Program 'звук'
     Start-Sleep 2
-    Check 'Карточка есть и до запуска музыки' (Card) (Card-Text)
-    About-Cards
+    if ($hasCards) { Check 'Карточка есть и до запуска музыки' (Card) (Card-Text) } else { Say '      карточку с песней эта Windows не показывает — проверяем без неё' }
     [Desk]::Key(0x20)
-    Check 'Пробел — музыка играет' (Wait-For { (Status) -eq 'Playing' } 8 100) (Card-Text)
+    Check 'Пробел — музыка играет' (Wait-For { (Status) -eq 'Playing' } 8 100) (Now)
     Start-Sleep 1
     Listen 'AAC 44,1 кГц слышно ровно' 440
     Shot '11-playing'
+    # Видеокарты у сервера нет, всё рисует процессор: на обычном компьютере выходит меньше
+    $script:program.Refresh(); $spent = $script:program.TotalProcessorTime; $clock = [Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep 5
+    $script:program.Refresh()
+    Say "      процессор: $([math]::Round(($script:program.TotalProcessorTime - $spent).TotalMilliseconds / $clock.ElapsedMilliseconds * 100)) % одного ядра из $env:NUMBER_OF_PROCESSORS, память $([math]::Round($script:program.WorkingSet64 / 1MB)) МБ"
+    [Ear]::Begin(2500)
+    Start-Sleep -Milliseconds 1200
+    [Desk]::Key(0x27)
+    $gap = [Ear]::Silence([Ear]::End())
+    Check 'Перемотали стрелкой — звук вернулся сразу' ($gap -lt 150) ('тишина {0:0} мс' -f $gap)
     [Desk]::Key(0xB3)
-    Check 'Кнопка «Пауза» на клавиатуре' (Wait-For { (Status) -eq 'Paused' } 5 100) (Card-Text)
+    Check 'Кнопка «Пауза» на клавиатуре' (Wait-For { (Status) -eq 'Paused' } 5 100) (Now)
     Start-Sleep 1
     $loud = [Ear]::Loudest([Ear]::Record(1500))
     Check 'На паузе тихо' ($loud -lt 0.001) ('{0:0.0000}' -f $loud)
-    $null = Card-Press ((Card).TryPlayAsync())
-    Check 'Карточка: «Играть»' (Wait-For { (Status) -eq 'Playing' } 5 100) (Card-Text)
-    $null = Card-Press ((Card).TryChangePlaybackPositionAsync([TimeSpan]::FromSeconds(40).Ticks))
-    Start-Sleep 1
-    $at = (Card).GetTimelineProperties().Position.TotalSeconds
-    Check 'Карточка: перемотка на 0:40' ($at -ge 39 -and $at -lt 45) "$at"
+    if ($hasCards) {
+        $null = Card-Press ((Card).TryPlayAsync())
+        Check 'Карточка: «Играть»' (Wait-For { (Status) -eq 'Playing' } 5 100) (Card-Text)
+        $null = Card-Press ((Card).TryChangePlaybackPositionAsync([TimeSpan]::FromSeconds(40).Ticks))
+        Start-Sleep 1
+        $at = (Card).GetTimelineProperties().Position.TotalSeconds
+        Check 'Карточка: перемотка на 0:40' ($at -ge 39 -and $at -lt 45) "$at"
+    } else {
+        [Desk]::Key(0xB3)
+        Check 'И «Играть»' (Wait-For { (Status) -eq 'Playing' } 5 100) (Now)
+        [Desk]::Key(0x27); Start-Sleep 1
+    }
     Listen 'После перемотки звук ровный' 440 3000
     [Desk]::Key(0xB0)
-    Check 'Кнопка «Следующая» на клавиатуре' (Wait-For { (Card-Text) -match 'Opus' } 5 200) (Card-Text)
+    Check 'Кнопка «Следующая» на клавиатуре' (Wait-For { (Now) -match 'Opus' } 5 200) (Now)
     Start-Sleep 2
     Listen 'Opus слышно ровно' 660
     # Ctrl+↓ шесть раз: ползунок 100 → 70 %, а отсчёты — вдвое меньше
@@ -340,8 +364,9 @@ Part 'Звук, карточка Windows и кнопки на клавиатур
     foreach ($n in 1..6) { [Desk]::Key(0x26, 0x11) }
     # Человек выбрал в Windows другие колонки, надел или снял наушники
     $usual = [Ear]::Chosen()
-    $other = [Ear]::All() | Where-Object { $_ -ne $usual } | Select-Object -First 1
+    $other = [Ear]::All() | Where-Object { $_ -ne $usual -and (Name-Of $_) -notmatch '16ch' } | Select-Object -First 1
     if ($other) {
+        Say "      $(Name-Of $usual) → $(Name-Of $other)"
         [Ear]::Choose($other)
         Start-Sleep 2
         Listen 'Выбрали другие колонки — музыка перешла на них' 660 3000
@@ -352,17 +377,16 @@ Part 'Звук, карточка Windows и кнопки на клавиатур
         [Ear]::Plug($other, $true)
         Start-Sleep 1
         [Ear]::Choose($usual)
-        Start-Sleep 1
+        Start-Sleep 2
+        Listen 'Подключили снова, выбрали прежние — играет' 660 3000
     } else { Say '      вторых колонок нет — смену не проверить' }
-    # Конец первой песни и начало второй — без щели
+    # Конец первой песни и начало второй — без щели. Стрелка вправо — на 10 секунд вперёд: пять раз — почти до конца
     [Desk]::Key(0xB1); [Desk]::Key(0xB1)
-    $null = Wait-For { (Card-Text) -match 'AAC' } 5 200
-    $null = Card-Press ((Card).TryChangePlaybackPositionAsync([TimeSpan]::FromSeconds(55).Ticks))
+    $null = Wait-For { (Now) -match 'AAC' } 5 200
+    foreach ($n in 1..5) { [Desk]::Key(0x27); Start-Sleep -Milliseconds 150 }
     Start-Sleep 1
-    $sound = [Ear]::Record(8000)
-    $silent = 0; $most = 0
-    foreach ($one in $sound) { if ([math]::Abs($one) -lt 0.0005) { $silent++; if ($silent -gt $most) { $most = $silent } } else { $silent = 0 } }
-    Check 'Следующая песня началась без щели' ((Card-Text) -match 'Opus' -and $most -lt [Ear]::Rate * 0.06) ('тишина между песнями {0:0} мс; {1}' -f ($most * 1000 / [Ear]::Rate), (Card-Text))
+    $gap = [Ear]::Silence([Ear]::Record(11000))
+    Check 'Следующая песня началась без щели' ((Now) -match 'Opus' -and $gap -lt 60) ('тишина между песнями {0:0} мс; {1}' -f $gap, (Now))
     Start-Sleep 3
     Journal | Select-Object -Last 40 | ForEach-Object { Say "      | $_" }
     Close-Program
@@ -370,7 +394,7 @@ Part 'Звук, карточка Windows и кнопки на клавиатур
     Check 'Место песни сохранилось' ($saved.songs[$saved.index].title -match 'Opus' -and $saved.position -gt 3000) "$($saved.songs[$saved.index].title), $($saved.position / 1000) с"
     Open-Program 'снова'
     Start-Sleep 1
-    Check 'Открыли снова — та же песня' ([Desk]::Title($script:window) -match 'Opus') "$([Desk]::Title($script:window)); $(Card-Text)"
+    Check 'Открыли снова — та же песня' ([Desk]::Title($script:window) -match 'Opus') "$(Now)"
     [Desk]::Click($script:window, 60, 720); Start-Sleep 2
     Shot '12-player'
     Close-Program

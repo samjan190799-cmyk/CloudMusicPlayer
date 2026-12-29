@@ -31,6 +31,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -38,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -59,6 +64,7 @@ fun Root() = CloudTheme {
     val density = LocalDensity.current.density
     val focus = LocalFocusManager.current
     SideEffect { Keys.density = density; DrawnCover.density = density; Keys.release = { focus.clearFocus() } }
+    var notes by remember { mutableIntStateOf(0) }
     // Плеер закрывает окно целиком: то, что под ним, не должны находить помощники вроде «Экранного диктора»
     val under = if (Nav.isPlayerOpen) Modifier.clearAndSetSemantics {} else Modifier
     BoxWithConstraints(with(Keys) { Modifier.fillMaxSize().background(colors.background).watched() }) {
@@ -73,12 +79,12 @@ fun Root() = CloudTheme {
                         event.changes.firstOrNull()?.takeIf { !it.isConsumed }?.let { Keys.wheel(it.scrollDelta.y) }
                     },
                 ) {
-                    CompositionLocalProvider(LocalBottomSpace provides 28.dp) { Places() }
+                    // Список и поле ввода кончаются над сообщениями, а не под ними
+                    CompositionLocalProvider(LocalBottomSpace provides 28.dp + (notes / density).dp) { Places() }
                     Keys.list?.let { VerticalScrollbar(rememberScrollbarAdapter(it), Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp, horizontal = 3.dp), style = line()) }
-                    Column(Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 12.dp).widthIn(max = 560.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+                    Column(Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 12.dp).widthIn(max = 560.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         if (!Nav.isPlayerOpen) Toast()
-                        Offline()
-                        Problem()
+                        Column(Modifier.onSizeChanged { notes = it.height }, Arrangement.spacedBy(8.dp)) { Offline(); Problem() }
                     }
                 }
             }

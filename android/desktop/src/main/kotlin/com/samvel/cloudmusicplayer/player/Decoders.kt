@@ -10,6 +10,8 @@ import com.sedmelluq.discord.lavaplayer.container.matroska.format.MatroskaFileTr
 import com.sedmelluq.discord.lavaplayer.container.mp3.Mp3TrackProvider
 import com.sedmelluq.discord.lavaplayer.container.mpeg.MpegAacTrackConsumer
 import com.sedmelluq.discord.lavaplayer.container.mpeg.MpegFileLoader
+import com.sedmelluq.discord.lavaplayer.container.mpeg.MpegTrackConsumer
+import com.sedmelluq.discord.lavaplayer.container.mpeg.MpegTrackInfo
 import com.sedmelluq.discord.lavaplayer.container.ogg.OggPacketInputStream
 import com.sedmelluq.discord.lavaplayer.container.ogg.OggTrackLoader
 import com.sedmelluq.discord.lavaplayer.container.wav.WavFileLoader
@@ -27,8 +29,11 @@ import com.sedmelluq.discord.lavaplayer.track.playback.AudioFrameRebuilder
 import com.sedmelluq.discord.lavaplayer.track.playback.AudioProcessingContext
 import com.sedmelluq.discord.lavaplayer.track.playback.MutableAudioFrame
 import java.io.ByteArrayInputStream
+import java.io.EOFException
 import java.io.InputStream
 import java.io.SequenceInputStream
+import java.nio.ByteBuffer
+import java.nio.channels.ReadableByteChannel
 import java.util.concurrent.TimeUnit
 
 /** Весь звук внутри программы одинаковый: 48 кГц, стерео, 16 бит, кусочками по 20 мс */
@@ -147,13 +152,46 @@ internal abstract class Decoder {
 private class Mp4(stream: SeekableInputStream, context: AudioProcessingContext) : Decoder() {
     private val file = MpegFileLoader(stream).apply { parseHeaders() }
     private val track = file.trackList.firstOrNull { it.handler == "soun" && it.codecName == "mp4a" } ?: throw UnknownSound("в файле нет дорожки AAC: ${file.trackList.joinToString { "${it.codecName}" }}")
-    private val consumer = MpegAacTrackConsumer(context, track).apply { initialise() }
+    private val consumer = Skipping(MpegAacTrackConsumer(context, track)).apply { initialise() }
     private val reader = file.loadReader(consumer) ?: run { consumer.close(); throw UnknownSound("незнакомый вид MP4") }
     override val duration = reader.duration.takeIf { it in 1 until Long.MAX_VALUE }
     override val canSeek get() = duration != null
     override fun run() = reader.provideFrames()
     override fun seek(milliseconds: Long) = reader.seekToTimecode(milliseconds)
     override fun close() = consumer.close()
+}
+
+/**
+ * После перемотки библиотека раскодирует кусок файла с начала, а он у YouTube длиной в десять секунд. Кадры до нужного места
+ * пропускаем не раскодируя — кроме последних: с них декодер разгоняется
+ */
+private class Skipping(private val inner: MpegAacTrackConsumer) : MpegTrackConsumer by inner {
+    private val milliseconds = 1024_000.0 / rate(inner.track)
+    private var left = 0
+    private var scrap = ByteBuffer.allocate(4096)
+
+    override fun seekPerformed(requestedTimecode: Long, providedTimecode: Long) {
+        left = ((requestedTimecode - providedTimecode) / milliseconds).toInt().minus(4).coerceAtLeast(0)
+        inner.seekPerformed(requestedTimecode, providedTimecode + (left * milliseconds).toLong())
+    }
+
+    override fun consume(channel: ReadableByteChannel, length: Int) {
+        if (left <= 0) return inner.consume(channel, length)
+        left -= 1
+        if (scrap.capacity() < length) scrap = ByteBuffer.allocate(length)
+        scrap.clear().limit(length)
+        while (scrap.hasRemaining()) if (channel.read(scrap) < 0) throw EOFException()
+    }
+
+    private companion object {
+        val RATES = intArrayOf(96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000, 7_350)
+
+        /** Частота, по которой считаются кадры. У HE-AAC она вдвое ниже слышимой, поэтому верим описанию декодера, а не дорожки */
+        fun rate(track: MpegTrackInfo): Int {
+            val about = track.decoderConfig?.takeIf { it.size >= 2 } ?: return track.sampleRate
+            return RATES.getOrNull((about[0].toInt() and 7 shl 1) or (about[1].toInt() and 0xFF shr 7)) ?: track.sampleRate
+        }
+    }
 }
 
 private class WebM(stream: SeekableInputStream, context: AudioProcessingContext) : Decoder() {

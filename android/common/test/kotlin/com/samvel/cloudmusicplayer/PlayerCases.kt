@@ -195,7 +195,7 @@ abstract class PlayerCases {
         check("Связь пропала — ждём", live(130.0) { state.waiting == Waiting.Network } && !live(60.0) && state.problem == null)
         // Система уже видит сеть, а первая попытка всё равно срывается: так бывает сразу после тоннеля
         online(true)
-        check("Связь вернулась, но ещё плохая — не сдаёмся", !live(4.0) { state.problem != null } && state.waiting == Waiting.Network)
+        check("Связь вернулась, но ещё плохая — не сдаёмся", !live(4.0) { state.problem != null } && state.isPlaying)
         stand.isBroken = false
         check("Связь вернулась — эфир снова играет", live(20.0) { state.isPlaying && !state.isLoading && Playback.position in 500..90_000 })
         // Звук HLS на Android здесь раскодировать нечем (это проверяет эмулятор), но куски эфира плеер попросить обязан

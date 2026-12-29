@@ -304,9 +304,12 @@ public static class Ear
 
     static void Must(int result, string what) { if (result < 0) throw new Exception(what + ": 0x" + result.ToString("X8")); }
 
-    /// Записать левый канал того, что звучит. Пока не звучит ничего, Windows не отдаёт и записи — тогда пропуск заполняем тишиной
+    /// Записать левый канал того, что звучит. Первые мгновения выбрасываем: виртуальная карта отдаёт в них остаток прошлого звука.
+    /// Пока не играет никто, Windows не присылает ничего; сколько это длилось, видно по часам — на это место ставим тишину
     public static float[] Record(int milliseconds)
     {
+        const int Old = 300;
+        const long Second = 10000000;
         IDevice device;
         object made;
         IntPtr format;
@@ -323,9 +326,9 @@ public static class Ear
         ICapture ear = (ICapture)made;
         List<float> all = new List<float>();
         float[] part = new float[0];
-        System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         Must(sound.Start(), "запись с колонок");
-        while (clock.ElapsedMilliseconds < milliseconds)
+        long due = Now(), end = due + (milliseconds + Old) * Second / 1000;
+        while (Now() < end)
         {
             uint frames, flags;
             ulong position, time;
@@ -334,6 +337,10 @@ public static class Ear
             while (ear.GetNextPacketSize(out frames) >= 0 && frames > 0)
             {
                 Must(ear.GetBuffer(out data, out frames, out flags, out position, out time), "кусок записи");
+                // Бывает и кусок без верного времени
+                if ((flags & 4) != 0) time = (ulong)due;
+                Quiet(all, (long)time - due);
+                due = (long)time + frames * Second / Rate;
                 int count = (int)frames * channels;
                 if (part.Length < count) part = new float[count];
                 Marshal.Copy(data, part, 0, count);
@@ -342,7 +349,33 @@ public static class Ear
             }
         }
         sound.Stop();
-        return all.ToArray();
+        Quiet(all, end - due);
+        return all.Skip(Rate * Old / 1000).ToArray();
+    }
+
+    /// Часы, по которым Windows помечает записанное
+    static long Now() { return (long)(System.Diagnostics.Stopwatch.GetTimestamp() * 1e7 / System.Diagnostics.Stopwatch.Frequency); }
+    static void Quiet(List<float> all, long time) { if (time > 500000) for (long left = time * Rate / 10000000; left > 0; left--) all.Add(0); }
+
+    static Thread worker;
+    static float[] heard;
+    static Exception trouble;
+    /// Записывать в стороне, пока проверка нажимает кнопки
+    public static void Begin(int milliseconds)
+    {
+        heard = null;
+        trouble = null;
+        worker = new Thread(delegate() { try { heard = Record(milliseconds); } catch (Exception e) { trouble = e; } });
+        worker.Start();
+    }
+    public static float[] End() { worker.Join(); if (trouble != null) throw trouble; return heard; }
+
+    /// Самая долгая тишина, мс
+    public static double Silence(float[] sound)
+    {
+        int now = 0, most = 0;
+        foreach (float one in sound) { now = Math.Abs(one) < 0.0005 ? now + 1 : 0; most = Math.Max(most, now); }
+        return most * 1000.0 / Rate;
     }
 
     /// Самый громкий отсчёт

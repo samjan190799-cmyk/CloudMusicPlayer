@@ -47,9 +47,9 @@ jobs:
           cat android/desktop/build/files.txt
       - name: Песни для проверки
         run: |
-          # Ровный тон в тех же форматах, что отдаёт YouTube
+          # Ровный тон в тех же форматах, что отдаёт YouTube: AAC у него лежит кусками по десять секунд
           mkdir songs
-          ffmpeg -v error -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=60" -ac 2 -c:a aac -b:a 128k -movflags +faststart songs/tone-aac.m4a
+          ffmpeg -v error -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=60" -ac 2 -c:a aac -b:a 128k -movflags +frag_keyframe+empty_moov+default_base_moof+dash+global_sidx -frag_duration 10000000 songs/tone-aac.m4a
           ffmpeg -v error -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=60" -ac 2 -c:a libopus -b:a 128k songs/tone-opus.webm
       - uses: actions/upload-artifact@v4
         with:

@@ -38,14 +38,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.LinearGradientShader
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.samvel.cloudmusicplayer.R
 import com.samvel.cloudmusicplayer.core.AirGenre
@@ -67,6 +74,8 @@ import com.samvel.cloudmusicplayer.player.Playback
 import com.samvel.cloudmusicplayer.player.SoundShaper
 import java.time.LocalTime
 import kotlin.math.PI
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.serialization.builtins.ListSerializer
@@ -168,11 +177,10 @@ private fun WaveCard(modifier: Modifier) = Column(modifier) {
     var style by remember { mutableStateOf(Playback.wave.style) }
     Box(
         Modifier.padding(horizontal = EDGE).fillMaxWidth().height(200.dp).press(RoundedCornerShape(28.dp), 0.98f) { Playback.startWave() }
-            .background(Brush.linearGradient(listOf(Color(0xFF1A1433), Color(0xFF381A52)))).border(1.dp, Color.White.copy(alpha = if (isMine) 0.45f else 0.12f), RoundedCornerShape(28.dp))
+            .border(1.dp, Color.White.copy(alpha = if (isMine) 0.45f else 0.12f), RoundedCornerShape(28.dp))
             .semantics { contentDescription = if (isPlaying) "Моя волна играет. Пауза" else "Моя волна. Слушать" },
     ) {
         Waves(isPlaying)
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color(0x59000000))))
         Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(18.dp), Arrangement.spacedBy(12.dp), Alignment.Bottom) {
             Column(Modifier.weight(1f)) {
                 Label("Моя волна", Type.large.copy(fontSize = Type.hero.fontSize * 1.1f), Color.White, lines = 1)
@@ -196,37 +204,64 @@ private val layers = listOf(
     Layer(Color(0xFFFA738C), 0.55f, 0.42f, 0f), Layer(Color(0xFF8C6BFA), 0.75f, 0.55f, 1.7f), Layer(Color(0xFF4DC7F2), 0.95f, 0.66f, 3.1f), Layer(Color(0xFFFFB866), 0.40f, 0.30f, 4.4f),
 )
 
-/** Медленно «дышат», а когда волна играет — двигаются в такт звуку */
+/**
+ * Медленно «дышат», а когда волна играет — двигаются в такт звуку. Рисуем их крошечными, вместе с фоном, и растягиваем:
+ * края сами выходят мягкими. На размытие в полный размер без видеокарты уходило целое ядро процессора
+ */
 @Composable
 private fun Waves(isPlaying: Boolean) {
     var time by remember { mutableFloatStateOf(0f) }
     var level by remember { mutableFloatStateOf(0.15f) }
-    LaunchedEffect(isPlaying) {
+    // Человек занят другим окном — волна замирает, пока не заиграет
+    val isMoving = isPlaying || LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(isPlaying, isMoving) {
         var last = 0L
-        while (true) {
+        while (isMoving) {
             withFrameNanos { now ->
                 if (last != 0L) time += (now - last) / 1e9f * if (isPlaying) 1.6f else 0.6f
                 last = now
-                level += ((if (isPlaying) SoundShaper.level else 0.15f) - level) * 0.12f
+                level += ((if (isPlaying) SoundShaper.level else 0.15f) - level) * if (isPlaying) 0.23f else 0.12f
             }
-            if (!isPlaying) delay(70)
+            delay(if (isPlaying) 20 else 70)
         }
     }
-    Canvas(Modifier.fillMaxSize().blur(18.dp)) {
+    val small = remember { SmallWaves() }
+    Canvas(Modifier.fillMaxSize()) { drawImage(small.draw(time, level, isPlaying), dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), filterQuality = FilterQuality.Low) }
+}
+
+private class SmallWaves {
+    private val image = ImageBitmap(96, 32, hasAlpha = false)
+    private val width = image.width.toFloat()
+    private val height = image.height.toFloat()
+    private val canvas = Canvas(image)
+    private val back = Paint().apply { shader = LinearGradientShader(Offset.Zero, Offset(width, height), listOf(Color(0xFF1A1433), Color(0xFF381A52))) }
+    /** Внизу темнее: там подпись */
+    private val shade = Paint().apply { shader = LinearGradientShader(Offset(0f, height / 2), Offset(0f, height), listOf(Color.Transparent, Color(0x59000000))) }
+    private val paint = Paint()
+    private val path = Path()
+
+    fun draw(time: Float, level: Float, isPlaying: Boolean): ImageBitmap {
+        canvas.drawRect(0f, 0f, width, height, back)
+        // Каждую волну кладём пять раз, понемногу сдвигая: вместе они дают нужную плотность, а край — растушёван
+        val alpha = 1 - (1 - (if (isPlaying) 0.75f else 0.6f)).pow(0.2f)
         for ((index, layer) in layers.withIndex()) {
             val t = time * layer.speed + layer.phase
-            val amplitude = size.height * (0.08f + 0.14f * level) * (1 + 0.25f * sin(t * 0.7f))
-            val path = Path().apply {
-                moveTo(0f, size.height)
-                for (step in 0..60) {
-                    val place = step / 60f
-                    lineTo(size.width * place, size.height * (1 - layer.height) + amplitude * sin(place * PI.toFloat() * 2 * (1.2f + index * 0.3f) + t) + amplitude * 0.4f * sin(place * PI.toFloat() * 5 - t * 1.3f))
+            val amplitude = height * (0.08f + 0.14f * level) * (1 + 0.25f * sin(t * 0.7f))
+            paint.color = layer.color.copy(alpha = alpha)
+            for (shift in -2..2) {
+                path.reset()
+                path.moveTo(0f, height)
+                for (step in 0..48) {
+                    val place = step / 48f
+                    path.lineTo(width * place, height * (1 - layer.height) + shift * 1.4f + amplitude * sin(place * PI.toFloat() * 2 * (1.2f + index * 0.3f) + t) + amplitude * 0.4f * sin(place * PI.toFloat() * 5 - t * 1.3f))
                 }
-                lineTo(size.width, size.height)
-                close()
+                path.lineTo(width, height)
+                path.close()
+                canvas.drawPath(path, paint)
             }
-            drawPath(path, layer.color.copy(alpha = if (isPlaying) 0.75f else 0.6f))
         }
+        canvas.drawRect(0f, 0f, width, height, shade)
+        return image
     }
 }
 

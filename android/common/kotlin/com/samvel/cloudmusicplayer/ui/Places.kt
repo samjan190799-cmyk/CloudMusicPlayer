@@ -95,7 +95,9 @@ fun Places(modifier: Modifier = Modifier) {
 @Composable
 fun Toast() {
     val message by Messages.current.collectAsState()
-    AnimatedContent(message, transitionSpec = { (fadeIn() + slideInVertically { it / 2 }) togetherWith fadeOut(tween(120)) }, label = "toast") { shown -> if (shown != null) ToastRow(shown) }
+    // У ассистента внизу поле ввода: сообщение его не закрывает
+    val isOverField = Nav.tab == Tab.Assistant && Nav.pages.isEmpty() && !Nav.isPlayerOpen
+    AnimatedContent(message, Modifier.padding(bottom = if (isOverField) 56.dp else 0.dp), transitionSpec = { (fadeIn() + slideInVertically { it / 2 }) togetherWith fadeOut(tween(120)) }, label = "toast") { shown -> if (shown != null) ToastRow(shown) }
 }
 
 @Composable
@@ -113,7 +115,7 @@ private fun ToastRow(message: Message) = Row(
 @Composable
 fun Problem() {
     val problem = Live.playing.problem ?: return
-    Row(Modifier.fillMaxWidth().animateContentSize().lifted(10.dp, RoundedCornerShape(20.dp), colors.shadow).clip(RoundedCornerShape(20.dp)).background(colors.raised).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().lifted(10.dp, RoundedCornerShape(20.dp), colors.shadow).clip(RoundedCornerShape(20.dp)).background(colors.raised).animateContentSize().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(R.drawable.ic_warning, colors.danger, 20.dp)
         Column(Modifier.weight(1f).padding(start = 10.dp, end = 6.dp, top = 10.dp, bottom = 6.dp)) {
             Label(problem, Type.sub)

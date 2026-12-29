@@ -21,6 +21,8 @@ import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Library
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.StreamFinder
+import com.samvel.cloudmusicplayer.core.YouTubeLinks
+import com.samvel.cloudmusicplayer.phone.Messages
 import com.samvel.cloudmusicplayer.player.Actions
 import com.samvel.cloudmusicplayer.player.Playback
 import com.samvel.cloudmusicplayer.ui.Appearance
@@ -146,5 +148,10 @@ class ChatShots : Shots() {
         Nav.select(Tab.Assistant)
         Actions.assistant.send("Собери плейлист для вечерней дороги")
         shot("chat", 6_000)
+        // Песня не включилась: поле ввода остаётся видно
+        StreamFinder.stand = { id -> YouTubeLinks.reasons[id] = "LOGIN_REQUIRED"; null }
+        Playback.play(ready, 1, "favorites", "Избранное")
+        shot("chat-problem", 1_500)
+        Messages.show("Плейлист сохранён"); shot("chat-message", 500)
     }
 }
