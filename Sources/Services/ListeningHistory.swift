@@ -24,6 +24,8 @@ final class ListeningHistory: ObservableObject {
 
     private let fileName = "ListeningHistory.json"
     private let maxEntries = 300
+    /// По очереди: иначе прежний список мог бы лечь в файл поверх нового
+    private static let saving = DispatchQueue(label: "com.samvel.cloudmusicplayer.history", qos: .utility)
     private var cancellable: AnyCancellable?
 
     private var fileURL: URL {
@@ -115,7 +117,7 @@ final class ListeningHistory: ObservableObject {
     private func save() {
         let snapshot = entries
         let url = fileURL
-        DispatchQueue.global(qos: .utility).async {
+        Self.saving.async {
             if let data = try? JSONEncoder().encode(snapshot) {
                 try? data.write(to: url, options: .atomic)
             }

@@ -40,12 +40,13 @@ final class Account: ObservableObject {
     @Published private(set) var search: (done: Int, total: Int)?
     /// Песни с других устройств, которых на YouTube не нашлось
     @Published private(set) var missing: [SharedSong] = []
-    /// Сколько в общей медиатеке ♥ и плейлистов
+    /// Сколько в общей медиатеке ♥, плейлистов и станций
     @Published private(set) var counts = Counts()
 
     struct Counts: Codable, Equatable {
         var favorites = 0
         var playlists = 0
+        var stations: Int? = nil
     }
 
     var isIn: Bool { login != nil }
@@ -68,6 +69,12 @@ final class Account: ObservableObject {
         var lost: Set<LibraryPart> = []
         var counts = Counts()
         var at = 0
+        /// Какие разделы понимала версия, которая это записала. Меньше, чем эта, — медиатеку нужно взять заново целиком
+        var knows: Int? = nil
+
+        var isBehind: Bool { have.isEmpty || (knows ?? 0) < Memory.latest }
+        /// 1 — станции, «Что играло» и настройки
+        static let latest = 1
     }
 
     private var session: AccountVault.Session?
@@ -104,12 +111,17 @@ final class Account: ObservableObject {
             keep(saved, isNew: !lost.isEmpty)
         }
         follow()
+        Task { [loading] in
+            await loading?.value
+            listen()
+        }
     }
 
     private static var unreadParts: Set<LibraryPart> {
         let parts: [(LibraryPart, Bool)] = [
             (.playlists, PlaylistManager.shared.isUnread), (.dislikes, Dislikes.shared.isUnread), (.follows, ArtistFollows.shared.isUnread),
-            (.albums, SavedAlbumsManager.shared.isUnread), (.notes, MusicMemory.shared.isUnread), (.history, ListeningHistory.shared.isUnread)
+            (.albums, SavedAlbumsManager.shared.isUnread), (.notes, MusicMemory.shared.isUnread), (.history, ListeningHistory.shared.isUnread),
+            (.stations, LiveRadio.shared.areFavoritesUnread), (.heard, LiveRadio.shared.isPlayedUnread)
         ]
         return Set(parts.filter { $0.1 }.map { $0.0 })
     }
@@ -254,6 +266,7 @@ final class Account: ObservableObject {
             self.login = session.login
             self.problem = nil
             self.follow()
+            self.listen()
         }
         if let apple = waitingApple {
             waitingApple = nil
@@ -293,13 +306,13 @@ final class Account: ObservableObject {
         subscriptions = []
         network?.cancel()
         network = nil
-        planned?.cancel()
-        finder?.cancel()
-        finder = nil
+        for task in [planned, logging, finder] { task?.cancel() }
+        (planned, logging, finder) = (nil, nil, nil)
         hasUnsent = false
         failures = 0
         keep(Memory(), isNew: true)
         (login, problem, search) = (nil, nil, nil)
+        listen()
     }
 
     /// Песен этого человека на iPhone больше не будет. Свои файлы остаются: их больше нигде нет
@@ -310,6 +323,9 @@ final class Account: ObservableObject {
         SavedAlbumsManager.shared.replace(with: [])
         MusicMemory.shared.replace(with: [])
         ListeningHistory.shared.replace(with: [])
+        LiveRadio.shared.replace(favorites: [])
+        LiveRadio.shared.replace(played: [])
+        SharedExtras.clear()
         TrackActions.cancelAllDownloads()
         for track in DownloadManager.shared.localTracks where track.source == .youtube { DownloadManager.shared.deleteTrack(trackId: track.id) }
     }
@@ -319,6 +335,8 @@ final class Account: ObservableObject {
     private var subscriptions = Set<AnyCancellable>()
     private var network: NWPathMonitor?
     private var planned: Task<Void, Never>?
+    private var plannedAt = Date.distantPast
+    private var logging: Task<Void, Never>?
     private var failures = 0
     /// Списки поменяли, и на сервере этого ещё нет
     private var hasUnsent = false
@@ -339,11 +357,16 @@ final class Account: ObservableObject {
         watch(SavedAlbumsManager.shared.$collections, .albums)
         watch(MusicMemory.shared.$facts, .notes)
         watch(ListeningHistory.shared.$entries, .history)
-        // На других устройствах очищенная история тоже должна исчезнуть
+        watch(LiveRadio.shared.$favoriteStations, .stations)
+        watch(LiveRadio.shared.$playedSongs, .heard)
+        // Очищенное на других устройствах тоже должно исчезнуть
         ListeningHistory.shared.$entries.dropFirst().filter { $0.isEmpty }.sink { [weak self] _ in self?.changed(nil) }.store(in: &subscriptions)
+        LiveRadio.shared.$playedSongs.dropFirst().filter { $0.isEmpty }.sink { [weak self] _ in self?.changed(nil) }.store(in: &subscriptions)
         watch(DownloadManager.shared.$localTracks, nil)
+        watch(CustomOrder.shared.$orders, nil)
+        watch(SongNotes.shared.$notes, nil)
         // ♥ ставят и по нескольку подряд — отправляем вместе
-        edited.debounce(for: .seconds(3), scheduler: DispatchQueue.main).sink { [weak self] in
+        edited.debounce(for: .seconds(1), scheduler: DispatchQueue.main).sink { [weak self] in
             Task { await self?.syncIfChanged() }
         }.store(in: &subscriptions)
 
@@ -354,18 +377,19 @@ final class Account: ObservableObject {
                 let account = Account.shared
                 guard account.isOnline != isOnline else { return }
                 account.isOnline = isOnline
+                account.listen()
                 if isOnline { account.syncSoon(after: 1) }
             }
         }
         monitor.start(queue: files)
         network = monitor
 
-        // Свежее с других устройств: пока приложение на экране или играет музыка
+        // Приложение не на экране, а музыка играет: свежее с других устройств — раз в пять минут. Для остального — `listen`
         Task { [weak self] in
             while let self = self, self.network === monitor {
-                try? await Task.sleep(nanoseconds: 300_000_000_000)
-                let isHeard = AudioPlayerManager.shared.playbackState == .playing
-                if self.network === monitor, self.isOnline, isHeard || UIApplication.shared.applicationState == .active { await self.sync() }
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                let isUsed = self.isNear || AudioPlayerManager.shared.playbackState == .playing
+                if self.network === monitor, self.isOnline, isUsed, self.problem == nil, self.isOlder(than: 300) { self.syncSoon() }
             }
         }
     }
@@ -373,27 +397,60 @@ final class Account: ObservableObject {
     private func changed(_ part: LibraryPart?) {
         if let part = part { versions[part, default: 0] += 1 }
         guard !isInstalling else { return }
-        // Историю отдельно не отправляем: она уйдёт со следующей сверкой. Очищенную — сразу, см. ниже
-        guard part != .history else { return }
         hasUnsent = true
+        guard part != .history, part != .heard else { return logged() }
         edited.send()
+        // ♥ нажали в виджете или на экране блокировки
+        if UIApplication.shared.applicationState == .background { hurry() }
+    }
+
+    /// Прослушанное меняется с каждой песней: отправляем то, что набралось за минуту
+    private func logged() {
+        guard logging == nil else { return }
+        logging = Task {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard !Task.isCancelled else { return }
+            logging = nil
+            await syncIfChanged()
+        }
+    }
+
+    /// Переключили настройку, общую для всех устройств: у остального своего изменения видно и так
+    func settingChanged() {
+        if isIn { changed(nil) }
     }
 
     /// Приложение открыли: свежее с других устройств нужно сразу, но не при каждом возвращении из соседнего
     func opened() {
         wake()
-        if Date().timeIntervalSince(syncedAt ?? .distantPast) > 60 { syncSoon(after: 0.5) }
+        isNear = true
+        listen()
+        if isOlder(than: 30) { syncSoon(after: 0.5) }
     }
 
-    /// Приложение уходит с экрана: iOS даёт несколько секунд, чтобы отправить то, что ещё не ушло
+    /// Приложение уходит с экрана
     func closing() {
-        guard session != nil, hasUnsent, backgroundTask == .invalid else { return }
+        isNear = false
+        listen()
+        if hasUnsent { hurry() }
+    }
+
+    /// Давно ли всё совпадало. Часы переводят и назад: время из будущего — тоже «давно»
+    private func isOlder(than seconds: TimeInterval) -> Bool {
+        let age = Date().timeIntervalSince(syncedAt ?? .distantPast)
+        return age > seconds || age < 0
+    }
+
+    /// iOS вот-вот остановит приложение: она даёт несколько секунд, чтобы отправить то, что ещё не ушло
+    private func hurry() {
+        guard session != nil, backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Account") { [weak self] in
             // Время вышло. Не отпустить сразу — iOS закроет приложение
             MainActor.assumeIsolated { self?.endBackgroundTask() }
         }
         Task {
-            await syncIfChanged()
+            // Пока отправляли, могли нажать ещё раз
+            repeat { await syncIfChanged() } while isIn && hasUnsent && problem == nil && backgroundTask != .invalid
             endBackgroundTask()
         }
     }
@@ -406,14 +463,63 @@ final class Account: ObservableObject {
         backgroundTask = .invalid
     }
 
+    /// Сверится не позже этого срока: то, что назначено раньше, остаётся в силе
     func syncSoon(after seconds: Double = 0) {
-        guard session != nil else { return }
+        let date = Date().addingTimeInterval(seconds)
+        guard session != nil, planned == nil || date < plannedAt else { return }
         planned?.cancel()
+        plannedAt = date
         planned = Task {
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
+            planned = nil
             // Отменяется только ожидание, а не начатая сверка
             Task { await sync() }
+        }
+    }
+
+    // MARK: Новое с других устройств
+
+    /// Приложение на экране
+    private var isNear = false
+    private var listener: Task<Void, Never>?
+    /// С какой меткой медиатеки сейчас спрашиваем. nil — не спрашиваем
+    private var listened: String?
+
+    private struct News: Decodable { let isNew: Bool }
+
+    /// Пока приложение на экране, сервер сам говорит, что на другом устройстве что-то изменилось. Метка сменилась —
+    /// сверились сами или пришло чужое, — и вопрос задаётся заново уже с ней
+    private func listen() {
+        let have = session != nil && isNear && isOnline ? memory.have : nil
+        guard have != listened else { return }
+        listened = have
+        listener?.cancel()
+        listener = have.map { have in Task { await listen(with: have) } }
+    }
+
+    private func listen(with have: String) async {
+        await loading?.value
+        var misses = 0.0
+        while true {
+            // Сверка идёт — дождёмся. Не удалась — она повторит себя сама
+            repeat { try? await Task.sleep(nanoseconds: 300_000_000) } while !Task.isCancelled && (isBusy || problem != nil)
+            guard !Task.isCancelled else { return }
+            let start = Date()
+            let reply = await AccountServer.ask("news", ["have": have], token: session?.token, isLong: true, as: News.self)
+            guard !Task.isCancelled else { return }
+            var rest = 20 - Date().timeIntervalSince(start)
+            if case .ok(let news) = reply, !news.isNew {
+                // Сервер отвечает через полминуты. Ответил раньше срока — всё равно не частим
+                misses = 0
+                syncedAt = Date()
+            } else {
+                // Новое есть — или вместо ответа ошибка: тогда просто сверяемся, но всё реже. Метка сменится — и мы начнём сначала
+                await sync()
+                rest = 15 * pow(2, min(misses, 4))
+                misses += 1
+            }
+            if rest > 0 { try? await Task.sleep(nanoseconds: UInt64(rest * 1_000_000_000)) }
         }
     }
 
@@ -458,8 +564,8 @@ final class Account: ObservableObject {
                 return true
             }
             print("Account: сверка не вышла — \(trouble)")
-            // Сами повторяем всё реже: через минуту, две, четыре… Человек может нажать кнопку в любой момент
-            self.syncSoon(after: 60 * pow(2, Double(min(self.failures, 4))))
+            // Сами повторяем всё реже: через пять секунд, двадцать, минуту, две, четыре… Человек может нажать кнопку в любой момент
+            self.syncSoon(after: self.failures < 2 ? [5, 20][self.failures] : 60 * pow(2, Double(min(self.failures - 2, 4))))
             self.failures += 1
             return false
         }
@@ -489,7 +595,8 @@ final class Account: ObservableObject {
     private nonisolated static func changes(_ own: OwnLibrary, since known: Memory) -> (shown: ShownLibrary, changes: SharedChanges) {
         var shown = own.shown(dates: Dictionary(known.shown.favorites.map { ($0.key, $0.item.at ?? 0) }, uniquingKeysWith: max))
         shown.songs = own.songs(after: known.shown.songs)
-        return (shown, SharedChanges(from: known.shown, to: shown, lost: known.lost, found: Array(known.found.values)))
+        shown.extras = SharedExtras.shown(own.extras, known: known.shown.extras ?? [:])
+        return (shown, SharedChanges(from: known.shown, to: shown, lost: known.lost, found: Array(known.found.values), isFirst: known.isBehind))
     }
 
     /// Отправить, что изменилось здесь, и поставить то, что пришло. nil — всё совпало, иначе — что сказать человеку
@@ -499,7 +606,7 @@ final class Account: ObservableObject {
         for _ in 0..<6 {
             let (own, versions, known) = (OwnLibrary.current(), self.versions, memory)
             hasUnsent = false
-            let isAsking = wantsAll || !known.lost.isEmpty || !known.found.isEmpty
+            let isAsking = wantsAll || !known.lost.isEmpty || !known.found.isEmpty || known.isBehind
             let (sent, reply) = await Self.inBackground { [token = session?.token] () -> (ShownLibrary, AccountServer.Reply<Answer>) in
                 let (shown, changes) = Self.changes(own, since: known)
                 let request = Request(have: known.have, now: Date().milliseconds, wantsAll: isAsking, changes: changes)
@@ -543,14 +650,19 @@ final class Account: ObservableObject {
                 Self.rememberCovers(library.favorites + library.playlists.flatMap { $0.songs })
                 let arrival = Arrival(library, over: own)
                 let moved = LibraryPart.allCases.filter { arrival.library.imprint(of: $0) != own.imprint(of: $0) }
-                return (arrival, arrival.library.shown(dates: arrival.dates), Set(moved))
+                var shown = arrival.library.shown(dates: arrival.dates)
+                shown.extras = library.extras
+                // Прежнему серверу станции не показаны: дойдут, когда он обновится
+                if library.stations == nil { (shown.stations, shown.heard) = (nil, nil) }
+                return (arrival, shown, Set(moved))
             }
             let busy = Set(LibraryPart.allCases.filter { versions[$0] != self.versions[$0] })
-            install(arrival, parts: moved.subtracting(busy))
+            install(arrival, parts: moved.subtracting(busy), extras: library.extras, over: own.extras)
             next.shown = shown.keeping(busy, from: sent)
             next.lost = known.lost.intersection(busy)
             next.songs = library.songs
-            next.counts = Counts(favorites: library.favorites.count, playlists: library.playlists.count)
+            next.counts = Counts(favorites: library.favorites.count, playlists: library.playlists.count, stations: library.stations?.count)
+            next.knows = library.stations == nil ? nil : Memory.latest
             next.silent = arrival.silent
             next.strangers = arrival.strangers
             let keys = Set(arrival.silent.map { $0.key })
@@ -567,7 +679,7 @@ final class Account: ObservableObject {
         return "Списки всё время меняются. Попробуйте ещё раз"
     }
 
-    private func install(_ arrival: Arrival, parts: Set<LibraryPart>) {
+    private func install(_ arrival: Arrival, parts: Set<LibraryPart>, extras: [String: String]?, over sent: [String: String]) {
         isInstalling = true
         defer { isInstalling = false }
         let library = arrival.library
@@ -578,6 +690,9 @@ final class Account: ObservableObject {
         if parts.contains(.albums) { SavedAlbumsManager.shared.replace(with: library.albums) }
         if parts.contains(.notes) { MusicMemory.shared.replace(with: library.facts) }
         if parts.contains(.history) { ListeningHistory.shared.replace(with: library.history) }
+        if parts.contains(.stations) { LiveRadio.shared.replace(favorites: library.stations) }
+        if parts.contains(.heard) { LiveRadio.shared.replace(played: library.heard) }
+        if let extras = extras { SharedExtras.install(extras, over: sent) }
     }
 
     private func keep(_ next: Memory, isNew: Bool) {
@@ -591,6 +706,7 @@ final class Account: ObservableObject {
         }
         syncedAt = next.at > 0 ? Date(milliseconds: next.at) : nil
         missing = next.silent.filter { next.tried[$0.key] != nil && next.found[$0.key] == nil }
+        listen()
         guard isNew else { return }
         let isIn = session != nil
         files.async {

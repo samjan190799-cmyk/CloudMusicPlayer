@@ -36,7 +36,8 @@ enum AccountServer {
         let message: String
     }
 
-    static func ask<Request: Encodable, Answer: Decodable>(_ name: String, _ body: Request, token: String? = nil,
+    /// `isLong` — сервер ответит не сразу: он ждёт новостей
+    static func ask<Request: Encodable, Answer: Decodable>(_ name: String, _ body: Request, token: String? = nil, isLong: Bool = false,
                                                            as answer: Answer.Type = Answer.self) async -> Reply<Answer> {
         guard let url = URL(string: "\(address)/api/v1/\(name)"), let data = try? JSONEncoder().encode(body) else {
             return .refused(code: "", problem: "Не удалось отправить запрос")
@@ -47,7 +48,7 @@ enum AccountServer {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let token = token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await (isLong ? patient : session).data(for: request)
             return read(name, data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
         } catch {
             let code = (error as? URLError)?.code
@@ -71,9 +72,12 @@ enum AccountServer {
         return .refused(code: "", problem: status == 429 ? "Слишком часто. Подождите минуту" : "Сервер сейчас не отвечает. Попробуйте позже")
     }
 
-    private static let session: URLSession = {
+    private static let session = makeSession(timeout: 30)
+    private static let patient = makeSession(timeout: 45)
+
+    private static func makeSession(timeout: TimeInterval) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForRequest = timeout
         return URLSession(configuration: configuration)
-    }()
+    }
 }

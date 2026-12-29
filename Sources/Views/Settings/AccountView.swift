@@ -179,7 +179,7 @@ private struct SignIn: View {
                 Text("Свои песни на всех устройствах")
                     .font(.appHeadline)
                     .foregroundColor(Palette.textPrimary)
-                Text("♥, плейлисты и история — одни и те же на iPhone, на Android, на компьютере и в машине. То, что уже есть здесь, добавится к ним")
+                Text("♥, плейлисты, радиостанции и история — одни и те же на iPhone, на Android, на компьютере и в машине. То, что уже есть здесь, добавится к ним")
                     .font(.appSubheadline)
                     .foregroundColor(Palette.textSecondary)
             }

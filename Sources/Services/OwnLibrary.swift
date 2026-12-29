@@ -10,6 +10,9 @@ struct OwnLibrary {
     var albums: [SavedCollection] = []
     var facts: [MusicMemory.Fact] = []
     var history: [HistoryEntry] = []
+    var stations: [LiveStation] = []
+    var heard: [LivePlayedSong] = []
+    var extras: [String: String] = [:]
 
     /// Скачанное и свои файлы
     var files: [LocalTrack] = []
@@ -29,6 +32,9 @@ struct OwnLibrary {
             albums: SavedAlbumsManager.shared.collections,
             facts: MusicMemory.shared.facts,
             history: ListeningHistory.shared.entries,
+            stations: LiveRadio.shared.favoriteStations,
+            heard: LiveRadio.shared.playedSongs,
+            extras: SharedExtras.current(),
             files: DownloadManager.shared.localTracks + scanner.importedTracks + scanner.filesAppTracks + scanner.deviceTracks,
             areFilesReady: areFilesReady,
             isMusicReady: scanner.hasScannedMusic,
@@ -65,6 +71,9 @@ struct OwnLibrary {
             SharedNote(text: $0.text, artist: $0.artist, song: $0.song, opinion: $0.opinion?.rawValue, at: $0.date.milliseconds)
         }
         shown.history = rows(history, key: { $0.id }) { speller.song($0.track, at: $0.lastPlayed.milliseconds, count: $0.playCount) }
+        shown.stations = rows(stations, key: { $0.id }, item: { $0.shared }).map { $0.item }
+        shown.heard = rows(heard, key: { $0.shared.key }, item: { $0.shared })
+        shown.extras = extras
         return shown
     }
 
@@ -109,6 +118,8 @@ struct OwnLibrary {
         case .albums: return albums.map { $0.id }
         case .notes: return facts.map { $0.text }
         case .history: return history.map { "\($0.id) \($0.playCount) \($0.lastPlayed.milliseconds)" }
+        case .stations: return stations.flatMap { [$0.id, $0.name, $0.streamURL, $0.favicon ?? ""] }
+        case .heard: return heard.map { $0.shared.key }
         }
     }
 }
@@ -269,6 +280,8 @@ struct Arrival {
         library.artists = artists(shared.follows)
         library.albums = albums(shared.albums)
         library.facts = facts(shared.notes)
+        if let list = shared.stations { library.stations = stations(list) }
+        if let songs = shared.heard { library.heard = heard(songs) }
     }
 
     /// Сначала — точные совпадения, потом — по названию: своя песня не должна достаться чужой строке
@@ -431,6 +444,111 @@ struct Arrival {
                 date: Date(milliseconds: note.at ?? 0)
             )
         }
+    }
+
+    /// Станции, которые сервер не принял бы, остаются здесь
+    private func stations(_ shared: [SharedStation]) -> [LiveStation] {
+        let own = Dictionary(was.stations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return shared.map { LiveStation($0, own: own[$0.id]) } + was.stations.filter { $0.shared == nil }
+    }
+
+    /// Время сервер мог поправить, если часы iPhone спешат, поэтому свою запись узнаём с запасом — тем же, что у сервера
+    private func heard(_ songs: [SharedHeard]) -> [LivePlayedSong] {
+        var own = Dictionary(grouping: was.heard) { [$0.stationName, $0.text] }
+        return songs.map { song in
+            let name = [song.station, song.text]
+            guard let index = own[name]?.firstIndex(where: { abs($0.shared.at - song.at) < 10 * 60_000 }), let known = own[name]?.remove(at: index) else {
+                return LivePlayedSong(id: UUID(), text: song.text, stationTrackID: "", stationName: song.station, date: Date(milliseconds: song.at))
+            }
+            guard known.shared.at != song.at else { return known }
+            return LivePlayedSong(id: known.id, text: song.text, stationTrackID: known.stationTrackID, stationName: song.station,
+                                  date: Date(milliseconds: song.at), saved: known.saved)
+        }
+    }
+}
+
+extension LiveStation {
+    /// Какой её увидят другие устройства. nil — сервер такую не примет: адрес не из интернета
+    var shared: SharedStation? {
+        let link = streamURL.lowercased()
+        let isBlank = [id, name].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard link.range(of: "^https?://[^\\s/]", options: .regularExpression) != nil, link.utf16.count <= 2000, id.utf16.count <= 100, !isBlank else { return nil }
+        return SharedStation(
+            id: id, name: name, url: streamURL, logo: faviconURL?.absoluteString, country: country.isEmpty ? nil : country,
+            code: countryCode.isEmpty ? nil : countryCode.uppercased(), codec: codec.isEmpty ? nil : codec, bitrate: bitrate > 0 ? bitrate : nil,
+            hls: link.contains(".m3u8") ? true : nil
+        )
+    }
+
+    init(_ station: SharedStation, own: LiveStation?) {
+        self.init(
+            id: station.id, name: station.name, streamURL: station.url, favicon: station.logo ?? own?.favicon, tags: own?.tags ?? "",
+            country: station.country ?? "", countryCode: station.code ?? "", codec: station.codec ?? "", bitrate: station.bitrate ?? 0, votes: own?.votes ?? 0
+        )
+    }
+}
+
+extension LivePlayedSong {
+    /// Время округляем: в `Date` миллисекунды хранятся неточно, а по ним узнаётся запись
+    var shared: SharedHeard { SharedHeard(text: text, station: stationName, at: Int((date.timeIntervalSince1970 * 1000).rounded())) }
+}
+
+/// Мелочи, настроенные под себя, а не под телефон: порядок жанров, станций и разделов, фильтры, заметки к песням.
+/// Для сервера это просто «ключ — текст». Android и компьютер берут отсюда порядок и фильтры, остальное не трогают
+@MainActor
+enum SharedExtras {
+    private nonisolated static let order = "order."
+    private nonisolated static let note = "note."
+    private nonisolated static let filters = ["filter.explicit": ContentFilter.explicitKey, "filter.dark": ContentFilter.darkKey]
+    /// Другое сервер не примет
+    private nonisolated static func isFit(_ key: String, _ text: String) -> Bool {
+        text.utf16.count <= 4000 && key.range(of: "^[A-Za-z][A-Za-z0-9_.:-]{0,99}$", options: .regularExpression) != nil
+    }
+
+    /// Только то, что человек настроил сам
+    static func current() -> [String: String] {
+        var result: [String: String] = [:]
+        for (key, ids) in CustomOrder.shared.orders where !ids.isEmpty {
+            result[order + key] = (try? JSONEncoder().encode(ids)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        // Заметка к своему файлу без самого файла не нужна
+        for (id, text) in SongNotes.shared.notes where Speller.isVideoID(id) { result[note + id] = text }
+        for (key, own) in filters {
+            if let isOn = UserDefaults.standard.object(forKey: own) as? Bool { result[key] = isOn ? "true" : "false" }
+        }
+        return result.filter { isFit($0.key, $0.value) }
+    }
+
+    /// Каким устройство показывает себя серверу: незнакомое — как было
+    nonisolated static func shown(_ own: [String: String], known: [String: String]) -> [String: String] {
+        known.filter { !$0.key.hasPrefix(order) && !$0.key.hasPrefix(note) }.merging(own) { _, own in own }
+    }
+
+    /// `sent` — какими настройки были до запроса. Изменили их за это время — остаются здешние, они уйдут следующей сверкой
+    static func install(_ next: [String: String], over sent: [String: String]) {
+        let now = current()
+        var (orders, notes) = (CustomOrder.shared.orders, SongNotes.shared.notes)
+        for key in Set(now.keys).union(next.keys) where now[key] == sent[key] && now[key] != next[key] {
+            let text = next[key]
+            if key.hasPrefix(order) {
+                let ids = text.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+                // Не прочиталось — остаётся свой порядок
+                if ids != nil || text == nil { orders[String(key.dropFirst(order.count))] = ids }
+            } else if key.hasPrefix(note) {
+                notes[String(key.dropFirst(note.count))] = text
+            } else if let own = filters[key], let text = text {
+                UserDefaults.standard.set(text == "true", forKey: own)
+            }
+        }
+        CustomOrder.shared.replace(with: orders)
+        SongNotes.shared.replace(with: notes)
+    }
+
+    /// Человек вышел и всё своё убрал. Заметки к своим файлам остаются вместе с ними
+    static func clear() {
+        CustomOrder.shared.replace(with: [:])
+        SongNotes.shared.replace(with: SongNotes.shared.notes.filter { !Speller.isVideoID($0.key) })
+        for own in filters.values { UserDefaults.standard.removeObject(forKey: own) }
     }
 }
 

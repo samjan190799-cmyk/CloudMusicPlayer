@@ -244,6 +244,7 @@ enum ScreenshotTour {
         let library = await car.send([:])["library"] as? [String: Any]
         let shared = (library?["favorites"] as? [Any])?.count ?? -1
         check(shared == hearts, "♥ с iPhone в машине: \(shared)")
+        await listenTogether(car, suffix: suffix, check: check)
         await shot("account-in-\(suffix)")
         if let list = topView().flatMap({ scrollView(in: $0) }) {
             list.setContentOffset(CGPoint(x: 0, y: max(list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height, 0)), animated: false)
@@ -295,6 +296,32 @@ enum ScreenshotTour {
         check(named == nil && account.login == "apple-\(suffix)", "логин к аккаунту Apple \(named ?? "")")
         let deleted = await account.delete()
         check(deleted == nil && !account.isIn && hearts == before, "аккаунт удалён, песни остались \(deleted ?? "")")
+    }
+
+    /// Дальше — ни одной просьбы сверить: сделанное в машине появляется само, пока приложение на экране, а своё само уходит
+    private static func listenTogether(_ car: Car, suffix: String, check: (Bool, String) -> Void) async {
+        let (radio, account) = (LiveRadio.shared, Account.shared)
+        func stations() async -> [String] {
+            let library = await car.send([:])["library"] as? [String: Any]
+            return (library?["stations"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        }
+        account.opened()
+        _ = await waitFor(5) { !account.isBusy }
+
+        let road: [String: Any] = ["id": "tour-road-\(suffix)", "name": "Радио «Дорога»", "url": "https://radio.example/road.mp3", "country": "Armenia", "code": "AM", "bitrate": 128]
+        var from = Date()
+        _ = await car.send(["stations": ["was": [], "now": [road]], "extras": ["set": ["filter.dark": "false"]]])
+        let isHere = await waitFor(12) { radio.favoriteStations.contains { $0.id == "tour-road-\(suffix)" } }
+        check(isHere, "станция из машины появилась сама через \(Int(Date().timeIntervalSince(from) * 1000)) мс")
+        check(UserDefaults.standard.object(forKey: ContentFilter.darkKey) as? Bool == false, "и настройка тоже")
+
+        radio.toggleFavorite(LiveStation(id: "tour-own-\(suffix)", name: "Своя волна", streamURL: "http://radio.example/own.mp3", favicon: nil, tags: "", country: "Armenia", countryCode: "AM", codec: "MP3", bitrate: 128, votes: 0))
+        from = Date()
+        var isThere = false
+        while !isThere, Date().timeIntervalSince(from) < 12 { isThere = await stations().first == "tour-own-\(suffix)" }
+        check(isThere, "★ с iPhone в машине через \(Int(Date().timeIntervalSince(from) * 1000)) мс")
+        let theirs = await stations()
+        check(theirs == radio.favoriteStations.map(\.id), "станции одни и те же: \(theirs)")
     }
 
     /// Самое верхнее, что сейчас на экране

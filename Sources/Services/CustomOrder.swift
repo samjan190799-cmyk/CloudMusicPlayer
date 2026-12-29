@@ -46,6 +46,13 @@ final class CustomOrder: ObservableObject {
         save()
     }
 
+    /// Порядок, заданный на другом устройстве
+    func replace(with next: [String: [String]]) {
+        guard next != orders else { return }
+        orders = next
+        save()
+    }
+
     func reset(_ key: String) {
         orders[key] = nil
         save()

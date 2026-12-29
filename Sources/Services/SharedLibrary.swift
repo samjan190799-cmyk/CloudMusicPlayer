@@ -63,6 +63,30 @@ struct SharedNote: Codable, Equatable {
     var at: Int? = nil
 }
 
+/// Любимая радиостанция
+struct SharedStation: Codable, Equatable {
+    let id: String
+    let name: String
+    let url: String
+    var logo: String? = nil
+    var country: String? = nil
+    /// Страна двумя буквами
+    var code: String? = nil
+    var codec: String? = nil
+    var bitrate: Int? = nil
+    /// Эфир не сплошным потоком, а кусками по списку
+    var hls: Bool? = nil
+}
+
+/// Песня, которую назвала радиостанция («Что играло»)
+struct SharedHeard: Codable, Equatable {
+    let text: String
+    let station: String
+    let at: Int
+
+    var key: String { "\(at) \(station) \(text)" }
+}
+
 struct SharedLibrary: Decodable {
     /// Здесь и дальше свежие — первыми
     var favorites: [SharedSong] = []
@@ -74,6 +98,11 @@ struct SharedLibrary: Decodable {
     var history: [SharedSong] = []
     /// Скачанное и свои файлы на других устройствах: номер устройства → песни
     var songs: [String: [SharedSong]] = [:]
+    /// Любимые станции в своём порядке. nil — сервер прежний: ни о них, ни об остальном ниже он не знает
+    var stations: [SharedStation]? = nil
+    var heard: [SharedHeard]? = nil
+    /// См. `SharedExtras`
+    var extras: [String: String]? = nil
 }
 
 struct SharedDevice: Codable, Equatable, Identifiable {
@@ -109,12 +138,17 @@ struct ShownLibrary: Codable {
     var notes: [ShownRow<SharedNote>] = []
     var history: [ShownRow<SharedSong>] = []
     var playlists: [ShownRow<SharedPlaylist>] = []
+    /// nil — раздела сервер ещё не видел. По порядку: станции переставляют, а у остального он — по времени
+    var stations: [SharedStation]? = nil
+    var heard: [ShownRow<SharedHeard>]? = nil
+    var extras: [String: String]? = nil
 
     /// Разделы, где что-то есть
     var filledParts: Set<LibraryPart> {
         let parts: [(LibraryPart, Bool)] = [
             (.playlists, favorites.isEmpty && playlists.isEmpty), (.dislikes, dislikes.isEmpty), (.follows, follows.isEmpty),
-            (.albums, albums.isEmpty), (.notes, notes.isEmpty), (.history, history.isEmpty)
+            (.albums, albums.isEmpty), (.notes, notes.isEmpty), (.history, history.isEmpty),
+            (.stations, (stations ?? []).isEmpty), (.heard, (heard ?? []).isEmpty)
         ]
         return Set(parts.filter { !$0.1 }.map { $0.0 })
     }
@@ -131,6 +165,8 @@ struct ShownLibrary: Codable {
             case .albums: result.albums = sent.albums
             case .notes: result.notes = sent.notes
             case .history: result.history = sent.history
+            case .stations: result.stations = sent.stations
+            case .heard: result.heard = sent.heard
             }
         }
         return result
@@ -140,7 +176,7 @@ struct ShownLibrary: Codable {
 /// Разделы медиатеки: у каждого свой файл на телефоне
 enum LibraryPart: String, Codable, CaseIterable {
     /// Избранное лежит вместе с плейлистами
-    case playlists, dislikes, follows, albums, notes, history
+    case playlists, dislikes, follows, albums, notes, history, stations, heard
 }
 
 struct SharedChange<Item: Encodable>: Encodable {
@@ -162,6 +198,19 @@ struct SharedPlaylistChange: Encodable {
     var isEmpty: Bool { add.isEmpty && remove.isEmpty && edit.isEmpty }
 }
 
+/// По `was` сервер отличит станцию, которую убрали здесь, от той, что появилась на другом устройстве
+struct SharedStationsChange: Encodable {
+    let was: [String]
+    let now: [SharedStation]
+}
+
+struct SharedExtrasChange: Encodable {
+    let set: [String: String]
+    let remove: [String]
+    /// Чужих настроек устройство ещё не видело: свои оно предлагает, а не навязывает
+    let isFirst: Bool
+}
+
 /// Что изменилось с прошлого раза. Это и уходит на сервер
 struct SharedChanges: Encodable {
     var favorites: SharedChange<SharedSong>?
@@ -173,16 +222,19 @@ struct SharedChanges: Encodable {
     var history: SharedChange<SharedSong>?
     var clearsHistory: Bool?
     var playlists: SharedPlaylistChange?
+    var stations: SharedStationsChange?
+    var heard: SharedChange<SharedHeard>?
+    var extras: SharedExtrasChange?
     /// Ролики для песен, которые пришли без них
     var found: [SharedSong]?
 
     var isEmpty: Bool {
         favorites == nil && dislikes == nil && songs == nil && follows == nil && albums == nil && notes == nil
-            && history == nil && clearsHistory == nil && playlists == nil && found == nil
+            && history == nil && clearsHistory == nil && playlists == nil && stations == nil && heard == nil && extras == nil && found == nil
     }
 
-    /// `lost` — разделы, чьи файлы на телефоне пропали: из них ничего не удаляем
-    init(from was: ShownLibrary, to now: ShownLibrary, lost: Set<LibraryPart> = [], found: [SharedSong] = []) {
+    /// `lost` — разделы, чьи файлы на телефоне пропали: из них ничего не удаляем. `isFirst` — см. `SharedExtrasChange`
+    init(from was: ShownLibrary, to now: ShownLibrary, lost: Set<LibraryPart> = [], found: [SharedSong] = [], isFirst: Bool = false) {
         let isRicher = { (new: SharedSong, old: SharedSong) in new.isRicher(than: old) }
         favorites = Self.change(was.favorites, now.favorites, isLost: lost.contains(.playlists), isRicher: isRicher)
         dislikes = Self.change(was.dislikes, now.dislikes, isLost: lost.contains(.dislikes), isRicher: isRicher)
@@ -194,7 +246,17 @@ struct SharedChanges: Encodable {
         history = Self.history(isCleared ? [] : was.history, now.history)
         clearsHistory = isCleared ? true : nil
         playlists = Self.playlists(was.playlists, now.playlists, isLost: lost.contains(.playlists))
+        let (before, after) = (lost.contains(.stations) ? [] : was.stations ?? [], now.stations ?? [])
+        stations = before == after ? nil : .init(was: before.map { $0.id }, now: after)
+        heard = Self.change(was.heard ?? [], now.heard ?? [], isLost: lost.contains(.heard))
+        extras = Self.extras(was.extras ?? [:], now.extras ?? [:], isFirst: isFirst)
         self.found = found.isEmpty ? nil : found
+    }
+
+    private static func extras(_ was: [String: String], _ now: [String: String], isFirst: Bool) -> SharedExtrasChange? {
+        let new = now.filter { was[$0.key] != $0.value }
+        let gone = was.keys.filter { now[$0] == nil }
+        return new.isEmpty && gone.isEmpty ? nil : .init(set: new, remove: gone.sorted(), isFirst: isFirst)
     }
 
     private static func change<Item>(_ was: [ShownRow<Item>], _ now: [ShownRow<Item>], isLost: Bool,

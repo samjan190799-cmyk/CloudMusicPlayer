@@ -150,6 +150,9 @@ final class LiveRadio: NSObject, ObservableObject {
     @Published private(set) var favoriteStations: [LiveStation] = []
     /// Журнал «Что играло»: новые сверху
     @Published private(set) var playedSongs: [LivePlayedSong] = []
+    /// Файла нет или он не прочитался (см. `PlaylistManager.isUnread`)
+    private(set) var areFavoritesUnread = false
+    private(set) var isPlayedUnread = false
     /// Станции, которые попадались в каталоге, по id трека — чтобы отметить ★ прямо из плеера
     private var knownStations: [String: LiveStation] = [:]
 
@@ -181,10 +184,14 @@ final class LiveRadio: NSObject, ObservableObject {
            let stations = try? JSONDecoder().decode([LiveStation].self, from: data) {
             favoriteStations = stations
             stations.forEach { knownStations[$0.trackID] = $0 }
+        } else {
+            areFavoritesUnread = true
         }
         if let data = try? Data(contentsOf: Self.playedURL),
            let songs = try? JSONDecoder().decode([LivePlayedSong].self, from: data) {
             playedSongs = songs
+        } else {
+            isPlayedUnread = true
         }
     }
 
@@ -251,20 +258,25 @@ final class LiveRadio: NSObject, ObservableObject {
         play(station, in: favoriteStations)
     }
 
+    /// Станции, собранные со всех устройств
+    func replace(favorites next: [LiveStation]) {
+        favoriteStations = next
+        next.forEach { knownStations[$0.trackID] = $0 }
+        saveFavorites()
+    }
+
+    /// Пишем сразу, а не в очереди: два изменения подряд легли бы в файл не по порядку
     private func saveFavorites() {
-        let snapshot = favoriteStations
-        DispatchQueue.global(qos: .utility).async {
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? data.write(to: Self.favoritesURL, options: .atomic)
-            }
-        }
+        guard let data = try? JSONEncoder().encode(favoriteStations) else { return }
+        try? data.write(to: Self.favoritesURL, options: .atomic)
     }
 
     // MARK: Журнал «Что играло»
 
     private func recordPlayed(_ text: String) {
         guard let station = AudioPlayerManager.shared.currentTrack, Self.isLive(station) else { return }
-        if let last = playedSongs.first, last.text == text, last.stationTrackID == station.id { return }
+        // Последнюю мог записать и другой телефон: у неё от станции только название
+        if let last = playedSongs.first, last.text == text, last.stationTrackID == station.id || last.stationName == station.title { return }
         playedSongs.insert(LivePlayedSong(id: UUID(), text: text, stationTrackID: station.id, stationName: station.title, date: Date()), at: 0)
         if playedSongs.count > 300 { playedSongs.removeLast(playedSongs.count - 300) }
         savePlayed()
@@ -289,13 +301,15 @@ final class LiveRadio: NSObject, ObservableObject {
         if changed { savePlayed() }
     }
 
+    /// «Что играло», собранное со всех устройств
+    func replace(played next: [LivePlayedSong]) {
+        playedSongs = next
+        savePlayed()
+    }
+
     private func savePlayed() {
-        let snapshot = playedSongs
-        DispatchQueue.global(qos: .utility).async {
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? data.write(to: Self.playedURL, options: .atomic)
-            }
-        }
+        guard let data = try? JSONEncoder().encode(playedSongs) else { return }
+        try? data.write(to: Self.playedURL, options: .atomic)
     }
 
     static func isLive(_ track: PlayerTrack) -> Bool {
@@ -412,7 +426,7 @@ final class LiveRadio: NSObject, ObservableObject {
         guard let id = record["stationuuid"] as? String,
               let name = (record["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
         let resolved = (record["url_resolved"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (record["url"] as? String ?? "")
-        guard !resolved.isEmpty else { return nil }
+        guard resolved.lowercased().hasPrefix("http") else { return nil }
         return LiveStation(
             id: id,
             name: name,

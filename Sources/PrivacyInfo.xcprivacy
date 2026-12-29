@@ -34,7 +34,7 @@
                 <string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
             </array>
         </dict>
-        <!-- ♥, плейлисты, «Не нравится», подписки, альбомы и память ассистента -->
+        <!-- ♥, плейлисты, «Не нравится», подписки, альбомы, любимые радиостанции, память ассистента, порядок жанров, фильтры и заметки к песням -->
         <dict>
             <key>NSPrivacyCollectedDataType</key>
             <string>NSPrivacyCollectedDataTypeOtherUserContent</string>
@@ -47,7 +47,7 @@
                 <string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
             </array>
         </dict>
-        <!-- История прослушивания -->
+        <!-- История прослушивания и «Что играло» в эфире -->
         <dict>
             <key>NSPrivacyCollectedDataType</key>
             <string>NSPrivacyCollectedDataTypeProductInteraction</string>

@@ -404,6 +404,10 @@ struct SettingsView: View {
                 RadioPlayer.shared.reloadGenres()
             }
         }
+        // Переключили здесь — переключится на всех своих устройствах
+        .onChange(of: [filterExplicit, filterDark]) { _ in
+            Account.shared.settingChanged()
+        }
     }
 
     private var regionSection: some View {

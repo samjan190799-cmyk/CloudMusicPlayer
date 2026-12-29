@@ -31,6 +31,17 @@ struct MyAccount: View {
 
     // MARK: Всё ли сохранено
 
+    /// «♥ 87 песен, 3 плейлиста, 5 радиостанций». Число не отрывается от слова при переносе строки
+    private var counts: String {
+        let (favorites, playlists, stations) = (account.counts.favorites, account.counts.playlists, account.counts.stations ?? 0)
+        var parts = [
+            "♥ \(favorites) \(Formatters.plural(favorites, one: "песня", few: "песни", many: "песен"))",
+            "\(playlists) \(Formatters.plural(playlists, one: "плейлист", few: "плейлиста", many: "плейлистов"))"
+        ]
+        if stations > 0 { parts.append("\(stations) \(Formatters.plural(stations, one: "радиостанция", few: "радиостанции", many: "радиостанций"))") }
+        return parts.map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }.joined(separator: ", ")
+    }
+
     private var summary: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
@@ -55,9 +66,7 @@ struct MyAccount: View {
                 Spacer(minLength: 0)
             }
 
-            let (favorites, playlists) = (account.counts.favorites, account.counts.playlists)
-            Text("На всех устройствах: ♥\u{00A0}\(favorites)\u{00A0}\(Formatters.plural(favorites, one: "песня", few: "песни", many: "песен")), "
-                + "\(playlists)\u{00A0}\(Formatters.plural(playlists, one: "плейлист", few: "плейлиста", many: "плейлистов"))")
+            Text("На всех устройствах: \(counts)")
                 .font(.appSubheadline)
                 .foregroundColor(Palette.textSecondary)
 
@@ -148,8 +157,8 @@ struct MyAccount: View {
     private var actions: some View {
         SettingsGroup(
             title: "Пароль и выход",
-            footer: "Общие ♥, плейлисты, «Не нравится», подписки, альбомы, история и память ассистента. "
-                + "Ключи ИИ и сами файлы остаются на своём устройстве."
+            footer: "Общие ♥, плейлисты, радиостанции, «Не нравится», подписки, альбомы, история, память ассистента, фильтры песен, "
+                + "порядок жанров и заметки к песням. Ключи ИИ и сами файлы остаются на своём устройстве."
         ) {
             if account.hasApple == false {
                 Button(action: addApple) {
