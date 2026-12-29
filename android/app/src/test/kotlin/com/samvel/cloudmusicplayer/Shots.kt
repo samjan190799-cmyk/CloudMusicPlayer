@@ -44,6 +44,7 @@ import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.StreamFinder
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
 import com.samvel.cloudmusicplayer.phone.Connection
+import com.samvel.cloudmusicplayer.phone.Messages
 import com.samvel.cloudmusicplayer.player.Actions
 import com.samvel.cloudmusicplayer.player.Playback
 import com.samvel.cloudmusicplayer.player.PlayerWidget
@@ -310,6 +311,8 @@ class ChatShots : Shots() {
         Nav.select(Tab.Assistant)
         Actions.assistant.send("Собери плейлист для вечерней дороги")
         shot("chat", 8_000)
+        // Сообщение не закрывает поле ввода
+        Messages.show("Плейлист сохранён"); shot("chat-message", 500)
         Nav.sheet = Sheet.Name("Новый плейлист", "", "Создать") {}; shot("name")
         Nav.sheet = null; live(400)
         Nav.sheet = Sheet.AddTo(songs.take(1)); shot("add-to")
