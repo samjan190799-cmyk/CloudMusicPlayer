@@ -22,7 +22,6 @@ import com.samvel.cloudmusicplayer.core.Apple
 import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Http
 import com.samvel.cloudmusicplayer.core.Library
-import com.samvel.cloudmusicplayer.core.LiveRadio
 import com.samvel.cloudmusicplayer.core.OwnJs
 import com.samvel.cloudmusicplayer.core.SoundFinder
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
@@ -40,6 +39,9 @@ import com.samvel.cloudmusicplayer.ui.LibraryState
 import com.samvel.cloudmusicplayer.ui.Live
 import com.samvel.cloudmusicplayer.ui.Nav
 import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 @SuppressLint("StaticFieldLeak") // контекст всего приложения, а не экрана
 lateinit var app: Context
@@ -58,7 +60,6 @@ class App : Application(), SingletonImageLoader.Factory {
         Core.hasOpus = { hasOpus }
         Apple.defaultCountry = homeCountry()
         Library.load()
-        LiveRadio.load()
         SoundFinder.load()
         Downloads.load()
         Playback.restore()
@@ -66,7 +67,7 @@ class App : Application(), SingletonImageLoader.Factory {
         Account.me = ThisDevice::describe
         Account.downloads = { Downloads.done.value.map { it.song to it.at } }
         Account.load()
-        Account.follow(Downloads.done.flow, Connection.isOnline) { Screens.isVisible || Playback.state.value.isPlaying }
+        Account.follow(Downloads.done.flow, Connection.isOnline, Screens.isShown) { Playback.state.value.isPlaying }
         // Состояние экранов создаём здесь: появись оно в другом потоке, пока экран рисуется, — приложение упадёт
         listOf(Nav, Finder, LibraryState, Charts, Equalizer)
         Live.start()
@@ -98,12 +99,26 @@ class App : Application(), SingletonImageLoader.Factory {
 
 /** Виден ли хоть один экран приложения */
 object Screens : Application.ActivityLifecycleCallbacks {
-    var visible = 0
-        private set
-    val isVisible get() = visible > 0
+    private var count = 0
+    private val shown = MutableStateFlow(false)
+    val isShown: StateFlow<Boolean> = shown.asStateFlow()
+    val isVisible get() = shown.value
 
-    override fun onActivityStarted(activity: Activity) { visible += 1; if (visible == 1) Account.opened() }
-    override fun onActivityStopped(activity: Activity) { visible -= 1 }
+    override fun onActivityStarted(activity: Activity) {
+        count += 1
+        if (count > 1) return
+        shown.value = true
+        Account.opened()
+    }
+
+    override fun onActivityStopped(activity: Activity) {
+        count -= 1
+        if (count > 0) return
+        shown.value = false
+        // Систему не заботит, что ♥ поставили только что: приложение без экрана она вправе закрыть в любой момент
+        Account.send()
+    }
+
     override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
     override fun onActivityResumed(activity: Activity) = Unit
     override fun onActivityPaused(activity: Activity) = Unit

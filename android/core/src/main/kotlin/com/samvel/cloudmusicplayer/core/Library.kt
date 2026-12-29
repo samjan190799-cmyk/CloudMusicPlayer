@@ -75,7 +75,7 @@ class SongSet(songs: Collection<Song>) {
     }
 }
 
-/** Всё своё: ♥, плейлисты, история, 👎, подписки и память ассистента. Хранится только на телефоне */
+/** Всё своё: ♥, плейлисты, история, 👎, подписки, станции и память ассистента. Лежит на телефоне, а с аккаунтом — на всех устройствах */
 object Library {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + Core.safety)
 
@@ -155,7 +155,7 @@ object Library {
     /** Вкус изменился — радио и волна подстраиваются */
     var onTasteChanged: () -> Unit = {}
 
-    private val all get() = listOf(favorites, playlists, history, follows, albums, dislikes, notes, likes)
+    private val all get() = listOf(favorites, playlists, history, follows, albums, dislikes, notes, likes, LiveRadio.favorites, LiveRadio.played)
 
     fun load() {
         all.forEach { it.load() }
@@ -165,7 +165,7 @@ object Library {
     /** Записать то, что ещё ждёт своей очереди: программа закрывается */
     fun flush() = all.forEach { it.flush() }
 
-    fun writeAll() = listOf(favorites, playlists, history, follows, albums, dislikes, notes, likes).forEach { it.write() }
+    fun writeAll() = all.forEach { it.write() }
 
     /** Всё сразу: то, что сравнивает и меняет синхронизация */
     data class Contents(
@@ -176,9 +176,13 @@ object Library {
         val albums: List<Item> = emptyList(),
         val notes: List<Note> = emptyList(),
         val history: List<Played> = emptyList(),
+        val stations: List<LiveStation> = emptyList(),
+        val heard: List<AirSong> = emptyList(),
     )
 
-    val contents get() = Contents(favorites.value, dislikes.value, playlists.value, follows.value, albums.value, notes.value, history.value)
+    val contents get() = Contents(
+        favorites.value, dislikes.value, playlists.value, follows.value, albums.value, notes.value, history.value, LiveRadio.favorites.value, LiveRadio.played.value,
+    )
 
     /** Разделы, где `old` уже изменил человек, не трогаем — и возвращаем их */
     fun replace(old: Contents, new: Contents): Set<Part> {
@@ -190,6 +194,8 @@ object Library {
             if (!albums.replace(old.albums, new.albums)) add(Part.Albums)
             if (!notes.replace(old.notes, new.notes)) add(Part.Notes)
             if (!history.replace(old.history, new.history)) add(Part.History)
+            if (!LiveRadio.favorites.replace(old.stations, new.stations)) add(Part.Stations)
+            if (!LiveRadio.played.replace(old.heard, new.heard)) add(Part.Heard)
         }
         rebuild()
         if (old.dislikes != new.dislikes || old.follows != new.follows || old.notes != new.notes) onTasteChanged()
@@ -199,7 +205,7 @@ object Library {
     /** Разделы, чьи файлы не прочитались или пропали */
     val unread: Set<Part> get() = listOf(
         Part.Favorites to favorites, Part.Dislikes to dislikes, Part.Playlists to playlists, Part.Follows to follows,
-        Part.Albums to albums, Part.Notes to notes, Part.History to history,
+        Part.Albums to albums, Part.Notes to notes, Part.History to history, Part.Stations to LiveRadio.favorites, Part.Heard to LiveRadio.played,
     ).filterNot { it.second.isRead }.map { it.first }.toSet()
 
     private fun rebuild() {

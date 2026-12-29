@@ -285,8 +285,8 @@ private fun RadioShelf() = Column {
     Chips(RadioKind.entries, kind, { it.title }) { kind = it }
     Spacer(Modifier.height(12.dp))
     when (kind) {
-        RadioKind.Genre -> Stations(RadioStations.visibleGenres())
-        RadioKind.Mood -> Stations(RadioStations.moods)
+        RadioKind.Genre -> Stations(Live.account.ordered("radio.genres", RadioStations.visibleGenres()) { it.id })
+        RadioKind.Mood -> Stations(Live.account.ordered("radio.moods", RadioStations.moods) { it.id })
         RadioKind.Air -> AirShelf()
     }
 }
@@ -323,41 +323,43 @@ private fun Grid(height: Dp, content: LazyGridScope.() -> Unit) {
 /** Настоящие радиостанции в прямом эфире */
 @Composable
 private fun AirShelf() = Column {
-    val favorites = AirGenre("favorites", "Любимые")
-    val genres = remember(Live.stations.isEmpty()) { (if (Live.stations.isEmpty()) emptyList() else listOf(favorites)) + LiveRadio.genres(Apple.country) }
-    var chosen by rememberSaveable { mutableStateOf(Core.prefs.get("liveRadioGenre") ?: genres.first().id) }
+    val favorites = AirGenre("favorites", "Мои станции")
+    val genres = Live.account.ordered("live.genres", (if (Live.stations.isEmpty()) emptyList() else listOf(favorites)) + remember(Apple.country) { LiveRadio.genres(Apple.country) }) { it.id }
+    // Жанр ещё не выбирали — первый. Любимые станции пришли с другого устройства — первыми станут они
+    var chosen by rememberSaveable { mutableStateOf(Core.prefs.get("liveRadioGenre")) }
     val genre = genres.firstOrNull { it.id == chosen } ?: genres.first()
     var attempt by remember { mutableIntStateOf(0) }
     var found by remember { mutableStateOf<Pair<String, List<LiveStation>?>?>(null) }
     LaunchedEffect(genre.id, attempt) { if (genre.id != favorites.id) { found = null; found = genre.id to LiveRadio.stations(genre) } }
-    val stations = if (genre.id == favorites.id) Live.stations else found?.takeIf { it.first == genre.id }?.second
+    val stations = if (genre.id == favorites.id) Live.stations else found?.takeIf { it.first == genre.id }?.second?.let { all -> Live.account.ordered("live.stations.${genre.id}", all) { it.id } }
     Chips(genres, genre, { it.title }) { chosen = it.id; Core.prefs.put("liveRadioGenre", it.id) }
     Spacer(Modifier.height(12.dp))
     when {
         genre.id != favorites.id && found?.first != genre.id -> Box(Modifier.fillMaxWidth().height(172.dp), Alignment.Center) { Spinner() }
         stations == null -> Empty(R.drawable.ic_live, "Каталог радиостанций не ответил", "Проверьте интернет", "Повторить") { attempt += 1 }
         stations.isEmpty() -> Empty(R.drawable.ic_live, "В этом жанре пока нет станций")
-        else -> Grid(158.dp) {
-            items(stations, key = { it.id }) { station ->
-                val isMine = Live.playing.station?.id == station.id
-                Row(
-                    Modifier.width(236.dp).height(74.dp).press(RoundedCornerShape(20.dp), onLong = { openStationMenu(station) }) { if (isMine) Playback.toggle() else Playback.playLive(station, stations) }
-                        .background(if (isMine) colors.fill else colors.card).padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(54.dp)) {
-                        Cover(station.song, Modifier.fillMaxSize())
-                        if (isMine) Box(Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).background(Color(0x73000000)), Alignment.Center) { if (Live.playing.isLoading) Spinner(Color.White, 20.dp) else Bars(Live.playing.isPlaying) }
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Label(station.name, Type.chip, lines = 2)
-                        Label(if (isMine && Live.playing.air != null) Live.playing.air!! else station.subtitle, Type.caption, colors.second, lines = 1)
-                    }
-                    if (Live.stations.any { it.id == station.id }) Icon(R.drawable.ic_star_fill, colors.accent, 16.dp)
-                }
-            }
+        else -> Grid(158.dp) { items(stations, key = { it.id }) { StationCard(it, stations, Modifier.width(236.dp)) } }
+    }
+}
+
+@Composable
+fun StationCard(station: LiveStation, stations: List<LiveStation>, modifier: Modifier) {
+    val isMine = Live.playing.station?.id == station.id
+    Row(
+        modifier.height(74.dp).press(RoundedCornerShape(20.dp), onLong = { openStationMenu(station) }) { if (isMine) Playback.toggle() else Playback.playLive(station, stations) }
+            .background(if (isMine) colors.fill else colors.card).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(54.dp)) {
+            Cover(station.song, Modifier.fillMaxSize())
+            if (isMine) Box(Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).background(Color(0x73000000)), Alignment.Center) { if (Live.playing.isLoading) Spinner(Color.White, 20.dp) else Bars(Live.playing.isPlaying) }
         }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Label(station.name, Type.chip, lines = 2)
+            Label(if (isMine && Live.playing.air != null) Live.playing.air!! else station.subtitle, Type.caption, colors.second, lines = 1)
+        }
+        if (Live.stations.any { it.id == station.id }) Icon(R.drawable.ic_star_fill, colors.accent, 16.dp)
     }
 }
 

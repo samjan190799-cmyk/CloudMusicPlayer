@@ -19,8 +19,8 @@ java {
 }
 
 /** Версия для компьютера — та же, что у Android: функции у них общие. День выпуска нужен проверке часов: `Core.released` */
-version = "1.1.0"
-val day = LocalDate.of(2026, 12, 28).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+version = "1.1.1"
+val day = LocalDate.of(2026, 12, 29).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
 /** Значки и шрифты — те же файлы, что у Android-версии. Числа-имена (`R.drawable.…`) и `BuildConfig` там раздаёт Android, а здесь — эта задача */
 abstract class Pictures : DefaultTask() {

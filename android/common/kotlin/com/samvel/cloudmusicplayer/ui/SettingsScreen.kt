@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.samvel.cloudmusicplayer.R
+import com.samvel.cloudmusicplayer.core.Account
 import com.samvel.cloudmusicplayer.core.AI
 import com.samvel.cloudmusicplayer.core.AIProvider
 import com.samvel.cloudmusicplayer.core.Apple
@@ -97,8 +98,8 @@ fun SettingsScreen() {
         item { Assistant() }
         item {
             Group("Подбор песен", "Действует там, где песни подбирает приложение: радио, «Моя волна», «Похожие». Поиск, чарты и ваша медиатека не меняются.") {
-                Toggle("Без ненормативной лексики", "Пропускать песни с пометкой Explicit", ContentFilter.EXPLICIT, true)
-                Toggle("Без сатанинского и оккультного", "Пропускать такие песни и группы, скрыть станцию «Метал»", ContentFilter.DARK, true)
+                Toggle("Без ненормативной лексики", "Пропускать песни с пометкой Explicit", ContentFilter.EXPLICIT, true) { Account.send() }
+                Toggle("Без сатанинского и оккультного", "Пропускать такие песни и группы, скрыть станцию «Метал»", ContentFilter.DARK, true) { Account.send() }
                 MenuRow("Мой регион", R.drawable.ic_globe, countryName(Apple.country) + if (Core.prefs.get("region") == null) " · автоматически" else "", trailing = { Next() }) { Nav.open(Page.Region) }
             }
         }
@@ -128,7 +129,8 @@ fun Next() = Icon(R.drawable.ic_right, colors.third, 18.dp)
 /** Переключатель, который помнит себя в настройках */
 @Composable
 private fun Toggle(title: String, about: String, key: String, isOnFirst: Boolean, onChange: (Boolean) -> Unit = {}) {
-    var isOn by remember(key) { mutableStateOf(Core.prefs.bool(key, isOnFirst)) }
+    // Переключить могли и на другом устройстве
+    var isOn by remember(key, Live.account.at) { mutableStateOf(Core.prefs.bool(key, isOnFirst)) }
     ToggleRow(title, about, isOn) { isOn = it; Core.prefs.put(key, it.toString()); onChange(it) }
 }
 

@@ -2,6 +2,7 @@ package com.samvel.cloudmusicplayer.core
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -10,9 +11,14 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -51,7 +57,17 @@ object Account {
         val at: Long = 0,
         /** Почему сейчас не совпадает */
         val problem: String? = null,
-    )
+        private val orders: Map<String, List<String>> = emptyMap(),
+    ) {
+        /** Порядок, который человек задал на iPhone перетаскиванием. Чего в нём нет — на своём обычном месте */
+        fun <T : Any> ordered(list: String, items: List<T>, id: (T) -> String): List<T> {
+            val order = orders[list] ?: return items
+            val known = items.associateBy(id)
+            val result = order.mapNotNull(known::get).toMutableList()
+            items.forEachIndexed { index, item -> if (id(item) !in order) result.add(minOf(index, result.size), item) }
+            return result
+        }
+    }
 
     private val states = MutableStateFlow(State())
     val state: StateFlow<State> = states.asStateFlow()
@@ -76,7 +92,14 @@ object Account {
         /** Разделы, чьи файлы пропали с телефона: ждём, пока их вернёт сервер, а не удаляем эти песни на всех устройствах */
         val lost: Set<Part> = emptySet(),
         val at: Long = 0,
-    )
+        /** Какие разделы понимала версия, которая это записала. Меньше, чем эта, — медиатеку нужно взять заново целиком */
+        val knows: Int = 0,
+    ) {
+        val isBehind get() = have.isEmpty() || knows < KNOWS
+    }
+
+    /** 1 — станции, «Что играло» и настройки */
+    private const val KNOWS = 1
 
     private const val FILE = "Shared.json"
     private const val TOKEN = "accountToken"
@@ -87,6 +110,8 @@ object Account {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + Core.safety)
     private val lock = Mutex()
     @Volatile private var memory = Memory()
+    /** Метка медиатеки, которая сейчас на устройстве. null — не вошли */
+    private val seen = MutableStateFlow<String?>(null)
     private val token: String? get() = Core.prefs.get(TOKEN)
 
     /** После `Library.load()`. Память о сверке у большой медиатеки — мегабайты: читаем её, не задерживая открытие */
@@ -104,6 +129,7 @@ object Account {
                 keep(saved.copy(lost = saved.lost + lost))
             }
             if (isIn) show()
+            seen.value = memory.have.takeIf { isIn }
         }
     }
 
@@ -221,49 +247,88 @@ object Account {
         Core.prefs.put(LOGIN, null)
         keep(Memory())
         states.value = State()
-        if (!keeps) Library.replace(Library.contents, Library.Contents())
+        if (keeps) return
+        Library.replace(Library.contents, Library.Contents())
+        settings.values.forEach { Core.prefs.put(it, null) }
     }
 
     // MARK: Сверка с сервером
 
-    @Volatile private var planned: Job? = null
+    private var planned: Job? = null
+    private var plannedAt = 0L
     @Volatile private var failures = 0
 
-    /** Следит за своими списками и сверяется сам. `isActive` — приложение на экране или играет музыка */
-    @OptIn(FlowPreview::class)
-    fun follow(downloaded: Flow<*>, isOnline: StateFlow<Boolean>, isActive: () -> Boolean) {
-        val lists: List<Flow<*>> = with(Library) { listOf(favorites.flow, playlists.flow, follows.flow, albums.flow, dislikes.flow, notes.flow) } + downloaded
-        // Человек ставит ♥ подряд — отправляем вместе. Историю отдельно не шлём: она уйдёт со следующей сверкой.
-        // А вот очищенную — сразу: на других устройствах она тоже должна исчезнуть
-        val edits = lists.map { it.drop(1) } + Library.history.flow.drop(1).filter { it.isEmpty() }
-        scope.launch { merge(*edits.toTypedArray()).debounce(3_000).collect { ready(); if (isIn && !changes().isEmpty) sync() } }
-        scope.launch { isOnline.drop(1).collect { if (it) syncSoon(1_000) } }
-        scope.launch {
-            while (true) {
-                delay(5 * 60_000)
-                if (isIn && isActive() && isOnline.value) sync()
-            }
+    /**
+     * Следит за своими списками и сверяется сам. `isNear` — приложение перед глазами: сделанное на другом устройстве
+     * должно появляться само. Не перед глазами, но играет музыка — хватит и пяти минут
+     */
+    @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+    fun follow(downloaded: Flow<*>, isOnline: StateFlow<Boolean>, isNear: StateFlow<Boolean>, isPlaying: () -> Boolean): Job = scope.launch {
+        val lists: List<Flow<*>> = with(Library) { listOf(favorites.flow, playlists.flow, follows.flow, albums.flow, dislikes.flow, notes.flow) } + LiveRadio.favorites.flow + downloaded
+        val logs = listOf(Library.history.flow, LiveRadio.played.flow)
+        // Человек ставит ♥ подряд — отправляем вместе. Прослушанное — раз в минуту, а очищенное — сразу
+        val edits = lists.map { it.drop(1) } + logs.map { log -> log.drop(1).filter { it.isEmpty() } }
+        launch { merge(*edits.toTypedArray()).debounce(1_000).collect { send() } }
+        launch { merge(*logs.map { it.drop(1) }.toTypedArray()).conflate().collect { delay(60_000); send() } }
+        launch { isOnline.drop(1).collect { if (it) syncSoon(1_000) } }
+        launch { combine(seen, isNear, isOnline) { have, near, online -> have.takeIf { near && online } }.distinctUntilChanged().collectLatest { if (it != null) listen(it) } }
+        while (true) {
+            delay(60_000)
+            if (isOnline.value && (isNear.value || isPlaying()) && isOlder(5 * 60_000) && state.value.problem == null) syncSoon()
         }
     }
 
     /** Приложение открыли: свежее с других устройств нужно сразу, но не при каждом возвращении с соседнего экрана */
-    fun opened() { if (Core.now() - state.value.at > 60_000) syncSoon(500) }
+    fun opened() { if (isOlder(30_000)) syncSoon() }
+
+    /** Давно ли всё совпадало. Часы у магнитол сбиваются: время из будущего — тоже «давно» */
+    private fun isOlder(limit: Long) = Core.now() - state.value.at !in 0..limit
+
+    /** Отправить новое, если оно есть. Приложение закрывают — тоже сюда: ждать следующего раза нельзя */
+    fun send(): Job = scope.launch { ready(); if (isIn && !changes().isEmpty) sync() }
 
     /** Проверкам: сверяться только по просьбе */
     internal var isAutomatic = true
 
-    fun syncSoon(delayMs: Long = 0) {
+    /** Сверится не позже этого срока: то, что назначено раньше, остаётся в силе */
+    @Synchronized fun syncSoon(delayMs: Long = 0) {
         if (!isIn || !isAutomatic) return
+        val at = System.nanoTime() / 1_000_000 + delayMs
+        if (planned?.isActive == true && plannedAt <= at) return
         planned?.cancel()
+        plannedAt = at
         // Отменяется только ожидание, а не начатая сверка
         planned = scope.launch { delay(delayMs); scope.launch { sync() } }
     }
 
+    /**
+     * «Есть новое?» — сервер отвечает, когда оно появится, или через полминуты. Сменилась метка — сверились сами или пришло
+     * чужое, — и вопрос задаётся заново уже с ней
+     */
+    private suspend fun listen(have: String) {
+        var misses = 0
+        while (true) {
+            delay(300)
+            // Сверка идёт — дождёмся. Не удалась — она повторит себя сама
+            states.first { !it.isBusy && it.problem == null }
+            val started = System.nanoTime()
+            if (ask("news", buildJsonObject { put("have", have) }, isIn = true, timeoutMs = 45_000).json["isNew"].bool == false) {
+                misses = 0
+                states.update { it.copy(at = Core.now()) }
+                // Ответил раньше срока — всё равно не частим
+                delay(20_000 - (System.nanoTime() - started) / 1_000_000)
+            } else {
+                // Новое есть — или вместо ответа ошибка: тогда просто сверяемся, но всё реже. Метка сменится — и мы начнём сначала
+                scope.launch { sync() }.join()
+                delay(15_000L shl misses.coerceAtMost(4))
+                misses += 1
+            }
+        }
+    }
+
     internal fun changesForTests() = changes()
 
-    private fun changes(): Changes {
-        return Changes.between(memory.shown, show(Library.contents, dates(memory.shown)), memory.lost)
-    }
+    private fun changes(): Changes = memory.let { Changes.between(it.shown, show(Library.contents, it.shown), it.lost, it.isBehind) }
 
     /** Когда поставили ♥: о чём сервер уже знает — как у него, новое — как запомнил телефон */
     private fun dates(known: Shown): Map<String, Long> = Library.likedAt + known.favorites.mapValues { it.value.at ?: 0 }
@@ -280,8 +345,8 @@ object Account {
             states.update { it.copy(problem = problem) }
             if (problem != null) {
                 Core.log("Аккаунт: сверка не вышла — $problem")
-                // Сами повторяем всё реже: минута, две, четыре… Человек может нажать кнопку в любой момент
-                syncSoon(60_000L shl (failures - 1).coerceIn(0, 4))
+                // Сами повторяем всё реже: пять секунд, двадцать, минута, две, четыре… Человек может нажать кнопку в любой момент
+                syncSoon(when (failures) { 1 -> 5_000L; 2 -> 20_000L; else -> 60_000L shl (failures - 3).coerceAtMost(4) })
             }
             problem == null
         }
@@ -292,12 +357,13 @@ object Account {
         repeat(6) {
             val was = Library.contents
             val known = memory
-            val shown = show(was, dates(known.shown))
+            val chosen = chosen()
+            val shown = show(was, known.shown)
             val answer = ask("sync", buildJsonObject {
                 put("have", known.have)
                 put("now", Core.now())
-                put("wantsAll", wantsAll || known.lost.isNotEmpty())
-                put("changes", json.encodeToJsonElement(Changes.serializer(), Changes.between(known.shown, shown, known.lost)))
+                put("wantsAll", wantsAll || known.lost.isNotEmpty() || known.isBehind)
+                put("changes", json.encodeToJsonElement(Changes.serializer(), Changes.between(known.shown, shown, known.lost, known.isBehind)))
             }, isIn = true)
             when (answer.code) {
                 SIGNED_OUT -> { forget(keeps = true); states.value = State(problem = answer.problem); return null }
@@ -319,6 +385,7 @@ object Account {
             }
             val arrived = Arrival(library, was, shown)
             val busy = Library.replace(was, arrived.contents)
+            choose(library.extras, chosen)
             keep(Memory(
                 // Пока шёл запрос, человек что-то поменял: это уйдёт следующим кругом, и всё придёт ещё раз
                 have = if (busy.isEmpty()) etag else known.have,
@@ -326,6 +393,7 @@ object Account {
                 albumSongs = library.albums.mapNotNull { album -> album.songs?.let { album.id to it } }.toMap(),
                 lost = known.lost intersect busy,
                 at = if (busy.isEmpty()) Core.now() else known.at,
+                knows = if (library.stations == null) 0 else KNOWS,
             ))
             if (busy.isEmpty()) return null
             wantsAll = true
@@ -333,7 +401,22 @@ object Account {
         return "Списки всё время меняются. Попробуйте ещё раз"
     }
 
+    // MARK: Настройки
+
+    /** Настройки, которые человек делает для себя, а не для устройства: название у сервера → название здесь */
+    private val settings = mapOf("filter.explicit" to ContentFilter.EXPLICIT, "filter.dark" to ContentFilter.DARK)
+
+    /** Только то, что человек выбрал сам */
+    private fun chosen(): Map<String, String> = settings.mapNotNull { (shared, own) -> Core.prefs.get(own)?.let { shared to it } }.toMap()
+
+    /** `before` — какими настройки были до запроса: переключили за это время — остаётся здешняя, она уйдёт следующей сверкой */
+    private fun choose(extras: Map<String, String>, before: Map<String, String>) {
+        for ((shared, own) in settings) extras[shared]?.let { if (Core.prefs.get(own) == before[shared]) Core.prefs.put(own, it) }
+    }
+
     // MARK: Своё → общее
+
+    private fun show(own: Library.Contents, known: Shown): Shown = show(own, dates(known)).copy(extras = known.extras + chosen())
 
     internal fun show(own: Library.Contents, dates: Map<String, Long>): Shown {
         val ages = ages(own.favorites, dates, Core.now())
@@ -346,6 +429,8 @@ object Account {
             notes = own.notes.keyed({ it.text }) { SharedNote.of(it) },
             history = own.history.keyed({ it.song.id }) { SharedSong.of(it.song, it.at, it.count) },
             playlists = own.playlists.keyed({ it.id }) { SharedPlaylist(it.id, it.name, it.createdAt, it.songs.map(SharedSong::of)) },
+            stations = own.stations.mapNotNull(SharedStation::of).distinctBy { it.id },
+            heard = own.heard.keyed({ "${it.at} ${it.station} ${it.text}" }) { it },
         )
     }
 
@@ -395,6 +480,8 @@ object Account {
             albums = items(library.albums, was.albums),
             notes = library.notes.map { it.open() }.asReversed(),
             history = recent(),
+            stations = library.stations?.let { all -> all.map { it.open() } + was.stations.filter { SharedStation.of(it) == null } } ?: was.stations,
+            heard = if (library.stations == null) was.heard else library.heard,
         )
 
         /** На сервере — только последние 300 песен истории, на телефоне помним больше */
@@ -440,11 +527,14 @@ object Account {
         /** Что запомнить как показанное: в занятых разделах — то, что отправили, в остальных — то, что встало */
         fun shown(busy: Set<Part>): Shown {
             val now = show(contents, favorites.associate { (shared, song) -> song.id to (shared.at ?: 0) })
+            fun <T> kept(part: Part, list: (Shown) -> T): T = list(if (part in busy) sent else now)
             return Shown(
-                if (Part.Favorites in busy) sent.favorites else now.favorites, if (Part.Dislikes in busy) sent.dislikes else now.dislikes,
-                sent.songs, if (Part.Follows in busy) sent.follows else now.follows, if (Part.Albums in busy) sent.albums else now.albums,
-                if (Part.Notes in busy) sent.notes else now.notes, if (Part.History in busy) sent.history else now.history,
-                if (Part.Playlists in busy) sent.playlists else now.playlists,
+                kept(Part.Favorites) { it.favorites }, kept(Part.Dislikes) { it.dislikes }, sent.songs, kept(Part.Follows) { it.follows },
+                kept(Part.Albums) { it.albums }, kept(Part.Notes) { it.notes }, kept(Part.History) { it.history }, kept(Part.Playlists) { it.playlists },
+                // Прежнему серверу станции не показаны: дойдут, когда он обновится
+                if (library.stations == null) emptyList() else kept(Part.Stations) { it.stations },
+                if (library.stations == null) emptyMap() else kept(Part.Heard) { it.heard },
+                library.extras,
             )
         }
     }
@@ -455,6 +545,7 @@ object Account {
         memory = next
         if (isIn || next.at > 0) Core.files.write(FILE, json.encodeToString(Memory.serializer(), next)) else Core.files.delete(FILE)
         show()
+        seen.value = next.have.takeIf { isIn }
     }
 
     private fun show() {
@@ -463,8 +554,11 @@ object Account {
             val songs = memory.songs[device.id]?.map { it.open() }?.distinctBy { it.id }.orEmpty()
             if (songs.isEmpty()) null else Elsewhere(device, songs)
         }
-        states.update { it.copy(devices = memory.devices, elsewhere = elsewhere, at = memory.at) }
+        val orders = memory.shown.extras.filterKeys { it.startsWith(ORDER) }.map { (key, ids) -> key.removePrefix(ORDER) to parseJson(ids).list.mapNotNull { it.str }.distinct() }.toMap()
+        states.update { it.copy(devices = memory.devices, elsewhere = elsewhere, at = memory.at, orders = orders) }
     }
+
+    private const val ORDER = "order."
 
     /** Песни альбома или плейлиста, который сохранили на другом устройстве, а здесь его не открыть */
     fun songs(item: Item): List<Song>? = memory.albumSongs[item.id]?.map { it.open() }
@@ -486,9 +580,9 @@ object Account {
 
     private fun device(): JsonElement = me().let { me -> buildJsonObject { put("name", me.name); put("kind", me.kind); put("key", me.key) } }
 
-    private suspend fun ask(request: String, body: JsonObject = JsonObject(emptyMap()), isIn: Boolean = false): Answer {
+    private suspend fun ask(request: String, body: JsonObject = JsonObject(emptyMap()), isIn: Boolean = false, timeoutMs: Long = 30_000): Answer {
         val headers = if (isIn) mapOf("Authorization" to "Bearer ${token ?: ""}") else emptyMap()
-        val answer = Http.post("$server/api/v1/$request", JsonObject(body.filterValues { it !is JsonPrimitive || it != JsonNull }).toString(), headers, 30_000)
+        val answer = Http.post("$server/api/v1/$request", JsonObject(body.filterValues { it !is JsonPrimitive || it != JsonNull }).toString(), headers, timeoutMs)
         return Answer(answer.status, answer.json)
     }
 }

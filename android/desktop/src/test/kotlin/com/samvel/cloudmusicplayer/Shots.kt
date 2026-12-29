@@ -15,13 +15,18 @@ import coil3.decode.DataSource
 import coil3.request.SuccessResult
 import com.samvel.cloudmusicplayer.core.AI
 import com.samvel.cloudmusicplayer.core.AIProvider
+import com.samvel.cloudmusicplayer.core.Account
 import com.samvel.cloudmusicplayer.core.Apple
 import com.samvel.cloudmusicplayer.core.Catalog
 import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Library
+import com.samvel.cloudmusicplayer.core.LiveRadio
+import com.samvel.cloudmusicplayer.core.LocalServer
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.StreamFinder
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
+import com.samvel.cloudmusicplayer.core.get
+import com.samvel.cloudmusicplayer.core.str
 import com.samvel.cloudmusicplayer.phone.Messages
 import com.samvel.cloudmusicplayer.player.Actions
 import com.samvel.cloudmusicplayer.player.Playback
@@ -35,10 +40,15 @@ import com.samvel.cloudmusicplayer.ui.Sheet
 import com.samvel.cloudmusicplayer.ui.Tab
 import java.awt.Color
 import java.io.File
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Canvas
 import org.jetbrains.skia.Paint
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
@@ -137,6 +147,42 @@ class SmallShots : Shots(640, 560, 1.5f) {
         Playback.play(ready, 2, "favorites", "Избранное")
         shot("small-home", 2_000)
         Nav.isPlayerOpen = true; shot("small-player", 2_000)
+    }
+}
+
+/** Вошли на компьютере — и станции, любимые на телефоне, уже здесь. Сервер — настоящий, из папки `server`, запущен рядом */
+class AccountShots : Shots() {
+    private val server = LocalServer.start()
+
+    private fun until(what: String, isReady: () -> Boolean) {
+        val end = System.nanoTime() + 20_000_000_000L
+        while (!isReady()) { check(System.nanoTime() < end) { "Не дождались: $what" }; live(100) }
+    }
+
+    @Test
+    fun account() {
+        assumeTrue(server != null)
+        try {
+            Account.server = server!!.address
+            val phone = server.ask("signup", """{"login":"samvel","password":"очень тайный пароль","device":{"name":"iPhone","kind":"iphone","key":"проверка"}}""")["token"].str!!
+            fun air(vararg names: String) = names.joinToString(",", """{"stations":{"now":[""", "]}}") { """{"id":"id-$it","name":"$it","url":"https://radio.example.com/$it","country":"Armenia","code":"AM","codec":"AAC","bitrate":128}""" }
+            fun send(changes: String) = assertTrue(server.ask("sync", """{"have":"","now":${System.currentTimeMillis()},"changes":$changes}""", phone)["etag"].str != null)
+            send(air("Радио Ван", "Ретро FM", "Записи джаза"))
+
+            Nav.open(Page.Account); shot("account-out")
+            Playback.scope.launch { assertNull(Account.signIn("samvel", "очень тайный пароль")) }
+            until("станции с телефона") { LiveRadio.favorites.value.size == 3 }
+            until("сверка") { !Account.state.value.isBusy }
+            shot("account-in")
+            Nav.back(); Nav.select(Tab.Home); live(1_500)
+            wheel(600f, 400f, 9f); live(500); click(543f, 290f); shot("air", 2_500)
+            // На телефоне добавили ещё одну: появляется сама, пока программа открыта
+            send(air("Наше радио"))
+            until("новая станция") { LiveRadio.favorites.value.size == 4 }
+            shot("air-new", 800)
+            click(120f, 415f); shot("stations", 800)
+            assertEquals(Page.Stations, Nav.pages.last())
+        } finally { server?.stop() }
     }
 }
 

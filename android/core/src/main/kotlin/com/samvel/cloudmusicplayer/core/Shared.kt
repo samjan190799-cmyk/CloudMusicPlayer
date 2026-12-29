@@ -100,6 +100,28 @@ data class SharedNote(val text: String, val artist: String? = null, val song: St
     }
 }
 
+/** Любимая радиостанция. `hls` — эфир не сплошным потоком, а кусками */
+@Serializable
+data class SharedStation(
+    val id: String, val name: String = "", val url: String = "", val logo: String? = null, val country: String? = null, val code: String? = null,
+    val codec: String? = null, val bitrate: Int? = null, val hls: Boolean? = null,
+) {
+    fun open() = LiveStation(id, name, url, logo, country ?: "", code ?: "", codec ?: "", bitrate ?: 0, hls == true)
+
+    companion object {
+        private val address = Regex("^https?://[^\\s/]", RegexOption.IGNORE_CASE)
+
+        /** null — сервер такую не примет: адрес не из интернета. Она остаётся только здесь */
+        fun of(station: LiveStation): SharedStation? {
+            val isFit = address.containsMatchIn(station.url) && station.url.length <= 2000 && station.id.isNotBlank() && station.id.length <= 100 && station.name.isNotBlank()
+            return if (!isFit) null else SharedStation(
+                station.id, station.name, station.url, station.cover, station.country.ifEmpty { null }, station.countryCode.ifEmpty { null },
+                station.codec.ifEmpty { null }, station.bitrate.takeIf { it > 0 }, station.isHls.takeIf { it },
+            )
+        }
+    }
+}
+
 @Serializable
 data class SharedLibrary(
     val favorites: List<SharedSong> = emptyList(),
@@ -111,6 +133,12 @@ data class SharedLibrary(
     val history: List<SharedSong> = emptyList(),
     /** Скачанное и свои файлы на других устройствах: номер устройства → песни */
     val songs: Map<String, List<SharedSong>> = emptyMap(),
+    /** Любимые станции в своём порядке. null — сервер прежний и о них не знает */
+    val stations: List<SharedStation>? = null,
+    /** «Что играло» в эфире */
+    val heard: List<AirSong> = emptyList(),
+    /** Настройки: порядок жанров, фильтры песен. Что приложению незнакомо, оно хранит и не трогает */
+    val extras: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -130,12 +158,16 @@ data class Shown(
     val notes: Map<String, SharedNote> = emptyMap(),
     val history: Map<String, SharedSong> = emptyMap(),
     val playlists: Map<String, SharedPlaylist> = emptyMap(),
+    /** Списком: станции переставляют, а у остального порядок — по времени */
+    val stations: List<SharedStation> = emptyList(),
+    val heard: Map<String, AirSong> = emptyMap(),
+    val extras: Map<String, String> = emptyMap(),
 ) {
     /** Разделы, где что-то есть */
     internal val filled: Set<Part> get() = mapOf(
-        Part.Favorites to favorites, Part.Dislikes to dislikes, Part.Playlists to playlists, Part.Follows to follows,
-        Part.Albums to albums, Part.Notes to notes, Part.History to history,
-    ).filterValues { it.isNotEmpty() }.keys
+        Part.Favorites to favorites.size, Part.Dislikes to dislikes.size, Part.Playlists to playlists.size, Part.Follows to follows.size,
+        Part.Albums to albums.size, Part.Notes to notes.size, Part.History to history.size, Part.Stations to stations.size, Part.Heard to heard.size,
+    ).filterValues { it > 0 }.keys
 }
 
 /** `fill` — песни, о которых узнали больше: добавлять их не нужно, даже если на другом устройстве их уже убрали */
@@ -144,6 +176,14 @@ data class Change<T>(val add: List<T> = emptyList(), val remove: List<T> = empty
 
 @Serializable
 data class PlaylistChange(val add: List<SharedPlaylist> = emptyList(), val remove: List<SharedPlaylist> = emptyList(), val edit: List<SharedPlaylist> = emptyList())
+
+/** По `was` сервер отличит станцию, которую убрали здесь, от той, что появилась на другом устройстве */
+@Serializable
+data class StationsChange(val was: List<String> = emptyList(), val now: List<SharedStation> = emptyList())
+
+/** `isFirst` — чужих настроек устройство ещё не видело: свои оно предлагает, а не навязывает */
+@Serializable
+data class ExtrasChange(val set: Map<String, String> = emptyMap(), val isFirst: Boolean = false)
 
 /** Что изменилось с прошлого раза. Это и уходит на сервер */
 @Serializable
@@ -157,12 +197,15 @@ data class Changes(
     val history: Change<SharedSong>? = null,
     val clearsHistory: Boolean? = null,
     val playlists: PlaylistChange? = null,
+    val stations: StationsChange? = null,
+    val heard: Change<AirSong>? = null,
+    val extras: ExtrasChange? = null,
 ) {
     val isEmpty: Boolean get() = this == Changes()
 
     companion object {
         /** `lost` — разделы, чьи файлы на устройстве пропали: из них ничего не удаляем */
-        fun between(was: Shown, now: Shown, lost: Set<Part> = emptySet()): Changes {
+        fun between(was: Shown, now: Shown, lost: Set<Part> = emptySet(), isFirst: Boolean = false): Changes {
             val isCleared = Part.History !in lost && isCleared(was.history, now.history)
             return Changes(
                 songs(was.favorites, now.favorites, Part.Favorites in lost),
@@ -174,6 +217,11 @@ data class Changes(
                 history(if (isCleared) emptyMap() else was.history, now.history),
                 true.takeIf { isCleared },
                 playlists(was.playlists, now.playlists, Part.Playlists in lost),
+                (if (Part.Stations in lost) emptyList() else was.stations).let { before ->
+                    if (before == now.stations) null else StationsChange(before.map { it.id }, now.stations)
+                },
+                change(was.heard, now.heard, Part.Heard in lost),
+                now.extras.filter { (key, value) -> was.extras[key] != value }.ifEmpty { null }?.let { ExtrasChange(it, isFirst) },
             )
         }
 
@@ -228,4 +276,4 @@ data class Changes(
     }
 }
 
-enum class Part { Favorites, Dislikes, Playlists, Follows, Albums, Notes, History }
+enum class Part { Favorites, Dislikes, Playlists, Follows, Albums, Notes, History, Stations, Heard }

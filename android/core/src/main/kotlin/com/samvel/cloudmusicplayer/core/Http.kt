@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
@@ -33,6 +34,12 @@ object Http {
             .dns(path)
             .build()
     }
+
+    /**
+     * Ответа, которого ждут долго, — от ИИ или «есть новое?» от сервера аккаунтов. Соединение откликается каждые десять секунд:
+     * сеть сменилась или компьютер спал — это видно сразу, а не в конце ожидания
+     */
+    private val patient by lazy { client.newBuilder().connectionPool(ConnectionPool()).pingInterval(10, TimeUnit.SECONDS).build() }
 
     /**
      * Ссылка на звук привязана к адресу, с которого её попросили. У телефона их бывает два, IPv4 и IPv6: попросил с одного,
@@ -80,7 +87,9 @@ object Http {
         try {
             val request = Request.Builder().url(url).apply { for ((name, value) in headers) header(name, value) }.fill().build()
             gate?.invoke(request.url.host)
-            val call = client.newCall(request)
+            // Обычный клиент обрывает ответ, который молчит пятнадцать секунд
+            val own = if (timeoutMs <= client.readTimeoutMillis) client else patient.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+            val call = own.newCall(request)
             call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
             call.await().use { Answer(it.code, it.body.string()) }
         } catch (e: CancellationException) {

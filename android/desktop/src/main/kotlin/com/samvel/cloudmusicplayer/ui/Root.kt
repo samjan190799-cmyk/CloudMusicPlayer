@@ -126,13 +126,14 @@ private fun Side(isWide: Boolean) = Column(Modifier.width(if (isWide) 236.dp els
         Image(picture(if (colors.isNight) R.drawable.logo_night else R.drawable.logo), null, Modifier.size(30.dp))
         if (isWide) Label("CloudPlayer", Type.headline, lines = 1)
     }
-    // Открыто избранное, скачанное или плейлист отсюда же — выделен он, а не «Медиатека»
-    val opened = Nav.pages.firstOrNull().takeIf { Nav.tab == Tab.Library && (it is Page.Mine || it == Page.Favorites || it == Page.Downloaded) }
+    // Открыто избранное, скачанное, станции или плейлист отсюда же — выделены они, а не «Медиатека»
+    val opened = Nav.pages.firstOrNull().takeIf { Nav.tab == Tab.Library && (it is Page.Mine || it == Page.Favorites || it == Page.Downloaded || it == Page.Stations) }
     for (tab in Tab.entries) SideRow(tab.title, tab.icon, Nav.tab == tab && opened == null, isWide) { Nav.select(tab) }
     Box(Modifier.padding(horizontal = 8.dp, vertical = 10.dp).fillMaxWidth().height(1.dp).background(colors.line))
     SideRow("Избранное", R.drawable.ic_heart_fill, opened == Page.Favorites, isWide, Live.favorites.size.takeIf { it > 0 }?.toString()) { Nav.jump(Page.Favorites) }
     val loading = Live.downloading.count { it.problem == null }
     SideRow("Скачанное", R.drawable.ic_downloaded, opened == Page.Downloaded, isWide, if (loading > 0) "↓ $loading" else Live.downloaded.size.takeIf { it > 0 }?.toString()) { Nav.jump(Page.Downloaded) }
+    if (Live.stations.isNotEmpty() || opened == Page.Stations) SideRow("Мои станции", R.drawable.ic_live, opened == Page.Stations, isWide, Live.stations.size.takeIf { it > 0 }?.toString()) { Nav.jump(Page.Stations) }
     if (isWide) Row(Modifier.padding(start = 12.dp, top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Label("Плейлисты", Type.chip, colors.second, Modifier.weight(1f), 1)
         RoundButton(R.drawable.ic_add, "Новый плейлист", color = colors.second, size = 34.dp, iconSize = 20.dp) { newPlaylist(open = true) }

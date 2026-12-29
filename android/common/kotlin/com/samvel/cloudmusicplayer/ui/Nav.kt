@@ -44,6 +44,7 @@ sealed interface Page {
     data object Chart : Page
     data object Disliked : Page
     data object AirLog : Page
+    data object Stations : Page
     data object Memory : Page
     data object Equalizer : Page
     data object Region : Page

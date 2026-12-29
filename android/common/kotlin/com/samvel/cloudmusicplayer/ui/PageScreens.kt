@@ -74,6 +74,7 @@ fun PageView(page: Page) = when (page) {
     Page.Chart -> ChartPage()
     Page.Disliked -> DislikedPage()
     Page.AirLog -> AirLogPage()
+    Page.Stations -> StationsPage()
     Page.Memory -> MemoryPage()
     Page.Equalizer -> EqualizerPage()
     Page.Region -> RegionPage()
@@ -408,6 +409,16 @@ private fun DislikedPage() = Frame("Не нравится") {
     }
 }
 
+/** Любимые радиостанции (★) в своём порядке */
+@Composable
+private fun StationsPage() {
+    val stations = Live.stations
+    Frame("Мои станции", buttons = { RoundButton(R.drawable.ic_history, "Что играло") { Nav.open(Page.AirLog) } }) {
+        if (stations.isEmpty()) item { Empty(R.drawable.ic_live, "Пока ничего", "Станции — на главной, в разделе «Радио → Эфир». Любимые отметьте ★ в меню станции") }
+        items(stations, key = { it.id }) { StationCard(it, stations, Modifier.padding(horizontal = EDGE, vertical = 4.dp).fillMaxWidth()) }
+    }
+}
+
 /** Песни, которые называли радиостанции */
 @Composable
 private fun AirLogPage() {
@@ -415,7 +426,7 @@ private fun AirLogPage() {
     val time = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, RUSSIAN) }
     Frame("Что играло в эфире") {
         if (played.isEmpty()) item { Empty(R.drawable.ic_live, "Пока ничего", "Включите станцию на главной в разделе «Радио → Эфир» — здесь появятся песни, которые она называла.") }
-        items(played, key = { "${it.at} ${it.text}" }) { song ->
+        items(played.distinct(), key = { "${it.at} ${it.station} ${it.text}" }) { song ->
             MenuRow(song.text, R.drawable.ic_search, "${song.station} · ${time.format(Date(song.at))}", trailing = {
                 RoundButton(R.drawable.ic_heart, "Найти и добавить в избранное", color = colors.accent) { Actions.saveFromAir(song.text) }
             }) { Nav.search(song.text) }

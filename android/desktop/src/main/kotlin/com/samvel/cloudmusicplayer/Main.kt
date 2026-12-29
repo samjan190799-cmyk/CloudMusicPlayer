@@ -2,10 +2,7 @@ package com.samvel.cloudmusicplayer
 
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.awt.ComposeWindow
@@ -31,7 +28,6 @@ import com.samvel.cloudmusicplayer.core.Apple
 import com.samvel.cloudmusicplayer.core.Core
 import com.samvel.cloudmusicplayer.core.Http
 import com.samvel.cloudmusicplayer.core.Library
-import com.samvel.cloudmusicplayer.core.LiveRadio
 import com.samvel.cloudmusicplayer.core.OwnJs
 import com.samvel.cloudmusicplayer.core.SoundFinder
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
@@ -56,6 +52,7 @@ import com.samvel.cloudmusicplayer.ui.Live
 import com.samvel.cloudmusicplayer.ui.Nav
 import com.samvel.cloudmusicplayer.ui.Root
 import com.samvel.cloudmusicplayer.ui.isNight
+import java.awt.AWTEvent
 import java.awt.Dimension
 import java.awt.GraphicsConfiguration
 import java.awt.GraphicsEnvironment
@@ -70,8 +67,11 @@ import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 fun main() {
     Thread.setDefaultUncaughtExceptionHandler { thread, error -> Program.broken(thread, error) }
@@ -107,7 +107,6 @@ object Program {
         Core.hasOpus = { true }
         Apple.defaultCountry = (Windows.country() ?: Locale.getDefault().country).lowercase(Locale.ROOT).takeIf { it.length == 2 } ?: "us"
         Library.load()
-        LiveRadio.load()
         SoundFinder.load()
         Downloads.load()
         Playback.restore()
@@ -115,7 +114,7 @@ object Program {
         Account.me = ThisDevice::describe
         Account.downloads = { Downloads.done.value.map { it.song to it.at } }
         Account.load()
-        Account.follow(Downloads.done.flow, Connection.isOnline) { isActive || Playback.state.value.isPlaying }
+        Account.follow(Downloads.done.flow, Connection.isOnline, isNear) { Playback.state.value.isPlaying }
         // Состояние экранов создаём здесь: появись оно в другом потоке, пока окно рисуется, — программа упадёт
         listOf(Nav, Finder, LibraryState, Charts, Equalizer, Volume)
         Live.start()
@@ -131,8 +130,11 @@ object Program {
         Playback.scope.launch { delay(1_200); YouTubeLinks.warmUpInBackground() }
     }
 
-    /** Окно впереди: общие песни проверяем чаще, а вернулись к нему — сразу */
-    private var isActive by mutableStateOf(true)
+    /** Окно перед глазами. Свернули его или полчаса не трогали и музыка молчит — уже нет */
+    private val isNear = MutableStateFlow(true)
+    private var touched = Machine.clock
+
+    private fun touch() { touched = Machine.clock; isNear.value = true }
 
     /** Значок окна. Первый — на миг, пока окно открывается, остальные — для каждого места в Windows своего размера */
     val icon by lazy { BitmapPainter(picture(64).toComposeImageBitmap()) }
@@ -142,9 +144,16 @@ object Program {
         window.iconImages = listOf(16, 24, 32, 48, 64, 128, 256).map(::picture)
         window.minimumSize = Dimension(620, 520)
         window.addWindowFocusListener(object : WindowFocusListener {
-            override fun windowGainedFocus(event: WindowEvent) { if (!isActive) { isActive = true; Account.opened() } }
-            override fun windowLostFocus(event: WindowEvent) { isActive = false; Keys.hover(null) }
+            override fun windowGainedFocus(event: WindowEvent) { touch(); Account.opened() }
+            override fun windowLostFocus(event: WindowEvent) { Keys.hover(null) }
         })
+        Toolkit.getDefaultToolkit().addAWTEventListener({ touch() }, AWTEvent.MOUSE_EVENT_MASK or AWTEvent.MOUSE_MOTION_EVENT_MASK or AWTEvent.MOUSE_WHEEL_EVENT_MASK or AWTEvent.KEY_EVENT_MASK)
+        Playback.scope.launch {
+            while (true) {
+                delay(10_000)
+                isNear.value = !window.isMinimized && (Playback.state.value.isPlaying || Machine.clock - touched < 30 * 60_000)
+            }
+        }
         MediaCard.open(window.windowHandle)
         Account.opened()
         Downloads.resume()
@@ -201,6 +210,8 @@ object Program {
 
     fun stop() {
         Playback.close()
+        // Поставили ♥ и тут же закрыли программу — он всё равно должен дойти до телефона. Окна уже нет, ждать его никому не нужно
+        runBlocking { withTimeoutOrNull(4_000) { Account.send().join() } }
         Library.flush()
         SoundFinder.flush()
         prefs.flush()

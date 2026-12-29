@@ -19,7 +19,8 @@ data class LiveStation(
             bitrate.takeIf { it > 0 }?.let { "$it кбит/с" },
         ).joinToString(" · ")
 
-    val song: Song get() = Song(LiveRadio.PREFIX + id, name, subtitle.ifEmpty { "Радио" }, cover = logo?.replace("http://", "https://")?.takeIf { it.startsWith("https://") })
+    val cover: String? get() = logo?.replace("http://", "https://")?.takeIf { it.startsWith("https://") }
+    val song: Song get() = Song(LiveRadio.PREFIX + id, name, subtitle.ifEmpty { "Радио" }, cover = cover)
 }
 
 /** Песня, которая звучала в эфире («Что играло») */
@@ -43,11 +44,9 @@ object LiveRadio {
 
     private val kavkazHit = LiveStation("builtin-kavkazhit", "Радио Кавказ Хит", "https://kavkazhit.hostingradio.ru:8017/kavkazhit96.mp3", null, "Russia", "RU", "MP3", 96)
 
-    /** Любимые станции (★) и «Что играло» — новые сверху */
+    /** Любимые станции (★) и «Что играло» — новые сверху. Читает и записывает их `Library` вместе с остальным своим */
     val favorites = Library.Saved("LiveRadioFavorites.json", LiveStation.serializer())
     val played = Library.Saved("LiveRadioPlayed.json", AirSong.serializer())
-
-    fun load() { favorites.load(); played.load() }
 
     fun genres(country: String): List<AirGenre> = listOf(
         AirGenre("country-$country", "Популярное · " + Locale.Builder().setRegion(country).build().getDisplayCountry(RUSSIAN), country = country.uppercase()),
@@ -101,7 +100,7 @@ object LiveRadio {
         val url = node["url_resolved"].str?.ifEmpty { null } ?: node["url"].str?.ifEmpty { null } ?: return null
         val codec = node["codec"].str?.uppercase() ?: ""
         val name = node["name"].str?.trim()?.ifEmpty { null } ?: return null
-        if ("FLV" in codec || "WMA" in codec) return null
+        if ("FLV" in codec || "WMA" in codec || !url.startsWith("http", ignoreCase = true)) return null
         val code = node["countrycode"].str?.uppercase()?.takeIf { code -> code.length == 2 && code.all { it in 'A'..'Z' } } ?: ""
         return LiveStation(node["stationuuid"].str ?: return null, name, url, node["favicon"].str?.trim()?.ifEmpty { null }, node["country"].str ?: "", code, codec, node["bitrate"].int ?: 0, node["hls"].int == 1)
     }

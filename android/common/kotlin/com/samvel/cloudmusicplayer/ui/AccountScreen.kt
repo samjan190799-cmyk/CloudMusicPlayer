@@ -124,7 +124,7 @@ private fun SignInPage() = Frame("Вход") {
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Label("Свои песни на всех устройствах", Type.headline)
-                Label("♥, плейлисты и история — одни и те же в телефоне, в машине и на компьютере. То, что уже есть здесь, добавится к ним", Type.sub, colors.second)
+                Label("♥, плейлисты, радиостанции и история — одни и те же в телефоне, в машине и на компьютере. То, что уже есть здесь, добавится к ним", Type.sub, colors.second)
             }
         }
     }
@@ -312,7 +312,7 @@ private fun MyAccountPage() {
         }
         elsewhere()
         item(key = "account") {
-            Group("Пароль и выход", "Общие ♥, плейлисты, «Не нравится», подписки, альбомы, история и память ассистента. Ключи ИИ и сами файлы остаются на своём устройстве") {
+            Group("Пароль и выход", "Общие ♥, плейлисты, радиостанции, «Не нравится», подписки, альбомы, история, память ассистента и фильтры песен. Ключи ИИ и сами файлы остаются на своём устройстве") {
                 if (state.login == "") MenuRow("Задать логин и пароль", R.drawable.ic_key, "Чтобы войти и там, где iPhone нет под рукой") { setLogin() }
                 else MenuRow("Сменить пароль", R.drawable.ic_key) { changePassword() }
                 MenuRow("Выйти", R.drawable.ic_logout) { askToSignOut() }
@@ -339,7 +339,10 @@ private fun Summary(state: Account.State) = Card {
     }
     Spacer(Modifier.height(12.dp))
     // Число не отрывается от слова при переносе строки
-    val counts = listOf("♥ " + songsCount(Live.favorites.size), plural(Live.playlists.size, "плейлист", "плейлиста", "плейлистов")).joinToString(", ") { it.replace(' ', '\u00A0') }
+    val counts = listOfNotNull(
+        "♥ " + songsCount(Live.favorites.size), plural(Live.playlists.size, "плейлист", "плейлиста", "плейлистов"),
+        Live.stations.size.takeIf { it > 0 }?.let { plural(it, "радиостанция", "радиостанции", "радиостанций") },
+    ).joinToString(", ") { it.replace(' ', '\u00A0') }
     Label("На всех устройствах: $counts", Type.sub, colors.second)
     Spacer(Modifier.height(12.dp))
     Capsule("Синхронизировать сейчас", R.drawable.ic_refresh, modifier = Modifier.fillMaxWidth(), isBusy = state.isBusy) { Account.syncSoon() }

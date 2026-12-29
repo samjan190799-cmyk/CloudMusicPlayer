@@ -1,7 +1,18 @@
 package com.samvel.cloudmusicplayer.core
 
+import com.sun.net.httpserver.HttpServer
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import kotlin.random.Random
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -64,7 +75,7 @@ class AccountTest {
             Core.files = Disk
             Disk.current = files
             Core.prefs = prefs
-            with(Library) { listOf(favorites, dislikes, playlists, follows, albums, notes, history) }.forEach { list ->
+            (with(Library) { listOf(favorites, dislikes, playlists, follows, albums, notes, history) } + LiveRadio.favorites + LiveRadio.played).forEach { list ->
                 @Suppress("UNCHECKED_CAST") (list as Library.Saved<Any>).update { emptyList() }
             }
             Library.load()
@@ -91,6 +102,19 @@ class AccountTest {
     private val video = Song.youTube("dQw4w9WgXcQ", "Never Gonna Give You Up", "Rick Astley", 213)
     private fun song(n: Int) = Song("${5000 + n}", "Песня $n", "Zivert", seconds = 180 + n)
     private fun names(songs: List<Song>) = songs.map { it.title }
+    private fun station(n: Int) = LiveStation("станция-$n", "Радио $n", "http://radio$n.example.com/live", if (n % 2 == 0) "https://radio$n.example.com/logo.png" else null, "Armenia", "AM", "AAC", 128, n % 3 == 0)
+    private fun stars() = LiveRadio.favorites.value.map { it.name }
+
+    /** Второе устройство, которое говорит с сервером само: iPhone, пока приложение в проверке — телефон */
+    private inner class Direct {
+        val token = server!!.ask("signin", """{"login":"$login","password":"$password","device":{"name":"iPhone","kind":"iphone","key":"сам"}}""")["token"].str!!
+        var have = ""
+        fun sync(changes: String = "{}"): JsonElement? {
+            val answer = server!!.ask("sync", """{"have":${JsonPrimitive(have)},"now":${System.currentTimeMillis()},"wantsAll":true,"changes":$changes}""", token)
+            have = answer["etag"].str!!
+            return answer["library"]
+        }
+    }
 
     @Before fun clean() {
         held = null
@@ -269,6 +293,174 @@ class AccountTest {
         phone { Library.history.update { emptyList() } }
         phone.sync(); car.sync()
         car { assertEquals(0, Library.history.value.size) }
+    }
+
+    @Test fun `любимые станции и «Что играло» — одни и те же на всех устройствах`() {
+        val (phone, car) = two { (1..3).forEach { LiveRadio.toggleFavorite(station(it)) }; LiveRadio.note("Кино — Кукушка", "Радио 1") }
+        car {
+            assertEquals("со всеми подробностями и в том же порядке", listOf(station(3), station(2), station(1)), LiveRadio.favorites.value)
+            assertEquals(listOf("Кино — Кукушка" to "Радио 1"), LiveRadio.played.value.map { it.text to it.station })
+            // Одну убрали, остальные переставили — а на телефоне тем временем добавили новую
+            LiveRadio.toggleFavorite(station(3))
+            LiveRadio.favorites.update { it.asReversed() }
+            LiveRadio.note("Zivert — ЯТЛ", "Радио 2")
+        }
+        phone { LiveRadio.toggleFavorite(station(4)) }
+        phone.sync(); car.sync(); phone.sync()
+        for (one in listOf(phone, car)) one {
+            assertEquals(listOf("Радио 4", "Радио 1", "Радио 2"), stars())
+            assertEquals(listOf("Zivert — ЯТЛ", "Кино — Кукушка"), LiveRadio.played.value.map { it.text })
+            assertTrue(Account.changesForTests().isEmpty)
+        }
+        // Перезапуск ничего не меняет
+        car.save(); car.open()
+        car { assertTrue(Account.changesForTests().isEmpty) }
+        // Файл станций пропал — вернутся с сервера, а не исчезнут везде
+        car.save()
+        held = null
+        car.files.delete("LiveRadioFavorites.json")
+        car.open()
+        car { assertEquals(emptyList<String>(), stars()); LiveRadio.toggleFavorite(station(5)) }
+        car.sync(); phone.sync()
+        for (one in listOf(phone, car)) one { assertEquals(setOf("Радио 5", "Радио 4", "Радио 1", "Радио 2"), stars().toSet()) }
+        // Убрали все — их нет нигде
+        phone { LiveRadio.favorites.value.forEach(LiveRadio::toggleFavorite); LiveRadio.played.update { emptyList() } }
+        phone.sync(); car.sync()
+        car { assertEquals(0 to 0, LiveRadio.favorites.value.size to LiveRadio.played.value.size) }
+    }
+
+    @Test fun `станция, которую сервер не примет, остаётся на своём устройстве`() {
+        val (phone, car) = two { LiveRadio.favorites.update { listOf(LiveStation("odd", "Без адреса", "mms://radio.example/9"), station(1)) } }
+        phone.sync()
+        phone { assertEquals(listOf("Радио 1", "Без адреса"), stars()); assertTrue(Account.changesForTests().isEmpty) }
+        car { assertEquals(listOf("Радио 1"), stars()) }
+    }
+
+    /** Память о сверке — такой, какой её записала версия без станций */
+    private fun Phone.downgrade() {
+        save()
+        held = null
+        val memory = parseJson(files.read("Shared.json")!!)!!.jsonObject
+        val shown = JsonObject(memory["shown"]!!.jsonObject - setOf("stations", "heard", "extras"))
+        files.write("Shared.json", JsonObject(memory - "knows" + ("shown" to shown)).toString())
+        open()
+    }
+
+    @Test fun `приложение обновили — станции с обоих устройств складываются сами`() {
+        val (phone, car) = two { Library.addFavorites(listOf(apple)) }
+        // Прежние версии станций не отправляли, и сервер о них не слышал
+        phone { LiveRadio.toggleFavorite(station(1)) }
+        car { LiveRadio.toggleFavorite(station(2)) }
+        phone.downgrade(); car.downgrade()
+        phone.sync(); car.sync(); phone.sync()
+        for (one in listOf(phone, car)) one { assertEquals(setOf("Радио 1", "Радио 2"), stars().toSet()); assertEquals(1, Library.favorites.value.size) }
+        // Нового на сервере нет, а обновлённое приложение станций ещё не видело: их нужно спросить самому
+        car { LiveRadio.favorites.update { emptyList() } }
+        car.downgrade()
+        car.sync()
+        car { assertEquals(2, LiveRadio.favorites.value.size); assertTrue(Account.changesForTests().isEmpty) }
+    }
+
+    @Test fun `прежний сервер о станциях не знает — здешние остаются, а дойдут, когда он обновится`() {
+        val (phone, car) = two { LiveRadio.toggleFavorite(station(1)) }
+        val address = Account.server
+        val old = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        old.createContext("/") { exchange ->
+            val body = parseJson(exchange.requestBody.reader().readText())!!.jsonObject
+            val changes = body["changes"]?.let { JsonObject(it.jsonObject - setOf("stations", "heard", "extras")) }
+            val token = exchange.requestHeaders.getFirst("Authorization").removePrefix("Bearer ")
+            val answer = server!!.ask(exchange.requestURI.path.substringAfter("/v1/"), JsonObject(if (changes == null) body else body + ("changes" to changes)).toString(), token)!!.jsonObject
+            val library = answer["library"]?.let { JsonObject(it.jsonObject - setOf("stations", "heard", "extras")) }
+            val bytes = JsonObject(if (library == null) answer else answer + ("library" to library)).toString().toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        old.start()
+        try {
+            Account.server = "http://127.0.0.1:${old.address.port}"
+            phone { Library.addFavorites(listOf(apple)); LiveRadio.toggleFavorite(station(2)) }
+            phone.sync(); phone.sync()
+            phone { assertEquals(listOf("Радио 2", "Радио 1"), stars()) }
+        } finally { Account.server = address; old.stop(0) }
+        phone.sync(); car.sync()
+        for (one in listOf(phone, car)) one { assertEquals(listOf("Радио 2", "Радио 1"), stars()); assertEquals(1, Library.favorites.value.size) }
+    }
+
+    @Test fun `фильтры песен и порядок жанров — тоже общие`() {
+        val (phone, car) = two { Core.prefs.put(ContentFilter.DARK, "false") }
+        car {
+            assertFalse("приняла настройку телефона", ContentFilter.hidesDark)
+            assertNull("не выбирали нигде — остаётся обычной", Core.prefs.get(ContentFilter.EXPLICIT))
+            Core.prefs.put(ContentFilter.DARK, "true")
+        }
+        // Порядок жанров задают на iPhone. Об одном из здешних он ещё не слышал — тот встаёт на своё обычное место
+        val iPhone = Direct()
+        val order = RadioStations.genres.map { it.id }.reversed() - "rrurap"
+        iPhone.sync("""{"extras":{"set":{"order.radio.genres":${JsonPrimitive(order.joinToString("\",\"", "[\"", "\"]"))},"note.dQw4w9WgXcQ":"наша песня"}}}""")
+        car.sync(); phone.sync()
+        for (one in listOf(phone, car)) one {
+            assertTrue(ContentFilter.hidesDark)
+            assertEquals(listOf(order[0], "rrurap") + order.drop(1), genres())
+            assertTrue(Account.changesForTests().isEmpty)
+        }
+        phone.save(); phone.open()
+        phone { assertEquals("после перезапуска", order[0], genres()[0]) }
+        // Чего здесь не понимают, то цело
+        phone { Core.prefs.put(ContentFilter.EXPLICIT, "false") }
+        phone.sync()
+        assertEquals(setOf("filter.dark", "filter.explicit", "order.radio.genres", "note.dQw4w9WgXcQ"), iPhone.sync()["extras"]!!.jsonObject.keys)
+        // Вышли, убрав всё своё, — настройки снова обычные
+        phone { assertNull(Account.signOut(keeps = false)); assertNull(Core.prefs.get(ContentFilter.EXPLICIT)); assertEquals(RadioStations.genres.map { it.id }, genres()) }
+    }
+
+    private fun genres() = Account.state.value.ordered("radio.genres", RadioStations.genres) { it.id }.map { it.id }
+
+    @Test fun `сделанное на другом устройстве появляется само`() {
+        val phone = Phone("Телефон")
+        phone { assertNull(Account.signUp(login, password)) }
+        phone.sync()
+        val iPhone = Direct()
+        iPhone.sync()
+        val isNear = MutableStateFlow(true)
+        fun star(n: Int) = """{"stations":{"now":[{"id":"станция-$n","name":"Радио $n","url":"https://radio$n.example.com/live"}]}}"""
+        fun wait(limit: Long, isReady: () -> Boolean): Long? {
+            val started = System.nanoTime()
+            return runBlocking { withTimeoutOrNull(limit) { while (!isReady()) delay(20) } }?.let { (System.nanoTime() - started) / 1_000_000 }
+        }
+        phone {
+            Account.isAutomatic = true
+            val work = Account.follow(emptyFlow<Unit>(), MutableStateFlow(true), isNear) { false }
+            try {
+                delay(1_000)
+                iPhone.sync(star(1))
+                println("С iPhone сюда: ${wait(6_000) { "Радио 1" in stars() } ?: error("станция не пришла\n$log")} мс")
+                // Здесь поставили ♥ — он уходит сам
+                Library.addFavorites(listOf(apple))
+                println("Отсюда на iPhone: ${wait(6_000) { iPhone.sync()["favorites"].list.size == 1 } ?: error("♥ не ушёл")} мс")
+                // Ничего не происходит — сервер не дёргаем
+                delay(500)
+                var requests = 0
+                Http.gate = { requests++ }
+                delay(5_000)
+                Http.gate = null
+                assertTrue("лишних запросов нет: $requests", requests == 0)
+                // Приложение убрали с экрана — не спрашиваем, вернулись — новое уже ждёт
+                isNear.value = false
+                delay(200)
+                iPhone.sync(star(2))
+                assertNull(wait(3_000) { "Радио 2" in stars() })
+                isNear.value = true
+                println("Вернулись на экран: ${wait(4_000) { "Радио 2" in stars() } ?: error("станция не пришла")} мс")
+                assertEquals(2, LiveRadio.favorites.value.size)
+            } finally { work.cancel(); Account.isAutomatic = false }
+        }
+    }
+
+    @Test fun `закрывают сразу после ♥ — он успевает уйти`() {
+        val (phone, car) = two { Library.addFavorites(listOf(apple)) }
+        phone { Library.addFavorites(listOf(video)); Account.send().join(); assertTrue(Account.changesForTests().isEmpty) }
+        car.sync()
+        car { assertEquals(2, Library.favorites.value.size) }
     }
 
     @Test fun `прослушивания не удваиваются, а очищенная история не возвращается`() {
@@ -504,7 +696,7 @@ class AccountTest {
                 phones.random(random).let { phone -> phone {
                     val some = pool.random(random)
                     val list = Library.playlists.value.randomOrNull(random)
-                    when (random.nextInt(12)) {
+                    when (random.nextInt(15)) {
                         0, 1 -> Library.toggleFavorite(some)
                         2 -> Library.dislike(some)
                         3 -> if (Library.playlists.value.size < 3) Library.createPlaylist("Список $step", listOf(some, pool.random(random)))
@@ -514,6 +706,8 @@ class AccountTest {
                         8 -> { Library.played(some); plays.merge(key(some), 1, Int::plus); Thread.sleep(2) }
                         9 -> if (SoundFinder.known(some) == null) SoundFinder.remember(some, "found%06d".format(random.nextInt(1000)), 200)
                         10 -> list?.let { Library.renamePlaylist(it.id, "Имя $step") }
+                        11, 12 -> LiveRadio.toggleFavorite(station(random.nextInt(8)))
+                        13 -> LiveRadio.favorites.update { it.shuffled(random) }
                         else -> assertTrue(Account.sync())
                     }
                 } }
@@ -521,7 +715,7 @@ class AccountTest {
             repeat(2) { phones.forEach { it.sync() } }
             fun state() = listOf(
                 Library.favorites.value.map(::key), Library.playlists.value.map { listOf(it.id, it.name) + it.songs.map(::key) },
-                Library.dislikes.value.map { key(it.song) }.toSet(), Library.history.value.associate { key(it.song) to it.count },
+                Library.dislikes.value.map { key(it.song) }.toSet(), Library.history.value.associate { key(it.song) to it.count }, LiveRadio.favorites.value,
             )
             val states = phones.map { phone -> phone { assertTrue(Account.changesForTests().isEmpty); state() } }
             for (state in states) assertEquals("вариант $seed", states[0], state)

@@ -1,5 +1,5 @@
 ﻿# Проверка установщика на настоящей Windows: ставит CloudPlayer, запускает, нажимает кнопки, слушает колонки, обновляет и удаляет.
-#   powershell -File check.ps1 -Setup CloudPlayer-1.1.0-Setup.exe -Songs songs -Shots shots
+#   powershell -File check.ps1 -Setup CloudPlayer-1.1.1-Setup.exe -Songs songs -Shots shots
 # Запускает её .github/workflows/windows.yml на одноразовых машинах GitHub. На своём компьютере не запускать: проверка удаляет программу вместе с данными.
 # Файл — UTF-8 с меткой в начале (BOM): без неё старый PowerShell портит русские буквы
 param([Parameter(Mandatory)] [string]$Setup, [Parameter(Mandatory)] [string]$Songs, [Parameter(Mandatory)] [string]$Shots)
