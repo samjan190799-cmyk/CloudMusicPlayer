@@ -176,7 +176,8 @@ export async function sync(store: Store, account: string, device: string, reques
     const next = apply(library, changes, device, !have)
     const text = JSON.stringify(next)
     if (text === JSON.stringify(library)) {
-      const isKnown = entry?.etag === have && source.wantsAll !== true
+      // Прислали то, что здесь уже есть, — например, песню в эфире, записанную пару минут назад: у себя устройство видит её дважды
+      const isKnown = entry?.etag === have && source.wantsAll !== true && Object.keys(record(source.changes)).length === 0
       return isKnown ? { etag: have } : { etag: entry?.etag ?? "", library: without(library, device) }
     }
     if (Buffer.byteLength(text) > MAX_BYTES) throw new Refusal(413, "too_big", "Медиатека слишком большая для сервера")

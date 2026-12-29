@@ -168,7 +168,7 @@ test("iPhone находит ролики для песен без звука: о
   assert.deepEqual(android.now.favorites, favorites)
   // Повтор ничего не меняет
   const again = await iphone.api("sync", { have: answer.body.etag, now: Date.now(), changes: { found } }, iphone.token)
-  assert.deepEqual([again.body.etag, again.body.library], [answer.body.etag, undefined])
+  assert.equal(again.body.etag, answer.body.etag)
 })
 
 test("удалённый плейлист не возвращается, даже если в него добавили песню", async () => {
@@ -372,6 +372,21 @@ test("«Что играло»: записи складываются, повто
   await car.sync()
   assert.deepEqual(car.now.heard, iphone.now.heard)
   assert.equal(car.now.heard.length, 1)
+})
+
+test("после заставки станция снова прислала ту же песню: лишней строки не остаётся и у того, кто её записал", async () => {
+  const { devices: [iphone, car] } = await start()
+  const now = Date.now() - HOUR
+  const heard = (text: string, at: number) => ({ text, station: "Радио 1", at })
+  const right = [heard("Радио 1 — всегда с вами", now + 170_000), heard("Кино — Кукушка", now)]
+  iphone.now.heard = structuredClone(right)
+  await iphone.sync()
+  await car.sync()
+  iphone.now.heard.unshift(heard("Кино — Кукушка", now + 200_000))
+  await iphone.sync()
+  await car.sync()
+  assert.deepEqual(car.now.heard, right)
+  assert.deepEqual(iphone.now.heard, right)
 })
 
 test("мелочи: верно последнее, а новое устройство чужих настроек не меняет", async () => {
