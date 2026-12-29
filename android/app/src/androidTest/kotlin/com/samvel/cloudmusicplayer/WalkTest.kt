@@ -55,6 +55,7 @@ import com.samvel.cloudmusicplayer.core.str
 import com.samvel.cloudmusicplayer.phone.Connection
 import com.samvel.cloudmusicplayer.phone.Journal
 import com.samvel.cloudmusicplayer.phone.Messages
+import com.samvel.cloudmusicplayer.phone.ThisDevice
 import com.samvel.cloudmusicplayer.player.Actions
 import com.samvel.cloudmusicplayer.player.Downloads
 import com.samvel.cloudmusicplayer.player.Playback
@@ -248,6 +249,9 @@ class WalkTest {
     @Test
     fun a_screens() {
         shot("01-home", 4_000)
+        val long = app.resources.displayMetrics.run { maxOf(widthPixels, heightPixels) / density }
+        say("Экран ${device.displayWidth}×${device.displayHeight}, в длину $long dp, приложение крупнее в ${ThisDevice.zoom}")
+        if (long > 1_600) check("Большой экран машины: приложение крупное и почти во всю ширину", ThisDevice.zoom > 1.5f && spot("Вход").let { it != null && it.x > device.displayWidth * 0.85f }, spot("Вход") ?: "кнопки «Вход» не видно")
         frames("главная")
         // У магнитолы экран низкий: радио там ниже, до него листают
         val isLow = device.displayWidth > device.displayHeight

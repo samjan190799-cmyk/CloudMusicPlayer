@@ -19,14 +19,18 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -95,9 +99,12 @@ import kotlinx.coroutines.launch
 private val White = Color.White
 private val Soft = Color(0xBFFFFFFF)
 
-/** Плеер во весь экран: обложка сверху растворяется в её же цвете, ниже — песня и кнопки */
+/**
+ * Плеер во весь экран: обложка сверху растворяется в её же цвете, ниже — песня и кнопки.
+ * `margin` — насколько ещё отступить от боковых краёв, если на них что-то лежит поверх приложения
+ */
 @Composable
-fun PlayerScreen() {
+fun PlayerScreen(margin: Dp = 0.dp) {
     val state = Live.playing
     val song = state.song ?: return
     val palette = CoverPalette.of(song)
@@ -111,11 +118,12 @@ fun PlayerScreen() {
             onDragStopped = { speed -> if (drag.value > 420 || speed > 1_800) { Nav.isPlayerOpen = false; delay(350); drag.snapTo(0f) } else drag.animateTo(0f) },
         ).background(Brush.verticalGradient(0f to top, 0.3f to top, 0.8f to bottom, 1f to bottom)),
     ) {
+        val bars = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         BoxWithConstraints(Modifier.fillMaxSize()) {
             if (maxWidth > maxHeight) {
-                // Обложка во всю высоту, но не больше разумного и не в ущерб кнопкам; на большом окне всё собрано посередине
-                val side = minOf(maxHeight - 40.dp, maxWidth * 0.52f, maxWidth - 420.dp).coerceIn(140.dp, 600.dp)
-                Row(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp), Arrangement.spacedBy(if (side < 420.dp) 28.dp else 44.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+                // Обложка во всю высоту между часами и нижней полосой, но не больше разумного и не в ущерб кнопкам; на большом окне всё собрано посередине
+                val side = minOf(maxHeight - maxOf(40.dp, bars + 24.dp), maxWidth * 0.52f, maxWidth - margin * 2 - 420.dp).coerceIn(140.dp, 600.dp)
+                Row(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = margin + 24.dp), Arrangement.spacedBy(if (side < 420.dp) 28.dp else 44.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
                     SwipeCover(state, song, Modifier.size(side).clip(RoundedCornerShape(24.dp)))
                     Column(Modifier.weight(1f, false).widthIn(max = 520.dp)) { Header(state, song); Spacer(Modifier.height(if (side < 420.dp) 4.dp else 18.dp)); Controls(state, song, palette, true) }
                 }
@@ -136,7 +144,7 @@ fun PlayerScreen() {
                 }
             }
         }
-        AnimatedVisibility(Nav.isLyricsOpen, enter = fadeIn(), exit = fadeOut()) { LyricsScreen(song, top, bottom, palette) }
+        AnimatedVisibility(Nav.isLyricsOpen, enter = fadeIn(), exit = fadeOut()) { LyricsScreen(song, top, bottom, palette, margin) }
     }
 }
 

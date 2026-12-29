@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
@@ -24,6 +25,25 @@ object ThisDevice {
 
     /** Экран шире, чем выше: магнитола или планшет на подставке. Печатать на таком неудобно — вход предлагаем по коду */
     val isWide: Boolean get() = app.resources.configuration.run { screenWidthDp > screenHeightDp && screenWidthDp >= 560 }
+
+    /** Смотрят не с руки, а с полуметра: машина или экран больше обычного планшета */
+    val isFar: Boolean get() = isCar || zoom > 1
+
+    /**
+     * Во сколько раз крупнее рисовать приложение. Большой экран машины для системы — огромный лист, 1920 × 1080 dp против 411 × 891
+     * у телефона: всё на нём выходило мелким и собиралось столбиком посередине. Размер берём у экрана, а не у окна:
+     * рядом с картой, на половине экрана, буквы остаются такими же
+     */
+    val zoom: Float get() = Resources.getSystem().displayMetrics.run { zoom(widthPixels / density, heightPixels / density, isCar) }
+
+    /**
+     * После увеличения в длину остаётся около 1100 dp, в высоту — не меньше 500. Телефоны, планшеты и магнитола 1024 × 600 остаются
+     * какими были. Большой экран узнаём и по размеру: магнитолы, бывает, показывают батарею, которой у них нет
+     */
+    fun zoom(width: Float, height: Float, isCar: Boolean): Float {
+        val long = maxOf(width, height)
+        return if (!isCar && long < 1600) 1f else minOf(long / 1100, minOf(width, height) / 500).coerceAtLeast(1f)
+    }
 
     private fun hasBattery(): Boolean =
         app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) ?: true

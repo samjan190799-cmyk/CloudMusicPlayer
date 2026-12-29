@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.samvel.cloudmusicplayer.R
@@ -67,9 +68,9 @@ private object Shifts {
     }
 }
 
-/** Текст песни поверх плеера: строка, которую поют, — по центру. Нажали на строку — песня оттуда */
+/** Текст песни поверх плеера: строка, которую поют, — по центру. Нажали на строку — песня оттуда. `margin` — как у плеера */
 @Composable
-fun LyricsScreen(song: Song, top: Color, bottom: Color, palette: CoverPalette) {
+fun LyricsScreen(song: Song, top: Color, bottom: Color, palette: CoverPalette, margin: Dp = 0.dp) {
     var attempt by remember(song.id) { mutableIntStateOf(0) }
     var lyrics by remember(song.id) { mutableStateOf<Lyrics?>(null) }
     var isLoading by remember(song.id) { mutableStateOf(true) }
@@ -81,7 +82,7 @@ fun LyricsScreen(song: Song, top: Color, bottom: Color, palette: CoverPalette) {
         isLoading = false
     }
     KeepAwake()
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(top, bottom))).statusBarsPadding().navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(top, bottom))).statusBarsPadding().navigationBarsPadding().padding(horizontal = margin)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Cover(song, Modifier.size(46.dp), RoundedCornerShape(12.dp))
             Spacer(Modifier.width(12.dp))

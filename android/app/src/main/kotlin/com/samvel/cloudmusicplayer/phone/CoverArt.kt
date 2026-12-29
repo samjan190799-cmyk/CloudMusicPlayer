@@ -81,7 +81,7 @@ class DrawnCover(seed: String, private val title: String) {
     fun bitmap(pixels: Int, hasTitle: Boolean = true): Bitmap = createBitmap(pixels, pixels).also { draw(Canvas(it), pixels.toFloat(), pixels.toFloat(), hasTitle) }
 
     private companion object {
-        val density: Float by lazy { app.resources.displayMetrics.density }
+        val density: Float by lazy { app.resources.displayMetrics.density * ThisDevice.zoom }
         val heavy by lazy { ResourcesCompat.getFont(app, R.font.nunito_extrabold) }
         fun fade(color: Int, alpha: Float) = Color.argb((alpha * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
         fun rgb(red: Double, green: Double, blue: Double) = Color.rgb((red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt())

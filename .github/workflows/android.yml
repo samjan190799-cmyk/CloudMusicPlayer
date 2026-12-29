@@ -1,7 +1,8 @@
 name: Android
 
 # Сборка приложения для Android и проверка на эмуляторах: самый старый Android, на который оно ставится, средний, новый
-# и магнитола — Android 10 с широким низким экраном.
+# и две магнитолы — Android 10 с широким низким экраном, 1024 × 600 и 1920 × 1080.
+# Экраны телефона и машины рисуются ещё и без эмулятора, за пару минут: картинки — в артефакте `screens`.
 # Проверка (android/app/src/androidTest) обходит экраны, слушает музыку, радио, скачивает песни и снимает экран.
 # Сервер аккаунтов (server) проверяется отдельно, а для входа с эмулятора запускается рядом с ним.
 # Итог — строками «WALK» в шаге «Итог», снимки — артефактом и в base64 в шаге «Снимки» (между SHOT-BEGIN и SHOT-END)
@@ -75,6 +76,38 @@ jobs:
           path: android/*/build/outputs/apk/**/*.apk
           retention-days: 7
 
+  # Большой экран машины, длинный, маленький и телефон, стоя и на боку: ничего не мелко, не обрезано и не спрятано под значками машины
+  screens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+      - name: Снимки без эмулятора
+        env:
+          LC_ALL: C.UTF-8
+        run: |
+          export JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}"
+          ./gradlew --console=plain :app:testDebugUnitTest --tests '*.ZoomTest' --tests '*.CarShots' --tests '*.BigCarShots' --tests '*.LongCarShots' --tests '*.PlayerShots' --tests '*.WideShots' --tests '*.SmallShots' 2>&1 | grep -vE '^$|UP-TO-DATE|NO-SOURCE' | tail -60
+          exit "${PIPESTATUS[0]}"
+      - name: Что не прошло
+        if: ${{ failure() }}
+        run: grep -h -A 6 "<failure" app/build/test-results/testDebugUnitTest/*.xml | cut -c1-600 | head -80 || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: screens
+          path: android/app/build/screens
+          retention-days: 7
+
   walk:
     needs: build
     if: ${{ !cancelled() }}
@@ -88,6 +121,7 @@ jobs:
           - { api: "34", image: "system-images;android-34;google_apis;x86_64" }
           - { api: "37", image: "system-images;android-37.2;google_apis;x86_64" }
           - { api: "29-car", image: "system-images;android-29;default;x86_64", screen: "1024x600", parts: "a_screens b_music i_youtube j_memory k_check l_account" }
+          - { api: "29-big-car", image: "system-images;android-29;default;x86_64", screen: "1920x1080", parts: "a_screens b_music" }
     name: Android ${{ matrix.api }}
     steps:
       - uses: actions/checkout@v4

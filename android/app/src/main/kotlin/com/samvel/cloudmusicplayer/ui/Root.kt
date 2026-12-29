@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,10 +30,12 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -49,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -59,10 +63,17 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.samvel.cloudmusicplayer.core.Core
+import com.samvel.cloudmusicplayer.phone.ThisDevice
 
 @Composable
-fun Root() = CloudTheme {
+fun Root() = CloudTheme { Zoomed { Screen() } }
+
+@Composable
+private fun Screen() {
     val density = LocalDensity.current
+    // В машине плеер и текст песни — в тех же границах, что и страницы: слева поверх приложения лежат её значки
+    val window = LocalWindowInfo.current.containerSize
+    val margin = if (ThisDevice.isFar) ((with(density) { window.width.toDp() } - PAGE) / 2 - 24.dp).coerceAtLeast(0.dp) else 0.dp
     var bars by remember { mutableIntStateOf(0) }
     val isTyping = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     val navigation = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -74,7 +85,8 @@ fun Root() = CloudTheme {
     AskNotifications()
     Box(Modifier.fillMaxSize().background(colors.background)) {
         CompositionLocalProvider(LocalBottomSpace provides (if (isTyping) 0.dp else with(density) { bars.toDp() }) + navigation + 14.dp) {
-            Places(under)
+            // Полоса с кнопками «назад» и «домой» бывает и сбоку — широкая страница заехала бы под неё
+            Places(under.windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal)))
         }
         // Под часами и батареей список растворяется, а не проступает сквозь них. Под панелью вкладок — тоже
         Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(clock + 8.dp).background(Brush.verticalGradient(0.7f to colors.background, 1f to colors.background.copy(alpha = 0f))))
@@ -86,7 +98,7 @@ fun Root() = CloudTheme {
                 else Column(Modifier.widthIn(max = 560.dp).padding(bottom = 6.dp), Arrangement.spacedBy(8.dp)) { Offline(); Problem(); MiniPlayer(); TabBar(Modifier.fillMaxWidth()) }
             }
         }
-        AnimatedVisibility(Nav.isPlayerOpen && Live.playing.song != null, enter = slideInVertically(tween(320)) { it }, exit = slideOutVertically(tween(280)) { it }) { PlayerScreen() }
+        AnimatedVisibility(Nav.isPlayerOpen && Live.playing.song != null, enter = slideInVertically(tween(320)) { it }, exit = slideOutVertically(tween(280)) { it }) { PlayerScreen(margin) }
         if (Nav.isPlayerOpen) Column(Modifier.align(Alignment.TopCenter).padding(top = 100.dp), horizontalAlignment = Alignment.CenterHorizontally) { Toast(); Box(Modifier.padding(horizontal = 16.dp)) { Problem() } }
         SheetHost()
     }

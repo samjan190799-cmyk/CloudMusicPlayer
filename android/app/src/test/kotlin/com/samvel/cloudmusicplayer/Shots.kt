@@ -1,6 +1,7 @@
 package com.samvel.cloudmusicplayer
 
 import android.appwidget.AppWidgetManager
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -10,6 +11,7 @@ import android.graphics.Paint
 import android.graphics.Shader
 import android.media.AudioManager
 import android.net.ConnectivityManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
@@ -45,6 +47,7 @@ import com.samvel.cloudmusicplayer.core.StreamFinder
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
 import com.samvel.cloudmusicplayer.phone.Connection
 import com.samvel.cloudmusicplayer.phone.Messages
+import com.samvel.cloudmusicplayer.phone.ThisDevice
 import com.samvel.cloudmusicplayer.player.Actions
 import com.samvel.cloudmusicplayer.player.Playback
 import com.samvel.cloudmusicplayer.player.PlayerWidget
@@ -59,6 +62,7 @@ import java.io.File
 import java.io.IOException
 import java.time.Duration
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -85,6 +89,7 @@ fun nodes(view: View): Sequence<SemanticsNode> {
 }
 
 val SemanticsNode.words get() = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+private val SemanticsNode.about get() = config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
 
 /**
  * Снимки экранов без эмулятора, за минуту: `./gradlew :app:testDebugUnitTest --tests '*PlayerShots'`, картинки — в app/build/screens.
@@ -101,6 +106,11 @@ abstract class Shots {
     private val folder = File("build/screens").apply { mkdirs() }
     protected lateinit var songs: List<Song>
     protected lateinit var ready: List<Song>
+    /** Что занято сверху и снизу. У телефона это часы и полоска жестов */
+    protected open val bars get() = 52 to 40
+
+    /** Каким устройством притворяемся. `ThisDevice` решает это один раз, поэтому — до первого экрана */
+    protected open fun prepare() = Unit
 
     /** Время в приложении идёт, пока мы его двигаем; `Thread.sleep` даёт поработать сети и фоновым потокам */
     protected fun live(ms: Long) { repeat((ms / 50).toInt()) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50)); Thread.sleep(12) } }
@@ -129,6 +139,7 @@ abstract class Shots {
 
     @Before
     fun start() {
+        prepare()
         // Кадры идут по часам, которые двигаем мы. Иначе каждый кадр подгонял бы часы сам и бесконечная анимация не кончилась бы никогда
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
@@ -152,13 +163,23 @@ abstract class Shots {
         view = activity.window.decorView
         // Полоски часов и жестов — как на настоящем телефоне. Сначала экран раскладывает себя сам, иначе его полоски затёрли бы наши
         live(200)
-        if (Build.VERSION.SDK_INT >= 30) view.dispatchApplyWindowInsets(WindowInsets.Builder().setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 52, 0, 0)).setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, 40)).build())
+        if (Build.VERSION.SDK_INT >= 30) view.dispatchApplyWindowInsets(WindowInsets.Builder().setInsets(WindowInsets.Type.statusBars(), Insets.of(0, bars.first, 0, 0)).setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, bars.second)).build())
     }
 
     private val paper by lazy { Canvas(Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)) }
 
     /** Что на экране можно прочитать. Списки раскладывают строки, только когда экран рисуют */
     protected fun words(): List<String> { view.draw(paper); return nodes(view).flatMap { it.words }.toList() }
+
+    /** Где на экране эта надпись или кнопка */
+    protected fun place(text: String) = nodes(view).first { text in it.words + it.about }.boundsInWindow
+
+    /** Всё, что читают и нажимают, — не ближе стольких точек к краям экрана: там бывает занято */
+    protected fun checkInside(name: String, side: Int, above: Int = 0, below: Int = 0) {
+        val lost = nodes(view).filter { it.words.isNotEmpty() || it.about.isNotEmpty() }
+            .filter { it.boundsInWindow.run { left < side || right > view.width - side || top < above || bottom > view.height - below } }.map { "${it.words + it.about} ${it.boundsInWindow}" }.toList()
+        assertTrue("$name: не на месте $lost", lost.isEmpty())
+    }
 
     /** Нажать на надпись. Одинаковых две — `isLast` выбирает нижнюю */
     protected fun tap(text: String, isLast: Boolean = false) {
@@ -299,19 +320,79 @@ class CheckShots : Shots() {
     }
 }
 
-/** Магнитола: экран 1024 × 600, широкий и низкий */
+/** Магнитола: экран 1024 × 600, широкий и низкий. Батареи нет — по этому её и узнают */
 @Config(qualifiers = "ru-rRU-w1024dp-h600dp-land-mdpi")
 class CarShots : Shots() {
+    @Suppress("DEPRECATION")
+    override fun prepare() = app.sendStickyBroadcast(Intent(Intent.ACTION_BATTERY_CHANGED).putExtra(BatteryManager.EXTRA_PRESENT, false))
+
     @Test
     fun car() {
+        assertTrue("Магнитолу узнали", ThisDevice.isCar)
         app.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_MUSIC, 7, 0)
         Core.js = FakeJs()
         Http.gate = { url, _ -> source(url) }
         Playback.play(ready, 2, "favorites", "Избранное")
         shot("car-home", 2_000)
+        assertTrue("Страница почти во всю ширину: ${place("Вход")}", place("Вход").right > 950)
         Nav.isPlayerOpen = true; shot("car-player", 2_000); Nav.isPlayerOpen = false
         Nav.select(Tab.Settings); shot("car-settings")
         Nav.open(Page.SoundCheck); shot("car-check", 25_000)
+    }
+}
+
+/**
+ * Большой экран машины: 1920 × 1080, и для системы каждая точка — целый dp. Без увеличения приложение было мелким столбиком посередине.
+ * Сверху часы, снизу климат, а слева поверх приложения — столбик значков машины, до 81-й точки: система о нём не предупреждает
+ */
+@Config(qualifiers = "ru-rRU-w1920dp-h1080dp-land-mdpi")
+class BigCarShots : Shots() {
+    override val bars get() = 93 to 96
+    private fun look(name: String, after: Long = 1_200, below: Int = 0) { shot(name, after); checkInside(name, 96, below = below) }
+
+    @Test
+    fun big() {
+        assertEquals(1.745f, ThisDevice.zoom, 0.001f)
+        // Текст песни LRCLIB «присылает» той же длины, что и запись
+        Http.gate = { url, _ ->
+            if ("lrclib" !in url.host) source(url) else Http.Answer(200, url.queryParameter("duration")?.let { """{"trackName":"Дорога","artistName":"Исполнитель","duration":$it,"syncedLyrics":"[00:00.00]Первая строка\n[00:30.00]Вторая строка, подлиннее: видно, как она ложится на экран машины\n[00:50.00]Третья строка"}""" } ?: "[]")
+        }
+        val road = Song.youTube("demo0000099", "Дорога", "Исполнитель", 180)
+        Playback.play(ready.take(2) + road + ready.drop(2), 2, "favorites", "Избранное")
+        look("big-car-home", 2_000)
+        assertTrue("Страница почти во всю ширину: ${place("Вход")}", place("Вход").right > 1_700)
+        assertTrue("Вкладки крупные: ${place("Настройки")}", place("Настройки").height > 85)
+        Nav.select(Tab.Library); LibraryState.kind = LibraryState.Kind.Favorites; look("big-car-library")
+        Nav.open(Page.Mine(Library.playlists.value.last().id)); look("big-car-playlist"); Nav.back()
+        Nav.select(Tab.Settings); look("big-car-settings")
+        Nav.sheet = Sheet.OfSong(road); look("big-car-menu")
+        // Лист — отдельное окно, до него увеличение доходит своим путём
+        val menu = nodes(ShadowDialog.getLatestDialog().window!!.decorView).toList()
+        fun row(title: String) = menu.first { title in it.words }.boundsInWindow.center.y
+        assertEquals("Строки меню крупные", 54 * ThisDevice.zoom, row("В очередь") - row("Играть следующей"), 2f)
+        Nav.sheet = null; live(400)
+        Nav.isPlayerOpen = true; look("big-car-player", 2_000, below = 96)
+        assertTrue("Кнопки плеера крупные: ${place("Следующая песня")}", place("Следующая песня").height > 95)
+        Nav.isLyricsOpen = true; look("big-car-lyrics", 6_000)
+        assertTrue("Текст песни на экране: ${words()}", "Первая строка" in words())
+        Nav.isLyricsOpen = false; Nav.isPlayerOpen = false; Appearance.current = Appearance.Dark
+        Nav.select(Tab.Home); look("big-car-home-dark")
+    }
+}
+
+/** Длинный низкий экран машины, 1920 × 720: плеер помещается по высоте целиком */
+@Config(qualifiers = "ru-rRU-w1920dp-h720dp-land-mdpi")
+class LongCarShots : Shots() {
+    override val bars get() = 48 to 64
+
+    @Test
+    fun long() {
+        assertEquals(1.44f, ThisDevice.zoom, 0.001f)
+        Http.gate = { url, _ -> source(url) }
+        Playback.play(ready, 2, "favorites", "Избранное")
+        shot("long-car-home", 2_000); checkInside("Главная", 96)
+        Nav.isPlayerOpen = true; shot("long-car-player", 2_000); checkInside("Плеер", 96, bars.first, bars.second)
+        assertEquals("Нижние кнопки плеера не сжаты", 44 * ThisDevice.zoom, place("Скорость").height, 1.5f)
     }
 }
 
