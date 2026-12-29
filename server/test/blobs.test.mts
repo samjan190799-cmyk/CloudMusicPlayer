@@ -67,5 +67,6 @@ test("вход и общая медиатека поверх Netlify Blobs", () 
     for (const device of [...devices, ...devices]) await device.sync()
     for (const device of devices) assert.equal(device.titles(), "1 0")
     await api("delete", {}, devices[0].token)
-    assert.deepEqual(await store.keys(""), [])
+    // Остаётся только число новых аккаунтов за день
+    assert.deepEqual((await store.keys("")).filter((key) => !key.startsWith("newcomers/")), [])
   }))

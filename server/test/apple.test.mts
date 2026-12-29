@@ -24,6 +24,14 @@ function start() {
   return { store, clock, api, enter }
 }
 
+test("новые аккаунты через Apple входят в те же двадцать за сутки", async () => {
+  const { enter } = start()
+  for (let n = 0; n < 20; n++) await enter(`${WHO}.${n}`, iphone, true)
+  assert.equal((await enter(`${WHO}.20`, iphone, true) as { error?: string }).error, "full")
+  // В свой аккаунт вход открыт
+  assert.ok((await enter(`${WHO}.1`, ipad) as { token?: string }).token)
+})
+
 test("первый вход с Apple сначала спрашивает, второе устройство попадает в тот же аккаунт", async () => {
   const { api, store, enter } = start()
   assert.deepEqual(await enter(WHO, iphone), { isNew: true })

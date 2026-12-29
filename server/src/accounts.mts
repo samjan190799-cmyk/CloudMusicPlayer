@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer"
 import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "node:crypto"
 import { forgetDevices } from "./library.mts"
 import { Refusal } from "./refusal.mts"
-import { update, type Store } from "./store.mts"
+import { pause, update, type Store } from "./store.mts"
 
 export type DeviceKind = "iphone" | "ipad" | "phone" | "tablet" | "car" | "computer"
 
@@ -73,6 +73,8 @@ const MAX_MISSES = 8
 const MISS_WINDOW = 15 * MINUTE
 /** Место на бесплатном сервере не бесконечное: чужие не должны занять его целиком */
 const MAX_ACCOUNTS = 1000
+/** Столько новых людей за сутки хватает с запасом. Больше — похоже, что аккаунты заводят нарочно. Сервер для проверок (dev.mts) предел снимает */
+export const limits = { newADay: 20 }
 /** 64 МБ памяти и два прохода на каждую попытку: перебирать пароли дорого */
 const COST: Password["cost"] = [2 ** 16, 8, 2]
 
@@ -82,8 +84,9 @@ export async function signUp(store: Store, login: unknown, password: unknown, de
   const name = checkLogin(login)
   const secret = checkPassword(password, name)
   if (await store.get(loginKey(name))) throw taken()
-  await checkSpace(store)
-  const session = await open(store, loginKey(name), { login: name, password: await hash(secret) }, readDevice(device), now)
+  const guest = readDevice(device)
+  await takePlace(store, now)
+  const session = await open(store, loginKey(name), { login: name, password: await hash(secret) }, guest, now)
   // Такой же логин успели занять секунду назад
   if (!session) throw taken()
   return session
@@ -123,15 +126,27 @@ export async function enterWithApple(store: Store, who: string, creates: boolean
   const owner = await store.get<Owner>(appleKey(digest(who)))
   if (owner) return enter(store, owner.value.account, guest, now)
   if (!creates) return { isNew: true }
-  await checkSpace(store)
+  await takePlace(store, now)
   const session = await open(store, appleKey(digest(who)), { apple: digest(who) }, guest, now)
   // Аккаунт секунду назад создали с другого своего устройства — входим в него
   return session ?? enterWithApple(store, who, false, device, now)
 }
 
-async function checkSpace(store: Store): Promise<void> {
-  if ((await store.keys("account/")).length < MAX_ACCOUNTS) return
-  throw new Refusal(403, "full", "Новые аккаунты сейчас не создаются. Попробуйте позже")
+/** Место для нового аккаунта: их не больше тысячи всего и двадцати за сутки (по Гринвичу) */
+async function takePlace(store: Store, now: number): Promise<void> {
+  if ((await store.keys("account/")).length >= MAX_ACCOUNTS) {
+    throw new Refusal(403, "full", "Новые аккаунты сейчас не создаются. Попробуйте позже")
+  }
+  // Считаем до создания: одновременные запросы не проскочат
+  const key = `newcomers/${new Date(now).toISOString().slice(0, 10)}`
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const entry = await store.get<{ count: number }>(key)
+    const count = entry?.value.count ?? 0
+    if (count >= limits.newADay) throw new Refusal(403, "full", "Сегодня новые аккаунты уже не создаются. Попробуйте завтра")
+    if (entry ? await store.replace(key, { count: count + 1 }, entry.etag) : await store.create(key, { count: 1 })) return
+    await pause(attempt)
+  }
+  throw new Refusal(503, "busy", "Сервер занят. Попробуйте ещё раз")
 }
 
 /** Новый аккаунт. `key` — запись, по которой его найдут при следующем входе. null — её успел занять кто-то другой */

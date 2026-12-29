@@ -110,7 +110,7 @@ export function diff(was: Local, now: Local) {
   }
   const old = new Map(was.playlists.map((playlist) => [playlist.id, playlist]))
   const heard = (song: Heard) => `${song.text}|${song.station}|${song.at}`
-  return {
+  return filled({
     ...(JSON.stringify(was.stations) === JSON.stringify(now.stations) ? {} : { stations: { was: was.stations.map(({ id }) => id), now: now.stations } }),
     heard: {
       add: now.heard.filter((song) => !was.heard.some((other) => heard(other) === heard(song))),
@@ -132,5 +132,11 @@ export function diff(was: Local, now: Local) {
         return [{ ...playlist, name: playlist.name === before.name ? "" : playlist.name, before: before.songs }]
       }),
     },
-  }
+  })
+}
+
+/** Пустые разделы приложения не отправляют */
+function filled(changes: Record<string, object>): Record<string, object> {
+  const isEmpty = (part: object) => Object.values(part).every((value) => Object.keys(value).length === 0)
+  return Object.fromEntries(Object.entries(changes).filter(([, part]) => !isEmpty(part)))
 }

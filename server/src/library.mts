@@ -166,7 +166,10 @@ export interface Answer {
 export async function sync(store: Store, account: string, device: string, request: unknown, now: number): Promise<Answer> {
   const source = record(request)
   const have = typeof source.have === "string" ? source.have : ""
-  const changes = readChanges(record(source.changes), clock(source.now, now))
+  const sent = record(source.changes)
+  const changes = readChanges(sent, clock(source.now, now))
+  // Те же изменения со временем, какое стоит у самого устройства: с ними сверяем, что записал сервер
+  const asSent = readChanges(sent, (at) => at as number)
   const key = `library/${account}`
   for (let attempt = 0; attempt < 8; attempt++) {
     const entry = await store.get<Library>(key)
@@ -175,18 +178,62 @@ export async function sync(store: Store, account: string, device: string, reques
     const library = { ...emptyLibrary(), ...entry?.value }
     const next = apply(library, changes, device, !have)
     const text = JSON.stringify(next)
+    // У устройства было всё, что лежит здесь, и после записи присланного у него то же самое — хватит новой метки
+    const isEnough = entry?.etag === have && source.wantsAll !== true && isWordForWord(sent, asSent, library, next)
     if (text === JSON.stringify(library)) {
-      // Прислали то, что здесь уже есть, — например, песню в эфире, записанную пару минут назад: у себя устройство видит её дважды
-      const isKnown = entry?.etag === have && source.wantsAll !== true && Object.keys(record(source.changes)).length === 0
-      return isKnown ? { etag: have } : { etag: entry?.etag ?? "", library: without(library, device) }
+      return isEnough ? { etag: have } : { etag: entry?.etag ?? "", library: without(library, device) }
     }
     if (Buffer.byteLength(text) > MAX_BYTES) throw new Refusal(413, "too_big", "Медиатека слишком большая для сервера")
     if (entry) next.day = await backUp(store, account, entry.value, now)
     const etag = entry ? await store.replace(key, next, entry.etag) : await store.create(key, next)
-    if (etag) return { etag, library: without(next, device) }
+    if (etag) return isEnough ? { etag } : { etag, library: without(next, device) }
     await pause(attempt)
   }
   throw new Refusal(503, "busy", "Сервер занят. Попробуйте ещё раз")
+}
+
+/** Что копится само, пока человек слушает и скачивает */
+const LOG = new Set(["history", "heard", "songs"])
+
+/**
+ * Прислали только прослушанное, «что играло» и свой список скачанного, и всё записано слово в слово: у устройства уже ровно то,
+ * что теперь на сервере. Слать всю медиатеку после каждой песни незачем — это десятки килобайт.
+ * Хоть что-то легло иначе (песня слилась с другой строкой, повтор на радио не записан, время поправлено) — шлём всё
+ */
+function isWordForWord(sent: Record<string, unknown>, { history, heard }: Changes, was: Library, now: Library): boolean {
+  if (!Object.keys(sent).every((part) => LOG.has(part))) return false
+  if (history.remove.length + history.fill.length > 0) return false
+  // «Что играло» у приложений не длиннее нашего: самые старые строки они выбрасывают и присылают это как удаление
+  if (!heard.remove.every((gone) => was.heard.some((known) => isSameRecord(known, gone)))) return false
+  if (now.heard.length !== was.heard.length - heard.remove.length + heard.add.length) return false
+  // Остального объединение тоже не тронуло
+  const parts = Object.keys(now) as (keyof Library)[]
+  if (parts.some((part) => !LOG.has(part) && JSON.stringify(now[part]) !== JSON.stringify(was[part]))) return false
+  return (
+    history.add.every((song) => {
+      // Без номера песню различают только по подписи, а приложения сравнивают подписи не совсем как мы
+      if (!song.video && !song.apple) return false
+      const [before, another] = was.history.filter((known) => isSameSong(known, song))
+      // Прежняя строка — под тем же номером и с той же подписью. Иначе здесь они слились, а на устройстве их может быть две
+      if (another || (before && !NAMES_SONG.every((field) => before[field] === song[field]))) return false
+      const expected = { ...song, count: (before ? (before.count ?? 1) : 0) + (song.count ?? 1) }
+      return now.history.some((known) => isSameRecord(known, expected))
+    }) && heard.add.every((song) => now.heard.some((known) => isSameRecord(known, song)))
+  )
+}
+
+const NAMES_SONG = ["video", "apple", "title", "artist"] as const
+
+/** Любым из способов, которыми узнают песню */
+function isSameSong(first: Song, second: Song): boolean {
+  if ((first.video && first.video === second.video) || (first.apple && first.apple === second.apple)) return true
+  const name = identity(first)
+  return name !== null && name === identity(second)
+}
+
+function isSameRecord(first: object, second: object): boolean {
+  const entries = Object.entries(second)
+  return Object.keys(first).length === entries.length && entries.every(([key, value]) => (first as Record<string, unknown>)[key] === value)
 }
 
 /** Свой список скачанного устройство и так знает */

@@ -1,5 +1,6 @@
 import { createServer } from "node:http"
 import { readFile } from "node:fs/promises"
+import { limits } from "./src/accounts.mts"
 import { handle, PREFIX } from "./src/api.mts"
 import { MemoryStore } from "./src/store.mts"
 import { fakeApple } from "./test/apple.mts"
@@ -9,6 +10,8 @@ import { fakeApple } from "./test/apple.mts"
  * С ним проверяются приложения. «Apple» здесь своя: настоящий «Вход с Apple» этот сервер не примет
  */
 const store = new MemoryStore()
+// Проверки приложений заводят аккаунты десятками
+limits.newADay = Infinity
 const apple = await fakeApple()
 const pages: Record<string, [string, string]> = {
   "/": ["index.html", "text/html"],

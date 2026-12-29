@@ -34,6 +34,18 @@ test("какие бывают устройства: незнакомое счи�
   assert.deepEqual(devices.map(({ kind }: any) => kind).sort(), ["car", "computer", "ipad", "iphone", "phone", "phone", "tablet"])
 })
 
+test("за сутки — не больше двадцати новых аккаунтов", async () => {
+  const { api, clock } = start()
+  const register = (n: number) => api("signup", { login: `user${n}`, password: "музыка везде", device: { ...phone, key: `phone-${n}` } })
+  for (let n = 0; n < 20; n++) assert.equal((await register(n)).status, 200)
+  const extra = await register(20)
+  assert.deepEqual([extra.status, extra.body], [403, { error: "full", message: "Сегодня новые аккаунты уже не создаются. Попробуйте завтра" }])
+  // Тем, кто уже зарегистрирован, это не мешает
+  assert.equal((await api("signin", { login: "user1", password: "музыка везде", device: car })).status, 200)
+  clock.now += 24 * 60 * MINUTE
+  assert.equal((await register(20)).status, 200)
+})
+
 test("один и тот же логин второй раз не создать, как его ни напиши", async () => {
   const { api } = start()
   await api("signup", { login: "Me@Mail.ru", password: "музыка везде", device: phone })

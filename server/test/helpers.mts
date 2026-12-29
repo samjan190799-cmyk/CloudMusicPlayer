@@ -9,8 +9,9 @@ export class OpenStore extends MemoryStore {
     return JSON.stringify([...this.entries])
   }
 
+  /** Без числа новых аккаунтов за день: это не данные человека */
   get names(): string[] {
-    return [...this.entries.keys()].sort()
+    return [...this.entries.keys()].filter((key) => !key.startsWith("newcomers/")).sort()
   }
 
   copy(): OpenStore {

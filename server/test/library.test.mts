@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { identity, mergeSongs, type Song } from "../src/library.mts"
+import { identity, mergeSongs, type Heard, type Song } from "../src/library.mts"
 import { Device, key, song, station } from "./device.mts"
 import { connect, OpenStore } from "./helpers.mts"
 
@@ -518,6 +518,140 @@ test("случайные правки с пяти устройств: все п�
     }
   }
 })
+
+test("прослушанное записано слово в слово — приходит только новая метка", async () => {
+  const { devices: [iphone, car] } = await start()
+  const now = Date.now()
+  const play = (at: number) => ({ history: { add: [{ ...song(1), count: 1, at }] } })
+  let { etag } = (await connectChange(iphone, { favorites: { add: [{ ...song(9), at: now - HOUR }] } })).body
+  for (const changes of [play(now - 9000), play(now - 5000), { heard: { add: [{ text: "Кино — Кукушка", station: "Наше", at: now - 4000 }] } }, { songs: { add: [song(2)] } }]) {
+    const { body } = await connectChange(iphone, changes, etag)
+    assert.equal(body.library, undefined, JSON.stringify(changes))
+    assert.notEqual(body.etag, etag)
+    etag = body.etag
+  }
+  const { library } = (await connectChange(car, {})).body
+  assert.deepEqual(library.history.map(({ title, count, at }: Song) => [title, count, at]), [["Песня 1", 2, now - 5000]])
+  assert.equal(library.heard.length, 1)
+})
+
+test("«Что играло» заполнено: новая песня вытесняет самую старую — тоже хватает метки", async () => {
+  const { devices: [iphone, car] } = await start()
+  const now = Date.now()
+  const air = Array.from({ length: 300 }, (_, n) => ({ text: `Эфир ${n}`, station: "Наше", at: now - HOUR - n * 60_000 }))
+  const { etag } = (await connectChange(iphone, { heard: { add: air } })).body
+  const { body } = await connectChange(iphone, { heard: { add: [{ text: "Новая", station: "Наше", at: now - 1000 }], remove: [air[299]] } }, etag)
+  assert.equal(body.library, undefined)
+  const { heard } = (await connectChange(car, {})).body.library
+  assert.deepEqual([heard.length, heard[0].text, heard.at(-1).text], [300, "Новая", "Эфир 298"])
+})
+
+test("что-то легло не так, как на устройстве, — приходит вся медиатека", async () => {
+  const { devices: [iphone] } = await start()
+  const now = Date.now()
+  const radio = { text: "Кино — Кукушка", station: "Наше", at: now - 9000 }
+  const named = { title: "Песня 4", artist: "Кино", at: now - HOUR }
+  let { etag } = (await connectChange(iphone, { history: { add: [{ ...song(1), at: now - HOUR }, named] }, heard: { add: [radio] } })).body
+  const check = async (what: string, changes: object, { have = etag, clock = now, more = {} } = {}) => {
+    const { body } = await iphone.api("sync", { have, now: clock, changes, ...more }, iphone.token)
+    assert.ok(body.library, what)
+    etag = body.etag
+  }
+  const play = (more: Partial<Song> = {}) => ({ history: { add: [{ ...song(1), count: 1, at: Date.now() - 100, ...more }] } })
+  await check("та же песня другим роликом слилась со старой строкой", play({ video: "drugoivideo" }))
+  await check("песня из строки без ролика пришла уже с роликом: на iPhone это две строки", { history: { add: [{ ...song(4), count: 1, at: Date.now() - 100 }] } })
+  await check("свой файл без номера", { history: { add: [{ title: "Запись", artist: "Я", file: true, at: Date.now() - 100 }] } })
+  await check("повтор в эфире не записан", { heard: { add: [{ ...radio, at: now - 1000 }] } })
+  await check("из эфира убрали строку, которой здесь в таком виде нет", { heard: { remove: [{ ...radio, at: radio.at + 1000 }] } })
+  await check("часы отстают: время поправлено", play(), { clock: now - HOUR })
+  await check("время из будущего подрезано", play({ at: now + 60_000 }))
+  await check("вместе с прослушанным поставили ♥", { ...play(), favorites: { add: [{ ...song(1), at: now }] } })
+  await check("историю очистили", { clearsHistory: true, ...play() })
+  await check("пока не слушали, общее поменялось", play(), { have: "старая метка" })
+  await check("просят всё целиком", play(), { more: { wantsAll: true } })
+})
+
+test("случайные прослушивания: после каждой сверки у устройства то же, что на сервере", async () => {
+  const pool: Song[] = [
+    ...[1, 2, 3, 4, 5, 6].map((n) => song(n)),
+    song(1, { video: "drugoivideo" }),
+    { apple: "123", title: "Песня 2", artist: "Кино" },
+    { title: "Песня 4", artist: "Кино" },
+    song(5, { album: "Звезда по имени Солнце", seconds: 200 }),
+    song(7, { artist: "" }),
+  ]
+  let short = 0
+  for (let seed = 1; seed <= 6; seed++) {
+    const random = generator(seed)
+    const pick = <T,>(list: T[]) => list[Math.floor(random() * list.length)]!
+    const { devices } = await start()
+    let now = Date.now() - 2 * HOUR
+    // Первый узнаёт песню по номеру, как iPhone, второй — ещё и по названию, как Android. У второго часы чуть спешат
+    const listeners = devices.map((device, index) => listener(device, index === 1, index === 1 ? (seed % 3) * 30_000 : 0))
+    let one = listeners[0]!
+    for (let step = 0; step < 90; step++) {
+      // Меньше двух часов на всё: прослушанное не уходит в будущее
+      now += Math.floor(random() * 60_000)
+      // Слушают по большей части на одном устройстве, иногда берут другое
+      if (random() < 0.2) one = pick(listeners)
+      const action = random()
+      if (action < 0.35) one.play(pick(pool), now)
+      // Изредка та же песня звучит снова: такой повтор сервер не записывает
+      else if (action < 0.5) one.hear(random() < 0.2 ? "Кукушка" : `Эфир ${seed}-${step}`, "Наше", now)
+      else {
+        if (await one.sync()) short++
+        const { library } = (await connectChange(devices[0], {})).body
+        assert.deepEqual(one.seen(), { history: ordered(library.history), heard: ordered(library.heard) }, `seed ${seed}, шаг ${step}`)
+      }
+    }
+  }
+  assert.ok(short > 30, `коротких ответов на прослушанное всего ${short} — проверка ничего не проверяет`)
+})
+
+const ordered = <T extends object>(list: T[]) => [...list].sort((a, b) => JSON.stringify(Object.entries(a).sort()).localeCompare(JSON.stringify(Object.entries(b).sort())))
+
+/** История и «что играло», как их ведут приложения */
+function listener(device: Device, byName: boolean, ahead: number) {
+  let history: Song[] = []
+  let heard: Heard[] = []
+  let was = { history, heard }
+  let have = ""
+  const isSame = (first: Song, second: Song) => key(first) === key(second) || (byName && identity(first) !== null && identity(first) === identity(second))
+  const diff = () => {
+    const renamed = was.history.filter((old) => !history.some((song) => key(song) === key(old)))
+    const add = history.flatMap((song) => {
+      const before = [...was.history.filter((old) => key(old) === key(song)), ...(byName ? renamed.filter((old) => isSame(old, song)) : [])]
+      const more = song.count! - before.reduce((sum, old) => sum + old.count!, 0)
+      return more > 0 && !before.some((old) => old.at === song.at) ? [{ ...song, count: more }] : []
+    })
+    const isIn = (list: Heard[], song: Heard) => list.some((other) => other.at === song.at && other.text === song.text)
+    const fresh = heard.filter((song) => !isIn(was.heard, song))
+    const gone = was.heard.filter((song) => !isIn(heard, song))
+    return { ...(add.length ? { history: { add } } : {}), ...(fresh.length + gone.length ? { heard: { add: fresh, remove: gone } } : {}) }
+  }
+  return {
+    play(song: Song, now: number) {
+      const same = history.filter((other) => isSame(other, song))
+      const count = same.reduce((sum, other) => sum + other.count!, 1)
+      history = [{ ...song, at: now + ahead, count }, ...history.filter((other) => !same.includes(other))]
+    },
+    hear(text: string, station: string, now: number) {
+      heard = [{ text, station, at: now + ahead }, ...heard].slice(0, 4)
+    },
+    /** true — на прослушанное сервер ответил одной меткой */
+    async sync(): Promise<boolean> {
+      const sent = structuredClone({ history, heard })
+      const changes = diff()
+      const { body } = await device.api("sync", { have, now: Date.now() + ahead, changes }, device.token)
+      if (body.library) ({ history, heard } = body.library)
+      else ({ history, heard } = sent)
+      was = structuredClone({ history, heard })
+      have = body.etag
+      return !body.library && Object.keys(changes).length > 0
+    },
+    seen: () => ({ history: ordered(history), heard: ordered(heard) }),
+  }
+}
 
 /** Запрос от имени устройства в обход его собственной памяти */
 function connectChange(device: Device, changes: unknown, have = "", now = Date.now()) {
