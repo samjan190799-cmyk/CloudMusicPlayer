@@ -93,27 +93,15 @@ enum QuickActions {
     /// Песня, которая не зазвучала за всё время, что было у нажатия
     private static var unheardID: String? = nil
 
-    /// «Моя волна», а без Apple Music — «Микс дня», как большая кнопка на главной
+    /// «Моя волна», как большая кнопка на главной
     private static func playWave() async {
-        let isOn = AppleCatalog.isAvailable ? MyWave.shared.isActive : dailyMix == player.playlist.map { $0.id }
-        if isOn, player.currentTrack != nil {
+        if MyWave.shared.isActive, player.currentTrack != nil {
             playOrPause()
-        } else if AppleCatalog.isAvailable {
-            MyWave.shared.start()
         } else {
-            let mix = Mixes.dailyMix(library: LibraryStore.shared.tracks, favorites: favorites, history: .shared)
-            guard !mix.isEmpty else {
-                router.showToast("Включать пока нечего: добавьте музыку в приложении", icon: "music.note")
-                return
-            }
-            player.playInOrder(mix)
-            dailyMix = player.playlist.map { $0.id }
+            MyWave.shared.start()
         }
         await waitForMusic()
     }
-
-    /// Очередь, которую эта кнопка собрала без Apple Music: второе нажатие ставит её на паузу
-    private static var dailyMix: [String] = []
 
     private static func playFavorites() async {
         guard !favorites.isEmpty else {

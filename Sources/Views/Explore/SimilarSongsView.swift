@@ -4,7 +4,6 @@ import SwiftUI
 struct SimilarSongsView: View {
     let seed: SimilarSeed
 
-    @ObservedObject private var access = AppleMusicAccess.shared
     @Environment(\.accent) private var accent
     @State private var songs: [AppleSong] = []
     @State private var isLoading = true
@@ -27,7 +26,7 @@ struct SimilarSongsView: View {
         }
         .scrollIndicators(.hidden)
         .background(AppBackground())
-        .task(id: "\(seed.id)|\(access.isAuthorized)") {
+        .task(id: seed.id) {
             await load()
         }
     }
@@ -59,9 +58,7 @@ struct SimilarSongsView: View {
 
     @ViewBuilder
     private var content: some View {
-        if !AppleMusicCatalog.isActive {
-            accessCard
-        } else if isLoading {
+        if isLoading {
             VStack(spacing: 12) {
                 ProgressView()
                 Text("Подбираем похожие песни…")
@@ -117,34 +114,10 @@ struct SimilarSongsView: View {
         }
     }
 
-    /// Без доступа к Apple Music похожих не подобрать: исполнители и их песни — из каталога Apple
-    private var accessCard: some View {
-        VStack(spacing: 14) {
-            Text("Похожие песни подбираются по каталогу Apple Music — нужен доступ к нему. Подписка не нужна.")
-                .font(.appBody)
-                .foregroundColor(Palette.textSecondary)
-                .multilineTextAlignment(.center)
-            Button {
-                access.requestAccess()
-            } label: {
-                Text("Разрешить")
-            }
-            .buttonStyle(PrimaryCapsuleButtonStyle())
-        }
-        .padding(18)
-        .glass(cornerRadius: 22)
-        .padding(.horizontal, Metrics.screenPadding)
-        .padding(.top, 12)
-    }
-
     // MARK: Действия
 
     @MainActor
     private func load() async {
-        guard AppleMusicCatalog.isActive else {
-            isLoading = false
-            return
-        }
         isLoading = true
         let found = await SimilarSongs.find(for: seed)
         guard !Task.isCancelled else { return }

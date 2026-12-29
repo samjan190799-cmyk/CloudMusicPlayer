@@ -114,10 +114,14 @@ actor YouTubeLinks {
             loaded = result
             return result
         } catch {
-            retryAfter = Date().addingTimeInterval(600)
+            // Без программы звука почти наверняка не будет: долго не ждём
+            retryAfter = Date().addingTimeInterval(60)
             throw error
         }
     }
+
+    /// Программа плеера ещё разбирается: на старом iPhone это дольше, чем ждёт песня
+    var isPreparing: Bool { loaded == nil && loadTask != nil }
 
     private func adopt(_ fresh: Loaded?) {
         loadTask = nil
@@ -223,7 +227,13 @@ actor YouTubeLinks {
         let adSlots: [AdSlot]?
         let adPlacements: [AdPlacement]?
 
-        struct Playability: Decodable { let status: String?; let reason: String? }
+        struct Playability: Decodable {
+            let status: String?
+            let reason: String?
+            let desktopLegacyAgeGateReason: Mark?
+        }
+        /// Поле есть, а что в нём — неважно
+        struct Mark: Decodable { init(from decoder: Decoder) {} }
         struct VideoDetails: Decodable { let videoId: String? }
 
         struct StreamingData: Decodable {
@@ -339,16 +349,26 @@ actor YouTubeLinks {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("en-US,en", forHTTPHeaderField: "accept-language")
-        request.setValue(program.visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        if !program.visitorData.isEmpty { request.setValue(program.visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id") }
         request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
         request.setValue(client.version, forHTTPHeaderField: "X-YouTube-Client-Version")
         request.setValue(String(client.id), forHTTPHeaderField: "X-YouTube-Client-Name")
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         request.httpBody = bodyData
 
-        guard let result = try? await URLSession.shared.data(for: request),
-              let response = try? JSONDecoder().decode(PlayerResponse.self, from: result.0) else { return nil }
-        guard response.playabilityStatus?.status == "OK" else { return nil }
+        guard let result = try? await URLSession.shared.data(for: request) else { return nil }
+        let status = (result.1 as? HTTPURLResponse)?.statusCode ?? 200
+        guard status == 200 else {
+            YouTubeService.shared.noteRefusal("HTTP \(status)", for: videoId)
+            return nil
+        }
+        guard let response = try? JSONDecoder().decode(PlayerResponse.self, from: result.0) else { return nil }
+        let playability = response.playabilityStatus
+        if let reason = SoundRefusal.reason(status: playability?.status, text: playability?.reason,
+                                            hasAgeGate: playability?.desktopLegacyAgeGateReason != nil) {
+            YouTubeService.shared.noteRefusal(reason, for: videoId)
+            return nil
+        }
         guard response.videoDetails?.videoId == nil || response.videoDetails?.videoId == videoId else { return nil }
 
         let wait = response.prerollWaitDuration
@@ -445,11 +465,10 @@ actor YouTubeLinks {
     // MARK: - Подготовка программы плеера (редко — раз в несколько дней)
 
     enum PrepareError: LocalizedError {
-        case page, playerURL, javascript, resourceMissing(String), preprocessing, paused
+        case playerURL, javascript, resourceMissing(String), preprocessing, paused
 
         var errorDescription: String? {
             switch self {
-            case .page: return "страница YouTube не открылась"
             case .playerURL: return "не нашли адрес программы плеера"
             case .javascript: return "программа плеера не скачалась"
             case .resourceMissing(let name): return "нет файла \(name) из YouTubeKit"
@@ -461,19 +480,12 @@ actor YouTubeLinks {
 
     private static func prepareFresh() async throws -> Loaded {
         // Подойдёт любое видео — нужны только адрес программы плеера и идентификатор посетителя
-        guard let pageURL = URL(string: "https://www.youtube.com/watch?v=jNQXAC9IVRw&bpctr=9999999999&has_verified=1") else {
-            throw PrepareError.page
-        }
-        var pageRequest = URLRequest(url: pageURL)
-        pageRequest.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        pageRequest.setValue("en-US,en", forHTTPHeaderField: "accept-language")
-        pageRequest.httpShouldHandleCookies = false
-        let (pageData, _) = try await URLSession.shared.data(for: pageRequest)
-        guard let html = String(data: pageData, encoding: .utf8) else { throw PrepareError.page }
-
+        let html = await page("https://www.youtube.com/watch?v=jNQXAC9IVRw&bpctr=9999999999&has_verified=1") ?? ""
         let visitorData = firstMatch(#""VISITOR_DATA":"([^"]+)""#, in: html) ?? ""
-        guard let rawPath = firstMatch(#""PLAYER_JS_URL"\s*:\s*"(/s/player/[\w./-]+\.js)"#, in: html)
-                ?? firstMatch(#"(/s/player/[A-Za-z0-9_]+/[\w./-]+/(?:base|tv-player-[\w-]+)\.js)"#, in: html),
+        var path = firstMatch(#""PLAYER_JS_URL"\s*:\s*"(/s/player/[\w./-]+\.js)"#, in: html)
+            ?? firstMatch(#"(/s/player/[A-Za-z0-9_]+/[\w./-]+/(?:base|tv-player-[\w-]+)\.js)"#, in: html)
+        if path == nil { path = await widgetPath() }
+        guard let rawPath = path,
               let playerId = firstMatch(#"/s/player/([A-Za-z0-9_]+)/"#, in: rawPath),
               let suffixRange = rawPath.range(of: "/s/player/\(playerId)") else {
             throw PrepareError.playerURL
@@ -496,6 +508,25 @@ actor YouTubeLinks {
                             visitorData: visitorData, preparedAt: Date(), context: context)
         writeDiskCache(result, preparedCode: prepared)
         return result
+    }
+
+    private static func page(_ address: String) async -> String? {
+        guard let url = URL(string: address) else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("en-US,en", forHTTPHeaderField: "accept-language")
+        request.httpShouldHandleCookies = false
+        guard let answer = try? await URLSession.shared.data(for: request) else { return nil }
+        return String(data: answer.0, encoding: .utf8)
+    }
+
+    /// Вместо страницы видео пришла другая (в Европе YouTube сначала спрашивает о cookie) — адрес программы есть
+    /// и в скрипте для сайтов, которые встраивают плеер
+    static func widgetPath() async -> String? {
+        guard let script = await page("https://www.youtube.com/iframe_api"),
+              let playerId = firstMatch(#"/s\\?/player\\?/([A-Za-z0-9_]+)\\?/"#, in: script) else { return nil }
+        return "/s/player/\(playerId)/player_ias.vflset/en_US/base.js"
     }
 
     /// Совместимый вариант программы плеера для этого STS (порядок YouTubeKit: `tv-player-ias` почти всегда подходит)
@@ -672,5 +703,32 @@ actor YouTubeLinks {
         // Старая сохранённая программа всё ещё может быть верной — используем сразу, обновление подтянется в фоне
         guard Date().timeIntervalSince(program.preparedAt) < 14 * 24 * 3600 else { return nil }
         return program
+    }
+}
+
+/// Почему YouTube не отдал звук. Причина начинается со слова: AGE — отдаёт только после входа, PRIVATE — автор закрыл ролик,
+/// LOGIN_REQUIRED — «подтвердите, что вы не бот», HTTP 403 — запрос отклонён, остальное — как ответил сам YouTube
+enum SoundRefusal {
+    static let advice = "YouTube не отдаёт песни этой сети. Подключите другую сеть или смените сервер VPN"
+
+    /// nil — отказа нет
+    static func reason(status: String?, text: String?, hasAgeGate: Bool) -> String? {
+        guard status != "OK" else { return nil }
+        let text = text ?? ""
+        var kind = status ?? "?"
+        if kind == "LOGIN_REQUIRED" {
+            if hasAgeGate || text.range(of: "your age|age.restricted|inappropriate", options: [.regularExpression, .caseInsensitive]) != nil {
+                kind = "AGE"
+            } else if text.range(of: "private", options: .caseInsensitive) != nil {
+                kind = "PRIVATE"
+            }
+        }
+        return "\(kind): \(text)"
+    }
+
+    /// Отказано не песне, а всей сети: следующая песня не поможет
+    static func isWholeNetwork(_ reason: String?) -> Bool {
+        guard let reason = reason else { return false }
+        return ["LOGIN_REQUIRED", "HTTP 403", "HTTP 429"].contains { reason.hasPrefix($0) }
     }
 }

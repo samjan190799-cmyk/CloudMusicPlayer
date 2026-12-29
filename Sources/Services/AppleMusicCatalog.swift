@@ -46,10 +46,14 @@ actor AppleMusicCatalog {
     /// Ключ настройки «Обложки и данные из Apple Music»
     static let settingKey = "appleMusicMetadata"
 
+    /// Обложки и точные названия из каталога включены в настройках
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: settingKey) as? Bool ?? true
+    }
+
     /// Можно ли сейчас обращаться к каталогу: включено в настройках и пользователь разрешил доступ
     static var isActive: Bool {
-        let enabled = UserDefaults.standard.object(forKey: settingKey) as? Bool ?? true
-        return enabled && MusicAuthorization.currentStatus == .authorized
+        isEnabled && MusicAuthorization.currentStatus == .authorized
     }
 
     private var songs: [String: AppleMusicSongInfo] = [:]

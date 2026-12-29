@@ -1265,6 +1265,13 @@ do {
     } else {
         warn("Ссылку не дал ни новый путь, ни YouTubeKit — YouTube закрыт для раннера, сравнить нельзя")
     }
+    // В странах ЕС вместо страницы ролика приходит вопрос о cookie, и адрес программы берётся из скрипта для сайтов.
+    // Отсюда этого не видно, поэтому запасной адрес проверяем отдельно
+    let path = await YouTubeLinks.widgetPath() ?? ""
+    var spare = URLRequest(url: URL(string: "https://www.youtube.com" + path)!)
+    spare.httpMethod = "HEAD"
+    let status = ((try? await URLSession.shared.data(for: spare))?.1 as? HTTPURLResponse)?.statusCode ?? 0
+    check(!path.isEmpty && status == 200, "Программа плеера есть и по запасному адресу", "\(path.isEmpty ? "в iframe_api его нет" : path), HTTP \(status)")
 }
 
 // MARK: - 6. Объединение одновременных запросов

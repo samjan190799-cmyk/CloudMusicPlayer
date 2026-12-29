@@ -32,8 +32,8 @@ struct SimilarSeed: Identifiable, Equatable {
     }
 }
 
-/// «Искать похожую»: песни того же исполнителя и похожих на него исполнителей — из Apple Music
-/// (похожие исполнители и их популярные песни, как у «Моей волны»); звук — из YouTube, как у всего каталога
+/// «Искать похожую»: песни того же исполнителя и похожих на него исполнителей — из каталогов «Моей волны»;
+/// звук — из YouTube, как у всего каталога
 enum SimilarSongs {
     /// Сколько похожих исполнителей берём (Apple отдаёт их по близости — первые самые похожие)
     private static let artistLimit = 12
@@ -41,21 +41,18 @@ enum SimilarSongs {
     private static let perArtist = 4
 
     static func find(for seed: SimilarSeed) async -> [AppleSong] {
-        guard AppleMusicCatalog.isActive, SimilarSeed.canSearch(artist: seed.artist) else { return [] }
+        guard SimilarSeed.canSearch(artist: seed.artist) else { return [] }
         let catalog = WaveCatalog.shared
-        let key = WaveBuilder.artistKey(seed.artist)
-        let name = WaveBuilder.primaryArtist(seed.artist)
-        guard let artistID = await catalog.artistID(for: WaveSeed(key: key, name: name, appleID: nil, weight: 1)),
-              let view = await catalog.view(artistID: artistID) else { return [] }
+        guard let view = await catalog.artist(WaveBuilder.primaryArtist(seed.artist)) else { return [] }
 
-        var seenArtists: Set<String> = [artistID]
-        let similar = Array(view.similar.filter { seenArtists.insert($0.id).inserted }.prefix(artistLimit))
+        var seenArtists: Set<String> = [WaveBuilder.artistKey(seed.artist)]
+        let similar = Array(view.similar.filter { seenArtists.insert(WaveBuilder.artistKey($0.name)).inserted }.prefix(artistLimit))
 
         var byIndex: [Int: [AppleSong]] = [:]
         await withTaskGroup(of: (Int, [AppleSong]).self) { group in
             for (index, artist) in similar.enumerated() {
                 group.addTask {
-                    let songs = await catalog.view(artistID: artist.id)?.topSongs.map { $0.song } ?? []
+                    let songs = await catalog.artist(artist.name, id: artist.id, needsSimilar: false)?.topSongs.map { $0.song } ?? []
                     return (index, songs)
                 }
             }

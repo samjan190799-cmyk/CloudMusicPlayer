@@ -111,10 +111,10 @@ class ButtonTest : PlayerTest() {
     fun buttons() {
         Library.addFavorites(songs)
         service.create()
+        repeatOne()
         press(PlaybackService.FAVORITES)
         check("«Избранное»: в шторке сразу плеер", isPlayers, look)
-        // Первая песня: приложение только запустилось, и занятой машине нужно больше времени
-        check("«Избранное» играет", isSounding(60.0) && isPlayers && buttons > 2, look)
+        check("«Избранное» играет", isSounding() && isPlayers && buttons > 2, look)
         val first = state.song
         press(PlaybackService.NEXT)
         check("«Следующая»: плеер из шторки не пропадал", isPlayers, look)
@@ -128,8 +128,6 @@ class ButtonTest : PlayerTest() {
 
         // Плеер смахнули из шторки. Так же его закрывает и сама система, поэтому в журнале должно быть видно, почему музыка встала
         val last = state.song
-        // Время здесь бежит быстрее настоящего: с середины песня успела бы кончиться
-        Playback.seek(1_000)
         dismiss()
         check("Плеер смахнули из шторки — музыка остановилась, в журнале видно кто", !live(2.0) { state.isPlaying } && Journal.text.lines().last { it.isNotEmpty() }.contains("Стоп: "), look)
         press(PlaybackService.PLAY)

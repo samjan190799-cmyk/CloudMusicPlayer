@@ -35,6 +35,8 @@ class OtherPhone {
     private var lists = works
     private var search = works
     private var isOnline = true
+    /** В плейлистах одни и те же восемь песен, и на каждой в каталоге — пометка Explicit: фильтр песен не пропустит ни одной */
+    private var isStrict = false
 
     private val lines = mutableListOf<String>()
     private val problems = mutableListOf<String>()
@@ -81,6 +83,7 @@ class OtherPhone {
         "Радио: YouTube отказывает во всём, кроме песен" to suspend { everything(); radio("rrupop", limit = 7.0) },
         "Радио: то же и без каталогов" to suspend { everything(); deezer = silent; itunes = silent; charts = { silent }; radio("g14", limit = 7.0) },
         "Радио: интернета нет" to suspend { isOnline = false; radio("rrupop", limit = 7.0, count = 0) },
+        "Радио: всё, что нашлось, не прошло фильтр песен" to suspend { isStrict = true; radio("g14", limit = 7.0, count = 15) },
         "Радио: вчера всё работало, сегодня YouTube отказывает" to suspend {
             val before = radio("rrupop", limit = 3.0, count = 12)
             everything()
@@ -249,7 +252,7 @@ class OtherPhone {
     }
 
     private fun playlist(id: String): String = """{"contents":[${
-        videos(id, 60, isRussian(id)).joinToString { (video, title, artist) -> """{"playlistVideoRenderer":{"videoId":"$video","title":{"runs":[{"text":"$artist - $title"}]},"shortBylineText":{"runs":[{"text":"$artist"}]},"lengthText":{"simpleText":"3:20"}}}""" }
+        (if (isStrict) videos("те же", 8, isRussian(id)) else videos(id, 60, isRussian(id))).joinToString { (video, title, artist) -> """{"playlistVideoRenderer":{"videoId":"$video","title":{"runs":[{"text":"$artist - $title"}]},"shortBylineText":{"runs":[{"text":"$artist"}]},"lengthText":{"simpleText":"3:20"}}}""" }
     }]}"""
 
     private fun found(words: String): String {
@@ -267,8 +270,8 @@ class OtherPhone {
             parts.last() == "related" -> """{"data":[${List(20) { """{"id":${parts[1].toInt() * 10 + it},"name":"Artist ${parts[1].toInt() * 10 + it}"}""" }.joinToString()}]}"""
             // Подпись песни с YouTube: четыре из пяти в каталоге есть, про остальные приложение спросит у Apple — по одной
             else -> url.queryParameter("q").orEmpty().let { query ->
-                val song = shown[query].takeIf { number(query) % 5 > 0 }
-                """{"data":[${song?.let { (artist, title) -> """{"id":${number(query)},"type":"track","title":"$title","duration":200,"artist":{"id":7,"name":"$artist"},"album":{"id":1,"title":"Album"}}""" }.orEmpty()}]}"""
+                val song = shown[query].takeIf { number(query) % 5 > 0 || isStrict }
+                """{"data":[${song?.let { (artist, title) -> """{"id":${number(query)},"type":"track","title":"$title","duration":200,"explicit_lyrics":$isStrict,"artist":{"id":7,"name":"$artist"},"album":{"id":1,"title":"Album"}}""" }.orEmpty()}]}"""
             }
         }
     }

@@ -20,8 +20,8 @@ android {
         applicationId = "com.samvel.cloudmusicplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 6
-        versionName = "1.1.1"
+        versionCode = 7
+        versionName = "1.1.2"
         // День выпуска. Часы на устройстве показывают раньше — значит, сбились
         buildConfigField("long", "RELEASED", "${Instant.parse("2026-12-29T00:00:00Z").toEpochMilli()}L")
         // Адрес сервера аккаунтов — тот же, что `Account.SERVER`: его ссылки открываются в приложении

@@ -1068,7 +1068,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 } else {
                     // Разовый сбой поиска (YouTube притормозил ответы) — не обрываем радио, а идём дальше
                     self.startFailed(placeholder, reason: "YouTube не ответил на «\(placeholder.title)»") {
-                        "YouTube не ответил — проверьте интернет и нажмите ▶︎"
+                        "YouTube не отвечает на поиск. Нажмите ▶︎ через минуту или подключите другую сеть"
                     }
                 }
             }
@@ -1936,6 +1936,17 @@ class AudioPlayerManager: NSObject, ObservableObject {
                 return
             }
             if isFromYouTube, self.healSessionAndRetry(track) { return }
+            // YouTube отказал всей сети — следующая песня не поможет: играем скачанное, а нет его — ждём
+            if isFromYouTube, SoundRefusal.isWholeNetwork(YouTubeService.shared.lastExtractionFailureReason(for: track.id)) {
+                self.failedStartStreak = 0
+                if let index = self.nextOnDevice() {
+                    self.showPlaybackError(SoundRefusal.advice)
+                    self.playQueueTrack(at: index)
+                } else {
+                    self.startWaiting(for: .refusal)
+                }
+                return
+            }
 
             let isEndless = AppleSongPlayback.shared.isEndlessQueue
             let pauses = isEndless ? Self.failurePauses : Array(Self.failurePauses.prefix(3))
@@ -1988,10 +1999,24 @@ class AudioPlayerManager: NSObject, ObservableObject {
         case songs
         /// Связи с YouTube: песня та же, продолжит с места обрыва
         case network
+        /// YouTube отказал всей сети. Часто это проходит за минуту, поэтому просим ссылку на звук ещё, но не подряд
+        case refusal
+
+        var note: String {
+            switch self {
+            case .songs: return "новые песни"
+            case .network: return "связь с YouTube"
+            case .refusal: return "YouTube: отказал всей сети"
+            }
+        }
     }
     private var wait: Wait?
     private var waitTimer: Timer?
     private var waitStarted = Date()
+    /// Когда просить ссылку снова, через сколько секунд после отказа
+    private static let refusalPauses: [Double] = [15, 30, 60]
+    private var refusalTries = 0
+    private var nextTry = Date()
     /// Ждали интернета и нажали паузу — «Играть» откроет эту же песню заново
     private var reloadOnResume = false
 
@@ -1999,7 +2024,9 @@ class AudioPlayerManager: NSObject, ObservableObject {
         stopWaiting()
         wait = reason
         waitStarted = Date()
-        print("AudioPlayer: ⏳ Ждём \(reason == .songs ? "новые песни" : "связь с YouTube")")
+        refusalTries = 0
+        nextTry = Date().addingTimeInterval(Self.refusalPauses[0])
+        print("AudioPlayer: ⏳ Ждём \(reason.note)")
         loadingWatchdog?.cancel()
         cancelCrossfade()
         // Без звука iOS скоро усыпит приложение — просим ещё немного времени
@@ -2023,7 +2050,7 @@ class AudioPlayerManager: NSObject, ObservableObject {
         // Приложение могло проспать это время: включать музыку через час, когда его открыли, уже не нужно
         guard waited < 600 else {
             pauseWaiting()
-            showPlaybackError("Нет связи с YouTube — нажмите ▶︎, когда она появится")
+            showPlaybackError(reason == .refusal ? SoundRefusal.advice : "Нет связи с YouTube — нажмите ▶︎, когда она появится")
             return
         }
         switch reason {
@@ -2037,6 +2064,23 @@ class AudioPlayerManager: NSObject, ObservableObject {
                       self.wait == .network, self.currentTrack == track else { return }
                 self.loadAndPlay(track: track)
             }
+        case .refusal:
+            playbackErrorMessage = SoundRefusal.advice
+            guard Date() >= nextTry else { return }
+            refusalTries += 1
+            // Пока ответа нет, второй раз не просим
+            nextTry = .distantFuture
+            YouTubeService.shared.getAudioURL(for: track.id, urgent: true) { [weak self] url in
+                DispatchQueue.main.async {
+                    guard let self = self, self.wait == .refusal, self.currentTrack == track else { return }
+                    let isRefused = SoundRefusal.isWholeNetwork(YouTubeService.shared.lastExtractionFailureReason(for: track.id))
+                    guard url == nil, isRefused else {
+                        self.loadAndPlay(track: track)
+                        return
+                    }
+                    self.nextTry = Date().addingTimeInterval(Self.refusalPauses[min(self.refusalTries, Self.refusalPauses.count - 1)])
+                }
+            }
         }
     }
 
@@ -2048,10 +2092,10 @@ class AudioPlayerManager: NSObject, ObservableObject {
         playbackErrorMessage = nil
     }
 
-    /// Больше не ждать: «Играть» включит следующую песню, а если не было связи — эту же
+    /// Больше не ждать: «Играть» включит следующую песню, а если не было связи или YouTube отказал — эту же
     private func pauseWaiting() {
         advanceOnResume = wait == .songs
-        reloadOnResume = wait == .network
+        reloadOnResume = !advanceOnResume
         stopWaiting()
         playbackState = .paused
         isBuffering = false

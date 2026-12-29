@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 /**
  * Плеер компьютера: список, текущая песня, следующая наготове. Звук достаёт и раскодирует `Track`, отдаёт колонкам `Speaker`.
  * Ведёт себя, как ExoPlayer на Android, — от него этого ждёт `Playback`: состояние меняется сразу в вызове, а новости о нём
- * приходят в конце того же вызова. Все обращения — на главном потоке
+ * приходят в конце того же вызова. Только об ошибке плеер говорит не раньше, чем вызов закончится. Все обращения — на главном потоке
  */
 internal class SoundPlayer(output: Output) : ExoPlayer {
     /** Место в списке. Песню на нём могут переодеть, а место остаётся тем же */
@@ -94,7 +94,7 @@ internal class SoundPlayer(output: Output) : ExoPlayer {
 
     /** Из чужих потоков: одна проверка на все накопившиеся перемены */
     private val isWoken = AtomicBoolean()
-    private fun wake() { if (isWoken.compareAndSet(false, true)) scope.launch { isWoken.set(false); change { arrange() } } }
+    private fun wake() { if (isWoken.compareAndSet(false, true)) scope.launch { isWoken.set(false); change { arrange(isAnswer = true) } } }
 
     // MARK: Список
 
@@ -254,13 +254,17 @@ internal class SoundPlayer(output: Output) : ExoPlayer {
         become(STATE_ENDED)
     }
 
-    /** Привести всё в порядок после любой перемены: готов ли звук и та ли песня ждёт следующей */
-    private fun arrange() {
+    /**
+     * Привести всё в порядок после любой перемены: готов ли звук и та ли песня ждёт следующей. `isAnswer` — это весть от песни,
+     * а не вызов снаружи. Песня, которая не открылась мгновенно, иначе встала бы посреди «включить новую очередь»,
+     * и `Playback` тут же открыл бы её второй раз: одна неудача считалась бы за две. Весть о такой ошибке уже в пути
+     */
+    private fun arrange(isAnswer: Boolean = false) {
         val current = track ?: return
         if (playbackState == STATE_BUFFERING) {
             if (current.isReady) become(STATE_READY)
             // Не зазвучало ничего — это сразу ошибка. Скажи мы сначала «готово», `Playback` начал бы счёт неудач заново
-            else current.error?.let { fail(it); return }
+            else current.error?.let { if (isAnswer) fail(it); return }
         }
         val wanted = follower()?.takeIf { current.isLoaded && !pauseAtEndOfMediaItems && preloadConfiguration.targetPreloadDurationUs > 0 }
         // На повторе одной песни следующая — она же, поэтому сравниваем и то, готово ли уже что-нибудь
@@ -301,13 +305,13 @@ internal class SoundPlayer(output: Output) : ExoPlayer {
                 index = slots.indexOfFirst { it === slot }
                 place = 0
                 moved(if (isRepeat) MEDIA_ITEM_TRANSITION_REASON_REPEAT else MEDIA_ITEM_TRANSITION_REASON_AUTO)
-                arrange()
+                arrange(isAnswer = true)
             }
             is Speaker.Event.Starved -> if (event.track === current) {
                 place = currentPosition
                 current.wanted = Track.AFTER_PAUSE
                 become(STATE_BUFFERING)
-                arrange()
+                arrange(isAnswer = true)
             }
             is Speaker.Event.Ended -> if (event.track === current) {
                 // Эфир сам не кончается: `Playback` по этой причине подключается к станции заново

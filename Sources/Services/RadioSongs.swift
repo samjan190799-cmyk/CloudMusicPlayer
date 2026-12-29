@@ -11,6 +11,20 @@ enum RadioSongs {
                          durationSeconds: video.duration, artworkTemplate: video.thumbnailUrl)
     }
 
+    /// Песня, ролик которой известен заранее
+    static func song(videoID: String, title: String, artist: String, seconds: Int, isExplicit: Bool? = nil) -> AppleSong {
+        AppleSong(id: prefix + videoID, title: title, artist: artist, album: nil, durationSeconds: seconds,
+                  artworkTemplate: "https://img.youtube.com/vi/\(videoID)/hqdefault.jpg", isExplicit: isExplicit)
+    }
+
+    /// Ролик песни, которую выбрал YouTube, — он записан в её id. nil — песня из каталога
+    static func video(of song: AppleSong) -> YouTubeTrack? {
+        guard song.id.hasPrefix(prefix) else { return nil }
+        let id = String(song.id.dropFirst(prefix.count))
+        return YouTubeTrack(id: id, title: song.title, uploader: song.artist, duration: song.durationSeconds,
+                            thumbnailUrl: song.artworkTemplate ?? "https://img.youtube.com/vi/\(id)/hqdefault.jpg")
+    }
+
     /// Звук песни — сам ролик, искать пару не нужно (`AppleSongPlayback.preset`); подписи — из Apple Music, если нашлись
     static func track(for song: AppleSong, video: YouTubeTrack) -> YouTubeTrack {
         YouTubeTrack(id: video.id, title: song.title, uploader: song.artist, duration: video.duration,
@@ -83,6 +97,7 @@ enum RadioSongs {
     /// Та же песня в Apple Music: обложка, точное название и пометка Explicit. nil — не нашлась или Apple Music не ответил
     static func appleMatch(for song: AppleSong) async -> AppleSong? {
         guard let results = await withDeadline(4, { try? await AppleCatalog.search("\(song.artist) \(song.title)", limit: 5) }) else { return nil }
+        AppleAnswers.note(isAnswered: true, askedAt: Date())
         // Бывает и «Название - Исполнитель»
         return results.songs.first { matches($0, title: song.title, artist: song.artist) }
             ?? results.songs.first { matches($0, title: song.artist, artist: song.title) }

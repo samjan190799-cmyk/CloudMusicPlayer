@@ -159,6 +159,13 @@ class YouTubeService: ObservableObject {
         cacheLock.withLock { extractionFailureReasons[videoId] }
     }
 
+    func noteRefusal(_ reason: String, for videoId: String) {
+        cacheLock.withLock {
+            if extractionFailureReasons.count > 200 { extractionFailureReasons.removeAll() }
+            extractionFailureReasons[videoId] = reason
+        }
+    }
+
     /// Понятное пользователю объяснение, почему трек не удалось получить
     static let visitorDataKey = "com.samvel.cloudmusicplayer.visitorData"
 
@@ -174,7 +181,10 @@ class YouTubeService: ObservableObject {
 
     func userFacingFailureMessage(for videoId: String) -> String {
         let reason = lastExtractionFailureReason(for: videoId) ?? ""
-        let restricted = ["LOGIN_REQUIRED", "not a bot", "1 МБ", "AGE", "UNPLAYABLE", "ERROR"]
+        if SoundRefusal.isWholeNetwork(reason) { return SoundRefusal.advice }
+        if reason.hasPrefix("AGE") { return "YouTube отдаёт эту песню только после входа. Найдите в поиске другую её версию" }
+        if reason.hasPrefix("PRIVATE") { return "Автор закрыл ролик с этой песней. Найдите в поиске другую её версию" }
+        let restricted = ["1 МБ", "UNPLAYABLE", "ERROR"]
         if restricted.contains(where: { reason.localizedCaseInsensitiveContains($0) }) {
             return "YouTube ограничил доступ к этому видео. Найдите песню в разделе «Песни» — там другая версия"
         }
@@ -497,18 +507,18 @@ class YouTubeService: ObservableObject {
             guard status == 200,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 print("YouTubeService: InnerTube \(client.name) HTTP \(status) для \(videoId)")
+                if status > 200 { noteRefusal("HTTP \(status)", for: videoId) }
                 return nil
             }
 
             let playability = root["playabilityStatus"] as? [String: Any]
-            let playabilityStatus = playability?["status"] as? String ?? "?"
-            guard playabilityStatus == "OK" else {
-                let reason = playability?["reason"] as? String ?? ""
-                print("YouTubeService: InnerTube \(client.name) → \(playabilityStatus) \(reason) для \(videoId)")
-                cacheLock.withLock { extractionFailureReasons[videoId] = "\(playabilityStatus): \(reason)" }
+            if let reason = SoundRefusal.reason(status: playability?["status"] as? String, text: playability?["reason"] as? String,
+                                                hasAgeGate: playability?["desktopLegacyAgeGateReason"] != nil) {
+                print("YouTubeService: InnerTube \(client.name) → \(reason) для \(videoId)")
+                noteRefusal(reason, for: videoId)
                 // «Подтвердите, что вы не бот» с нашим идентификатором посетителя: YouTube мог пометить
                 // именно его (тогда смена сети не помогает) — дальше обходимся без него
-                if playabilityStatus == "LOGIN_REQUIRED", sentVisitor != nil {
+                if reason.hasPrefix("LOGIN_REQUIRED"), sentVisitor != nil {
                     UserDefaults.standard.removeObject(forKey: Self.visitorDataKey)
                     print("YouTubeService: сбросили visitorData после LOGIN_REQUIRED")
                 }
@@ -1264,6 +1274,8 @@ class YouTubeService: ObservableObject {
     private func resolveStreamURL(for videoId: String) async -> URL? {
         let started = Date()
         func elapsed() -> String { String(format: "%.1f", Date().timeIntervalSince(started)) }
+        // Прошлый отказ мог быть из-за сети, которой уже нет
+        cacheLock.withLock { _ = extractionFailureReasons.removeValue(forKey: videoId) }
 
         if let url = await YouTubeLinks.shared.audioURL(for: videoId, timeout: 14) {
             print("YouTubeService: ⚡ ссылка через запомненную программу за \(elapsed()) с: \(videoId)")
@@ -1298,6 +1310,11 @@ class YouTubeService: ObservableObject {
                 }
             }
         }
+        // На старом iPhone программа плеера ещё разбирается, а YouTubeKit начал бы ту же работу заново — дождёмся её
+        if await YouTubeLinks.shared.isPreparing, let url = await YouTubeLinks.shared.audioURL(for: videoId, timeout: 30) {
+            noteResolve(videoId, started, "запомненная программа, со второго раза")
+            return url
+        }
         if let url = await extractAudioURL(for: videoId, timeout: 20) {
             print("YouTubeService: ✅ Аудио URL через YouTubeKit: \(videoId) (⏱ \(elapsed()) с)")
             var path = "YouTubeKit (быстрый путь на паузе)"
@@ -1320,18 +1337,25 @@ class YouTubeService: ObservableObject {
         return url
     }
 
-    /// Ищет ту же песню в каталоге YouTube Music (совпадение по длительности) и берёт её поток
+    /// Ищет ту же песню в каталоге YouTube Music (совпадение по длительности) и берёт её поток.
+    /// Где YouTube Music на поиск не отвечает — в обычном YouTube
     private func alternateUploadURL(for videoId: String) async -> URL? {
-        guard let original = cacheLock.withLock({ knownTracks[videoId] }) else { return nil }
+        guard !SoundRefusal.isWholeNetwork(lastExtractionFailureReason(for: videoId)),
+              let original = cacheLock.withLock({ knownTracks[videoId] }) else { return nil }
 
         let query = Self.songSearchQuery(title: original.title, artist: original.uploader)
-        guard !query.isEmpty, let result = await searchMusicSongs(query: query) else { return nil }
-
-        let tolerance = max(8, original.duration / 20)
-        let candidates = result.tracks
-            .filter { $0.id != videoId }
-            .filter { original.duration <= 0 || abs($0.duration - original.duration) <= tolerance }
-            .prefix(2)
+        guard !query.isEmpty else { return nil }
+        var candidates: [YouTubeTrack] = []
+        if !isMusicSearchUnavailable, let result = await searchMusicSongs(query: query) {
+            let tolerance = max(8, original.duration / 20)
+            candidates = Array(result.tracks
+                .filter { $0.id != videoId }
+                .filter { original.duration <= 0 || abs($0.duration - original.duration) <= tolerance }
+                .prefix(2))
+        }
+        if candidates.isEmpty, let videos = await YouTubeChannelAPI.searchVideos(query: query) {
+            candidates = [AppleSongPlayback.sameSong(as: original, in: videos.filter { $0.id != videoId })].compactMap { $0 }
+        }
 
         for candidate in candidates {
             if let url = await resolveStreamURL(for: candidate.id) {

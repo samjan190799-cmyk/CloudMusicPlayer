@@ -12,6 +12,18 @@ struct RadioMemory: Codable {
         }
     }
 
+    /// Песня, которой станция ещё не включала: ролик известен, искать её не нужно
+    struct Spare: Codable {
+        let videoID: String
+        let title: String
+        let artist: String
+        let seconds: Int
+
+        var song: AppleSong {
+            RadioSongs.song(videoID: videoID, title: title, artist: artist, seconds: seconds)
+        }
+    }
+
     /// Звучавшее (id песен и «исполнитель|название»), свежее в конце: не повторяется, пока есть новое
     var heard: [String] = []
     /// Песни с пометкой Explicit: при включённом фильтре их не нужно проверять в Apple Music каждый раз
@@ -23,6 +35,8 @@ struct RadioMemory: Codable {
     var scores: [String: Int] = [:]
     /// По каким правилам подбирали песни (`RadioGuard.version`)
     var rules: Int? = nil
+    /// Что не успело прозвучать: с этих песен станция начнёт, если в следующий раз YouTube ничего не откроет
+    var next: [Spare]? = nil
 }
 
 /// План радио: какая песня следующая. Только расчёт — без сети, файлов и плеера, поэтому проверяется отдельно.
@@ -127,6 +141,18 @@ struct RadioMix {
     /// Вокруг «похожего» не ищем: за сотню песен станция ушла бы в другой жанр
     var stationSongs: [AppleSong] {
         sources.filter { $0.kind == .station && weight(of: $0) > 0 }.flatMap { $0.items.map { $0.song } }
+    }
+
+    /// Песни, которые не успели прозвучать, — по одной от исполнителя, из разных источников
+    func spare(_ count: Int) -> [RadioMemory.Spare] {
+        var artists = Set<String>()
+        var result: [RadioMemory.Spare] = []
+        for item in sources.filter({ weight(of: $0) > 0 }).flatMap({ $0.items }).shuffled() where result.count < count {
+            guard let video = RadioSongs.video(of: item.song), !item.marks.contains(where: { dropped.contains($0) || heardAt[$0] != nil }),
+                  artists.insert(item.artist).inserted else { continue }
+            result.append(.init(videoID: video.id, title: item.song.title, artist: item.song.artist, seconds: item.song.durationSeconds))
+        }
+        return result
     }
 
     // MARK: Что с песней

@@ -19,7 +19,7 @@ java {
 }
 
 /** Версия для компьютера — та же, что у Android: функции у них общие. День выпуска нужен проверке часов: `Core.released` */
-version = "1.1.1"
+version = "1.1.2"
 val day = LocalDate.of(2026, 12, 29).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
 /** Значки и шрифты — те же файлы, что у Android-версии. Числа-имена (`R.drawable.…`) и `BuildConfig` там раздаёт Android, а здесь — эта задача */

@@ -54,7 +54,17 @@ abstract class PlayerCases {
     protected open fun everyMoment() = Unit
     /** Что приложение сказало человеку последним */
     protected open val said: String get() = Messages.current.value?.text.orEmpty()
-    protected fun isSounding(seconds: Double = 15.0): Boolean { val from = Playback.position; return live(seconds) { state.isPlaying && !state.isLoading && Playback.position > from + 500 } }
+    protected fun isSounding(seconds: Double = 15.0): Boolean {
+        val from = Playback.position
+        // Первая песня: программа только запустилась, и занятой машине нужно больше времени
+        val patience = if (isCold) maxOf(seconds, 60.0) else seconds
+        isCold = false
+        return live(patience) { state.isPlaying && !state.isLoading && Playback.position > from + 500 }
+    }
+    private companion object { var isCold = true }
+
+    /** Время здесь бежит быстрее настоящего, и песня может кончиться посреди проверки. Где важно, какая играет, она пусть повторяется */
+    protected fun repeatOne() { Playback.changeRepeat(); Playback.changeRepeat() }
 
     @Before
     fun start() {
@@ -115,6 +125,8 @@ abstract class PlayerCases {
         stand.isRefused = true
         Playback.play(strict, 0)
         check("YouTube отказал — ждём на той же песне и говорим почему", live(5.0) { state.waiting == Waiting.YouTube } && state.song == strict[0] && state.problem == null && "другую сеть" in said, "$now; $said")
+        // Песня сменилась посреди другой, отказ пришёл мгновенно: он не должен посчитаться дважды — иначе ждали бы вдвое дольше
+        check("Один отказ — одна неудача", Journal.text.lines().count { "«deny 1»" in it } == 1, Journal.text.lines().filter { "«deny 1»" in it }.joinToString(" | "))
         stand.isRefused = false
         check("Отказ прошёл — та же песня играет сама", live(20.0) { state.isPlaying && !state.isLoading && Playback.position > 500 } && state.song == strict[0])
         stand.isRefused = true

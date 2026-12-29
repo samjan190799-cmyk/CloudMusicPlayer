@@ -104,16 +104,35 @@ enum YouTubeChannelAPI {
 
     // MARK: Похожее на песню
 
-    /// «Микс» YouTube — чем он сам продолжил бы эту песню (около 25 роликов, первым — она)
+    /// Чем сам YouTube продолжил бы эту песню: его «микс» (около 25 роликов, первым — она), а если «миксы» закрыты —
+    /// то, что он показывает рядом с роликом. В части стран «микс» приходит пустым, а бывает, что отвечает отказом
     static func mix(videoID: String) async -> [YouTubeTrack]? {
-        guard let root = await post(path: "next", payload: ["videoId": videoID, "playlistId": "RD" + videoID]) else { return nil }
-        var videos: [YouTubeTrack] = []
-        walk(root) { dict in
-            guard let renderer = dict["playlistPanelVideoRenderer"] as? [String: Any] else { return false }
-            if let track = video(from: renderer, fallbackUploader: "") { videos.append(track) }
-            return true
+        if Date() >= mixLock.withLock({ mixOpensAt }) {
+            let (status, root) = await answer(path: "next", payload: ["videoId": videoID, "playlistId": "RD" + videoID])
+            if let root = root {
+                var videos: [YouTubeTrack] = []
+                walk(root) { dict in
+                    guard let renderer = dict["playlistPanelVideoRenderer"] as? [String: Any] else { return false }
+                    if let track = video(from: renderer, fallbackUploader: "") { videos.append(track) }
+                    return true
+                }
+                return videos.isEmpty ? beside(root) : videos
+            }
+            // Ответа не было совсем — второй вопрос не поможет
+            guard status != 0 else { return nil }
+            // Отказ приходит не сразу, поэтому три минуты «миксы» не спрашиваем
+            mixLock.withLock { mixOpensAt = Date().addingTimeInterval(180) }
         }
-        return videos
+        return await post(path: "next", payload: ["videoId": videoID]).map(beside)
+    }
+
+    private static let mixLock = NSLock()
+    private static var mixOpensAt = Date.distantPast
+
+    /// Ролики, которые YouTube показывает рядом с этим
+    private static func beside(_ root: [String: Any]) -> [YouTubeTrack] {
+        let columns = (root["contents"] as? [String: Any])?["twoColumnWatchNextResults"] as? [String: Any]
+        return collect(root: columns?["secondaryResults"] as? [String: Any] ?? [:], fallbackUploader: "").videos
     }
 
     // MARK: По вставленной ссылке

@@ -131,7 +131,7 @@ final class AppSelfTest: ObservableObject {
             await repeatOneCheck()
             historyCheck(songs)
             notesCheck(songs[0])
-            if #available(iOS 17.0, *) { await quickButtonsCheck(Array(songs.prefix(4)), full: full) }
+            if #available(iOS 17.0, *) { await quickButtonsCheck(Array(songs.prefix(4)), full: full, hasSound: fromYouTube) }
             if full {
                 favoritesCheck(songs[0])
                 playlistCheck(songs[0])
@@ -154,7 +154,7 @@ final class AppSelfTest: ObservableObject {
         await coversCheck()
         stage = "Песни Apple Music"
         await appleMatchCheck()
-        await genreRadioCheck()
+        await genreRadioCheck(hasSound: youTubeWorks)
         if full { regionCheck() }
 
         // Конец: тишина и всё как было
@@ -621,7 +621,7 @@ final class AppSelfTest: ObservableObject {
     /// Кнопки Пункта управления и кнопка действия: выполняем те же команды, что iOS по нажатию.
     /// ♥, 👎 и волна меняют данные — они только в полном прогоне; экраны проверяет фототур
     @available(iOS 17.0, *)
-    private func quickButtonsCheck(_ songs: [PlayerTrack], full: Bool) async {
+    private func quickButtonsCheck(_ songs: [PlayerTrack], full: Bool, hasSound: Bool) async {
         stage = "Быстрые кнопки"
         player.play(track: songs[0], in: songs)
         guard await waitFor(30, { self.player.playbackState == .playing }) else {
@@ -661,10 +661,17 @@ final class AppSelfTest: ObservableObject {
         if !wasFavorite, favorites.isTrackFavorite(trackId: song.id) { favorites.toggleFavorite(track: song.toPlaylistTrack()) }
 
         _ = try? await PlayMyWaveIntent().perform()
+        let count = MyWave.shared.isActive ? player.upNext.count : 0
+        guard hasSound else {
+            // Звука YouTube этой сети не даёт, но собраться волна должна в любой сети
+            check(count >= 8, "Быстрые кнопки: «Моя волна»", "песен впереди \(count); звук не проверен — YouTube не отдаёт его этой сети")
+            player.play(track: songs[0], in: songs)
+            return
+        }
         let waves = player.playbackState == .playing
         _ = try? await PlayMyWaveIntent().perform()
-        check(waves && player.playbackState == .paused, "Быстрые кнопки: «Моя волна»",
-              "\(AppleCatalog.isAvailable ? "волна" : "«Микс дня», Apple Music не подключён"): играет \(waves), второе нажатие — пауза: \(player.playbackState == .paused)")
+        check(count >= 8 && waves && player.playbackState == .paused, "Быстрые кнопки: «Моя волна»",
+              "играет: \(waves), песен впереди \(count), второе нажатие — пауза: \(player.playbackState == .paused)")
     }
 
     /// Нажатие кнопки заканчивается записью для виджета — та же песня уже должна лежать в общей памяти
@@ -814,11 +821,14 @@ final class AppSelfTest: ObservableObject {
         }
     }
 
-    /// «Радио по жанру» (песни Apple Music, звук с YouTube): 8 песен подряд — как его обычно слушают.
-    /// Через одну — «вперёд» и естественный конец песни; радио само подбирает звук и дописывает новые песни
-    private func genreRadioCheck() async {
-        guard AppleCatalog.isAvailable else {
-            record("Радио по жанру", .warning, "не проверено — Apple Music не подключён")
+    /// «Радио по жанру»: 8 песен подряд — как его обычно слушают. Через одну — «вперёд» и естественный конец песни;
+    /// радио само подбирает и дописывает новые песни
+    private func genreRadioCheck(hasSound: Bool) async {
+        // С этими песнями станция начинается в любой сети, поэтому они должны лежать в самом приложении
+        let poor = (RadioStation.genres + RadioStation.moods).filter { RadioStarters.songs(for: $0.id).count < 20 }
+        check(poor.isEmpty, "Радио: запас песен", poor.isEmpty ? "есть у всех станций" : "мало песен: " + poor.map { $0.title }.joined(separator: ", "))
+        guard hasSound else {
+            record("Радио по жанру", .warning, "не проверено — YouTube не отдаёт звук этой сети")
             return
         }
         guard let station = RadioPlayer.shared.genres.first else {

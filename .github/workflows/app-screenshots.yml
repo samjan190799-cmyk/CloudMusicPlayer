@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/Build/Products/Release-iphonesimulator/CloudMusicPlayer.app
-          key: app-controls-Release-${{ hashFiles('Sources/**', 'project.yml') }}
+          key: app-controls-Release-${{ hashFiles('Sources/**', 'project.yml', 'android/core/src/main/resources/radio/starters.txt') }}
           lookup-only: true
 
   app:
@@ -159,7 +159,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/Build/Products/${{ env.BUILD_KIND }}-iphonesimulator/CloudMusicPlayer.app
-          key: ${{ needs.ready.outputs.key || format('app-{0}-{1}-{2}', inputs.what, env.BUILD_KIND, hashFiles('Sources/**', 'project.yml')) }}
+          key: ${{ needs.ready.outputs.key || format('app-{0}-{1}-{2}', inputs.what, env.BUILD_KIND, hashFiles('Sources/**', 'project.yml', 'android/core/src/main/resources/radio/starters.txt')) }}
 
       - name: Build for Simulator
         id: build

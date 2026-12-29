@@ -265,13 +265,16 @@ object Catalog {
     /** Популярное: чарт своей страны, а если Apple его не ведёт — российский или американский */
     suspend fun popular(): List<Song> = listOf(Apple.country, "ru", "us").distinct().firstNotNullOfOrNull { Apple.chart(it)?.ifEmpty { null } }.orEmpty()
 
-    /** Обложка, альбом и правильная подпись для ролика YouTube: та же песня в каталоге */
-    suspend fun caption(song: Song): Song? {
+    /**
+     * Обложка, альбом и правильная подпись для ролика YouTube: та же песня в каталоге.
+     * `isQuick` — второй каталог не спрашиваем: он отвечает дольше и часто просит подождать
+     */
+    suspend fun caption(song: Song, isQuick: Boolean = false): Song? {
         val query = "${SongText.primaryArtist(song.artist)} ${SongText.cleanTitle(song.title)}"
         val key = song.key
         // Русских новинок в Deezer может не быть — тогда спрашиваем Apple: он отвечает реже, зато знает и жанр
         val match = Deezer.songs(query, 8)?.firstOrNull { isSame(song, it, key) }
-            ?: (if (Apple.isOpen) Apple.songs(query, 8)?.firstOrNull { isSame(song, it, key) } else null) ?: return null
+            ?: (if (!isQuick && Apple.isOpen) Apple.songs(query, 8)?.firstOrNull { isSame(song, it, key) } else null) ?: return null
         // В Deezer русские песни бывают записаны латиницей («Nebesnye rozy») — тогда оставляем подпись ролика
         return song.copy(
             title = if (isCyrillic(song.title) && !isCyrillic(match.title)) SongText.cleanTitle(song.title) else match.title,

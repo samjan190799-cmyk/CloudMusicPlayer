@@ -59,6 +59,7 @@ class CheckTest : PlayerTest() {
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, 7, 0)
         // Право на звук не дали — песня всё равно играет
         shadowOf(audio).setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        repeatOne()
         Playback.play(songs, 1)
         check("Система не дала права на звук — песня играет", isSounding() && state.song == songs[1], "$now; ${Journal.text.lines().takeLast(4).joinToString(" | ")}")
         Playback.pause()
@@ -75,7 +76,6 @@ class CheckTest : PlayerTest() {
         check("Право на звук вернулось — играет", isSounding())
         val good = run()
         check("Всё хорошо — все шаги зелёные", report.isGood && "Песня 1" in good, good)
-        // Время здесь идёт быстрее: песня могла и смениться, но молчать музыка не должна
         check("Музыка после проверки играет дальше", isSounding())
         check("Второй раз — программа плеера уже готова", "готово;" in run())
         closed = setOf("поиск YouTube", "похожее с YouTube")

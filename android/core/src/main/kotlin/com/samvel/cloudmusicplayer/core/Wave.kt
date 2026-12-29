@@ -95,9 +95,10 @@ class Wave(private val deck: Deck, private val scope: CoroutineScope, private va
         val seeds = pickSeeds(taste.seeds)
         // Немного исполнителей — чтобы музыка началась быстро
         val search = scope.async { withDeadline(40_000) { batch(style, seeds.take(5), taste, 24) }.orEmpty() }
-        var songs = withDeadline(7_000) { search.await() }.orEmpty()
+        var songs = withDeadline(startPatience) { search.await() }.orEmpty()
         // Каталоги молчат или отвечают слишком долго: начинаем с того, что под рукой, а найденное встанет следом
         val isStock = songs.size < 8
+        startPatience = if (isStock) 3_000 else 7_000
         if (isStock) songs = (songs + stock(style, taste, 24)).distinctBy { it.key }
         pool = songs.drop(12)
         queued.clear()
@@ -245,6 +246,8 @@ class Wave(private val deck: Deck, private val scope: CoroutineScope, private va
 
     companion object {
         const val CONTEXT = "wave"
+        /** Сколько ждать каталоги, прежде чем начать с запаса. Промолчали — в следующий раз ждём меньше */
+        private var startPatience = 7_000L
         private const val RECENT = "myWaveRecent"
 
         private fun recent(): List<String> = Core.prefs.get(RECENT)?.lines()?.filter { it.isNotEmpty() }.orEmpty()

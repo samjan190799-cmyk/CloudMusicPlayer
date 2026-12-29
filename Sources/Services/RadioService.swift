@@ -173,6 +173,7 @@ final class RadioPlayer: ObservableObject, EndlessSource {
         guard loadingStationID != station.id else { return }
         loadingStationID = station.id
         HapticManager.shared.triggerImpact(style: .medium)
+        starting?.close()
         let session = RadioSession(station: station)
         starting = session
         let queueNumber = AudioPlayerManager.shared.queueNumber

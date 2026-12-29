@@ -21,6 +21,9 @@ targets:
           - Widget/CloudBars.ttf
           - Widget/Info.plist
           - Widget/Widget.entitlements
+      # Запас песен станций: один список на iPhone, Android и компьютер
+      - path: android/core/src/main/resources/radio/starters.txt
+        buildPhase: resources
     dependencies:
       - package: YouTubeKit
       - target: CloudMusicPlayerWidget

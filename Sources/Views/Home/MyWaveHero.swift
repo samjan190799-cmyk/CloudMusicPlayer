@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// «Моя волна» на главной: большая карточка с живыми волнами и выбор характера.
-/// Без Apple Music карточка запускает «Микс дня» из медиатеки.
+/// «Моя волна» на главной: большая карточка с живыми волнами и выбор характера. Рядом — «Микс дня» из медиатеки
 struct MyWaveHero: View {
     /// Запустить «Микс дня» (медиатека, избранное, история)
     let playDailyMix: () -> Void
@@ -9,12 +8,11 @@ struct MyWaveHero: View {
     @ObservedObject private var wave = MyWave.shared
     @ObservedObject private var playback = AppleSongPlayback.shared
     @ObservedObject private var status = PlaybackStatus.shared
-    @ObservedObject private var access = AppleMusicAccess.shared
     @ObservedObject private var appleInfo = NowPlayingAppleInfo.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isActive: Bool {
-        access.isAuthorized && wave.isActive
+        wave.isActive
     }
 
     private var isPlaying: Bool {
@@ -22,9 +20,6 @@ struct MyWaveHero: View {
     }
 
     private var subtitle: String {
-        guard access.isAuthorized else {
-            return "Подключите Apple Music — волна станет бесконечной"
-        }
         if wave.isLoading { return "Настраиваем волну под вас…" }
         if isActive, let track = AudioPlayerManager.shared.currentTrack {
             let shown = appleInfo.display(for: track)
@@ -36,7 +31,7 @@ struct MyWaveHero: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button(action: tap) {
+            Button(action: wave.toggle) {
                 card
             }
             .buttonStyle(PressableButtonStyle(scale: 0.98))
@@ -46,33 +41,23 @@ struct MyWaveHero: View {
             }
             .accessibilityElement(children: .contain)
 
-            if access.isAuthorized {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(WaveStyle.allCases) { item in
-                            ChipButton(title: item.title, isSelected: wave.style == item) {
-                                wave.select(item)
-                            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(WaveStyle.allCases) { item in
+                        ChipButton(title: item.title, isSelected: wave.style == item) {
+                            wave.select(item)
                         }
                     }
-                    .padding(.vertical, 2)
                 }
+                .padding(.vertical, 2)
             }
         }
         .padding(.horizontal, Metrics.screenPadding)
-        .task(id: "\(wave.style.rawValue) \(access.isAuthorized)") {
+        .task(id: wave.style.rawValue) {
             // Главная сначала спокойно откроется
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             if !Task.isCancelled { await wave.prepare() }
         }
-    }
-
-    private func tap() {
-        guard access.isAuthorized else {
-            playDailyMix()
-            return
-        }
-        wave.toggle()
     }
 
     private var card: some View {

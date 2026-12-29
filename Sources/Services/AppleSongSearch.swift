@@ -1,6 +1,7 @@
 import Foundation
 
-/// Поиск в Apple Music по названию и исполнителю — для ассистента, волны и списков из Яндекс Музыки.
+/// Поиск по названию и исполнителю — для ассистента, волны и списков из Яндекс Музыки: в Apple Music, а без доступа к нему
+/// (или когда он молчит) — в открытых каталогах.
 /// Другую песню с похожим названием не берём: честное «не нашлась» лучше, чем не та песня
 enum AppleSongSearch {
     enum Outcome {
@@ -13,22 +14,32 @@ enum AppleSongSearch {
 
     /// `isThorough` — нужна именно эта песня: пробуем и другие написания, а после сбоя спрашиваем ещё раз
     static func find(title: String, artist: String, isThorough: Bool) async -> Outcome {
+        guard AppleAnswers.isOpen else { return await OpenCatalog.shared.find(title: title, artist: artist) }
+        let started = Date()
         var asked = Set<String>()
         // Похожая, но не точно та: остаётся, если по другим написаниям точной не найдётся
         var similar: AppleSong? = nil
         for term in terms(title: title, artist: artist, isThorough: isThorough) {
             guard asked.insert(term.lowercased()).inserted, !Task.isCancelled else { continue }
-            var answer = try? await AppleCatalog.search(term, limit: 8)
+            var answer = await search(term)
             if answer == nil, isThorough {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
-                answer = try? await AppleCatalog.search(term, limit: 8)
+                answer = await search(term)
             }
-            guard let songs = answer?.songs else { return similar.map(Outcome.found) ?? .noAnswer }
+            AppleAnswers.note(isAnswered: answer != nil, askedAt: started)
+            guard let songs = answer?.songs else {
+                if let similar = similar { return .found(similar) }
+                return await OpenCatalog.shared.find(title: title, artist: artist)
+            }
             guard let (song, isExact) = best(in: songs, title: title, artist: artist) else { continue }
             if isExact || !isThorough { return .found(song) }
             similar = similar ?? song
         }
         return similar.map(Outcome.found) ?? .notFound
+    }
+
+    private static func search(_ term: String) async -> AppleSearchResults? {
+        await withDeadline(8) { try? await AppleCatalog.search(term, limit: 8) }
     }
 
     private static func terms(title: String, artist: String, isThorough: Bool) -> [String] {

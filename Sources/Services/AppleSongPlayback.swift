@@ -175,6 +175,7 @@ final class AppleSongPlayback: ObservableObject {
     /// После ♥ и 👎: вместо песен, которые ещё не звучали, — новые
     func replaceUpcoming(with songs: [AppleSong], context: String) {
         guard isPlaying(context: context) else { return }
+        adoptOwn(songs)
         let replaced = Set((upcomingSongs + songs).map { $0.id })
         let current = AudioPlayerManager.shared.currentTrack.flatMap { playingSong(forTrackID: $0.id) }
         playingList = playingList.filter { !replaced.contains($0.id) || $0.id == current?.id } + songs.filter { $0.id != current?.id }
@@ -278,12 +279,14 @@ final class AppleSongPlayback: ObservableObject {
     }
 
     /// Запустить бесконечный список (радио, волна) с первой песни, для которой нашлась пара:
-    /// песня, которой нет на YouTube, не должна обрывать запуск. `completion(true)` — музыка пошла
-    func playFirstAvailable(_ songs: [AppleSong], context: String?, completion: @escaping (Bool) -> Void = { _ in }) {
+    /// песня, которой нет на YouTube, не должна обрывать запуск. `spare` — песни с уже известным звуком: с них начнём,
+    /// если поиск YouTube молчит. `completion(true)` — музыка пошла
+    func playFirstAvailable(_ songs: [AppleSong], context: String?, spare: [AppleSong] = [], completion: @escaping (Bool) -> Void = { _ in }) {
         guard !songs.isEmpty else {
             completion(false)
             return
         }
+        adoptOwn(songs)
         if let ready = songs.prefix(3).firstIndex(where: { resolved[$0.id] != nil }) {
             play(songs, at: ready, context: context)
             completion(true)
@@ -295,7 +298,24 @@ final class AppleSongPlayback: ObservableObject {
             var reachable = false
             for (index, song) in songs.prefix(6).enumerated() {
                 guard let self = self else { return }
-                let outcome = await self.resolveDetailed(song)
+                let search = Task { await self.resolveDetailed(song) }
+                if !spare.isEmpty {
+                    let quick = await withDeadline(8) { await search.value }
+                    guard quick?.reachable == true else {
+                        await MainActor.run {
+                            guard self.startToken == token else {
+                                completion(false)
+                                return
+                            }
+                            self.play(spare + songs, at: 0, context: context)
+                            completion(true)
+                        }
+                        // Отказ, а не долгий ответ: остальные песни списка звука тоже не найдут
+                        if quick != nil { await Self.pauseBackground() }
+                        return
+                    }
+                }
+                let outcome = await search.value
                 reachable = reachable || outcome.reachable
                 guard outcome.track != nil else { continue }
                 await MainActor.run {
@@ -597,9 +617,18 @@ final class AppleSongPlayback: ObservableObject {
         return placeholderLock.withLock { ownTracks[String(songID.dropFirst(Self.ownPrefix.count))] }
     }
 
-    /// Найти записи для песен «own:» в медиатеке и плейлистах. Не нашлось (песню удалили, она была в облаке) —
-    /// её поищут на YouTube по названию, как любую другую. Только главный поток
+    /// Песни, звук которых искать не нужно: у выбранных YouTube («yt:») ролик записан в id, а записи для «own:» — в медиатеке
+    /// и плейлистах. Не нашлось (песню удалили, она была в облаке) — её поищут на YouTube по названию, как любую другую.
+    /// Только главный поток
     func adoptOwn(_ songs: [AppleSong]) {
+        var chosen: [String: YouTubeTrack] = [:]
+        for song in songs where resolved[song.id] == nil {
+            guard let video = RadioSongs.video(of: song) else { continue }
+            chosen[song.id] = RadioSongs.track(for: song, video: video)
+            YouTubeService.shared.rememberTrack(video)
+        }
+        if !chosen.isEmpty { resolved.merge(chosen) { known, _ in known } }
+
         let wanted = songs.filter { Self.isOwn($0.id) && resolved[$0.id] == nil }
         guard !wanted.isEmpty else { return }
         var tracks: [String: PlayerTrack] = [:]
@@ -799,6 +828,7 @@ final class AppleSongPlayback: ObservableObject {
         let ahead = Set(upcomingSongs.map { $0.id } + [current?.id].compactMap { $0 })
         let fresh = songs.filter { !ahead.contains($0.id) }
         guard !fresh.isEmpty else { return }
+        adoptOwn(fresh)
         let ids = Set(fresh.map { $0.id })
         playingList.removeAll { ids.contains($0.id) }
         playingList.append(contentsOf: fresh)
@@ -878,17 +908,31 @@ final class AppleSongPlayback: ObservableObject {
         playingTask = resolveTask(for: pending) { [weak self] in self?.refreshUpNext() }
     }
 
-    /// После сбоев запросов фоновый поиск отдыхает: много запросов подряд YouTube принимает за бота
-    private static var backgroundPausedUntil: Date? = nil
+    /// После сбоев запросов фоновый поиск отдыхает: много запросов подряд YouTube принимает за бота.
+    /// `isRefusal` — связь есть, а на поиск YouTube не отвечает
+    private static var backgroundPause: (until: Date, isRefusal: Bool)? = nil
     private static let pauseLock = NSLock()
 
-    private static var isBackgroundPaused: Bool {
-        pauseLock.withLock { (backgroundPausedUntil ?? .distantPast) > Date() }
+    private static var currentPause: (until: Date, isRefusal: Bool)? {
+        pauseLock.withLock { backgroundPause.flatMap { $0.until > Date() ? $0 : nil } }
     }
 
-    private static func pauseBackground() {
-        pauseLock.withLock { backgroundPausedUntil = Date().addingTimeInterval(600) }
-        print("AppleSongPlayback: фоновый поиск пар на YouTube приостановлен на 10 минут (сбои запросов)")
+    private static var isBackgroundPaused: Bool {
+        currentPause != nil
+    }
+
+    /// YouTube не отвечает на поиск: звук найдётся только у песен, ролик которых уже известен
+    var isSearchSilent: Bool {
+        Self.currentPause?.isRefusal ?? false
+    }
+
+    private static func pauseBackground() async {
+        // Пропал интернет — поиск ни при чём, долго отдыхать незачем
+        let isRefusal = await NetworkCheck.isYouTubeReachable()
+        pauseLock.withLock { backgroundPause = (Date().addingTimeInterval(isRefusal ? 600 : 30), isRefusal) }
+        print("AppleSongPlayback: фоновый поиск пар на YouTube приостановлен (\(isRefusal ? "YouTube не отвечает на поиск" : "нет связи"))")
+        guard isRefusal else { return }
+        await MyWave.shared.keepKnownSongs()
     }
 
     /// По 2 запроса одновременно, сверху вниз, с паузой между парами.
@@ -911,7 +955,7 @@ final class AppleSongPlayback: ObservableObject {
                 }
                 failures = reached == 0 ? failures + 1 : 0
                 if failures >= 2 {
-                    Self.pauseBackground()
+                    await Self.pauseBackground()
                     return
                 }
                 index += batch.count
@@ -1053,6 +1097,13 @@ final class AppleSongPlayback: ObservableObject {
         let first = artist.components(separatedBy: CharacterSet(charactersIn: ",&")).first ?? artist
         let trimmed = first.trimmingCharacters(in: .whitespaces)
         return trimmed.isEmpty ? artist : trimmed
+    }
+
+    /// Другая загрузка той же песни среди роликов обычного YouTube
+    static func sameSong(as track: YouTubeTrack, in candidates: [YouTubeTrack]) -> YouTubeTrack? {
+        let shown = track.display
+        return strictMatch(candidates, for: AppleSong(id: track.id, title: shown.title, artist: shown.artist, album: nil,
+                                                      durationSeconds: track.duration, artworkTemplate: nil))
     }
 
     /// Совпадают и название, и исполнитель. Из нескольких таких — ближайшая по длительности:

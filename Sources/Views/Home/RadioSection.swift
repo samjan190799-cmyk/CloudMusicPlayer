@@ -13,7 +13,6 @@ enum RadioReorderTarget: String, Identifiable {
 /// и настоящие эфирные радиостанции («Эфир»)
 struct RadioSection: View {
     @ObservedObject private var radio = RadioPlayer.shared
-    @ObservedObject private var access = AppleMusicAccess.shared
     @ObservedObject private var status = PlaybackStatus.shared
     @ObservedObject private var playback = AppleSongPlayback.shared
     @ObservedObject private var order = CustomOrder.shared
@@ -42,13 +41,7 @@ struct RadioSection: View {
     @State private var draggingRadio: String? = nil
 
     private var mode: Mode {
-        // Без Apple Music у песен по жанру нет обложек и пометок Explicit, а эфир работает и без него
-        guard access.isAuthorized else { return .live }
-        return Mode(rawValue: modeRaw) ?? .genre
-    }
-
-    private var modes: [Mode] {
-        access.isAuthorized ? Mode.allCases : [.live]
+        Mode(rawValue: modeRaw) ?? .genre
     }
 
     private var orderKey: String {
@@ -127,18 +120,16 @@ struct RadioSection: View {
                 )
             }
 
-            if modes.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(modes) { item in
-                            ChipButton(title: item.title, isSelected: mode == item) {
-                                withAnimation(.easeInOut(duration: 0.2)) { modeRaw = item.rawValue }
-                            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Mode.allCases) { item in
+                        ChipButton(title: item.title, isSelected: mode == item) {
+                            withAnimation(.easeInOut(duration: 0.2)) { modeRaw = item.rawValue }
                         }
                     }
-                    .padding(.horizontal, Metrics.screenPadding)
-                    .padding(.vertical, 2)
                 }
+                .padding(.horizontal, Metrics.screenPadding)
+                .padding(.vertical, 2)
             }
 
             if mode == .live {

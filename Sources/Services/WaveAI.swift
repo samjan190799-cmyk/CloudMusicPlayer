@@ -1,7 +1,7 @@
 import Foundation
 
 /// «Моя волна» с ИИ: модель (Gemini / ChatGPT / Claude — ключ из Настроек → ИИ) смотрит на избранное, историю
-/// и «не нравится» и предлагает настоящие песни под этот вкус; каждая ищется в Apple Music (обложка, название,
+/// и «не нравится» и предлагает настоящие песни под этот вкус; каждая ищется в каталоге (обложка, название,
 /// пометка Explicit), звук — из YouTube, как у всей волны. Без ключа волна собирается как раньше, по каталогу
 enum WaveAI {
     /// Что человек любит — снимок для запроса (на главном потоке: читает избранное и историю)
@@ -34,9 +34,8 @@ enum WaveAI {
         return (UserDefaults.standard.string(forKey: name) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Ключ ИИ есть и доступ к Apple Music (по нему находим предложенные песни) — тоже
     static var isAvailable: Bool {
-        !apiKey.isEmpty && AppleCatalog.isAvailable
+        !apiKey.isEmpty
     }
 
     /// Снимок вкуса для ИИ
@@ -72,7 +71,7 @@ enum WaveAI {
         let wanted = parse(raw)
         guard !wanted.isEmpty else { return [] }
 
-        // Ищем в Apple Music по 6 одновременно
+        // Ищем в каталоге по 6 одновременно
         var found = [AppleSong?](repeating: nil, count: wanted.count)
         var start = 0
         while start < wanted.count {
@@ -105,7 +104,7 @@ enum WaveAI {
             perArtist[artist, default: 0] += 1
             return true
         }
-        print("WaveAI: \(style.title) — ИИ предложил \(wanted.count), нашлось в Apple Music \(songs.count)")
+        print("WaveAI: \(style.title) — ИИ предложил \(wanted.count), нашлось в каталоге \(songs.count)")
         return songs
     }
 
