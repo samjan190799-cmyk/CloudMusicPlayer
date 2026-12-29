@@ -156,6 +156,30 @@ class LogicTest {
         assertTrue(RadioStations.curated("g18").size > 10 && RadioStations.seeds("rrupop").size > 10)
     }
 
+    @Test fun `запас станций`() {
+        // Фильтр включён у всех, пока его не выключат: песен без пометки «E» на каждой станции должно хватать и им
+        val usual = (RadioStations.genres + RadioStations.moods).filter { it.id !in ContentFilter.darkStations }.associate { it.title to RadioSongs.curate(RadioStations.starters(it.id)).size }
+        assertTrue("$usual", usual.values.all { it >= 35 })
+        Core.prefs.put(ContentFilter.EXPLICIT, "false")
+        Core.prefs.put(ContentFilter.DARK, "false")
+        for (station in RadioStations.genres + RadioStations.moods) {
+            val songs = RadioStations.starters(station.id)
+            assertTrue("${station.title}: ${songs.size}", songs.size >= 40)
+            assertEquals("${station.title}: повторы", songs.size, songs.map { it.videoId }.toSet().size)
+            assertEquals("${station.title}: лишнее", emptyList<Song>(), songs - RadioSongs.curate(songs).toSet())
+            assertEquals("${station.title}: чужое", emptyList<Song>(), songs.filterNot { RadioGuard.fits(it, station, isChecked = true) })
+            assertTrue("${station.title}: номера", songs.all { it.videoId!!.length == 11 })
+            assertTrue("${station.title}: один исполнитель", songs.groupBy { it.artistKey }.all { it.value.size <= 3 })
+        }
+        fun near(vararg names: String) = RadioStations.near(names.mapIndexed { index, name -> WaveSeed(Names.artistKey(name), name, null, 10.0 - index) }).first()
+        assertEquals("rrupop", near("Zivert", "JONY"))
+        assertEquals("rrurap", near("Miyagi", "Баста", "Скриптонит"))
+        assertEquals("schanson", near("Михаил Круг"))
+        assertEquals("g18", near("Eminem", "50 Cent"))
+        assertEquals("g1153", near("Slipknot"))
+        assertEquals("rrupop", near("Никому не известный"))
+    }
+
     @Test fun `план радио не повторяется и слушает отметки`() {
         val mix = RadioMix(RadioMemory(), hidesExplicit = true, random = Random(7))
         fun source(id: String, from: Int, kind: RadioMix.Kind = RadioMix.Kind.Station) =

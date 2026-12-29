@@ -10,6 +10,7 @@ import com.samvel.cloudmusicplayer.core.StreamFinder
 import com.samvel.cloudmusicplayer.core.YouTube
 import com.samvel.cloudmusicplayer.core.key
 import com.samvel.cloudmusicplayer.phone.Journal
+import com.samvel.cloudmusicplayer.phone.Messages
 import com.samvel.cloudmusicplayer.player.Actions
 import com.samvel.cloudmusicplayer.player.Downloads
 import com.samvel.cloudmusicplayer.player.Playback
@@ -51,6 +52,8 @@ abstract class PlayerCases {
     /** Интернет появился или пропал */
     protected abstract fun online(isOnline: Boolean)
     protected open fun everyMoment() = Unit
+    /** Что приложение сказало человеку последним */
+    protected open val said: String get() = Messages.current.value?.text.orEmpty()
     protected fun isSounding(seconds: Double = 15.0): Boolean { val from = Playback.position; return live(seconds) { state.isPlaying && !state.isLoading && Playback.position > from + 500 } }
 
     @Before
@@ -106,6 +109,20 @@ abstract class PlayerCases {
         val place = Playback.position
         stand.limit = Long.MAX_VALUE
         check("Связь вернулась — та же песня с того же места", live(30.0) { state.song == road[0] && state.isPlaying && !state.isLoading && Playback.position > place + 500 })
+
+        // YouTube отказал всей сети. Чаще всего это проходит за минуту: очередь цела, песня та же
+        val strict = fresh("deny")
+        stand.isRefused = true
+        Playback.play(strict, 0)
+        check("YouTube отказал — ждём на той же песне и говорим почему", live(5.0) { state.waiting == Waiting.YouTube } && state.song == strict[0] && state.problem == null && "другую сеть" in said, "$now; $said")
+        stand.isRefused = false
+        check("Отказ прошёл — та же песня играет сама", live(20.0) { state.isPlaying && !state.isLoading && Playback.position > 500 } && state.song == strict[0])
+        stand.isRefused = true
+        Playback.play(fresh("lost"), 0)
+        check("Не проходит две минуты — молчим и говорим, что делать", live(130.0) { state.problem != null } && !state.isPlaying && "другую сеть" in state.problem!! && state.song?.title == "lost 1")
+        stand.isRefused = false
+        Playback.toggle()
+        check("Сеть сменили, «Играть» — играет", isSounding() && state.song?.title == "lost 1" && state.problem == null)
 
         // Въехали в тоннель, песня не догрузилась, нажали паузу и убрали телефон. Связь вернулась — молчим, пока не нажмут «Играть»
         val tunnel = fresh("dark")
@@ -230,6 +247,10 @@ abstract class PlayerCases {
         Downloads.add(more)
         many()
         check("Четыре песни скачались", live(60.0, rest = 20) { more.all { Downloads.find(it)?.bytes == SoundStand.SIZE } }, "ошибки: ${Downloads.loading.value.mapNotNull { it.problem }}")
+        stand.isRefused = true
+        Playback.play(fresh("shut").take(2) + more, 0)
+        check("YouTube отказал, а дальше есть скачанное — играет оно", isSounding() && state.song == more[0])
+        stand.isRefused = false
         done()
         Actions.toggleFavorite(songs[0])
         check("♥ снят — скачанное остаётся", Downloads.find(songs[0]) != null && !Library.isFavorite(songs[0]), "")

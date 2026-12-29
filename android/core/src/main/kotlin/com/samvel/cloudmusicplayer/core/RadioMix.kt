@@ -78,6 +78,8 @@ data class RadioMemory(
     val scores: Map<String, Int> = emptyMap(),
     /** По каким правилам подбирали песни (`RadioGuard.VERSION`) */
     val rules: Int? = null,
+    /** Подобрано, но не прозвучало: с этого станция начнёт в следующий раз, если YouTube промолчит */
+    val next: List<Song> = emptyList(),
 ) {
     @Serializable
     data class Liked(val videoId: String, val title: String, val artist: String) {
@@ -180,6 +182,13 @@ class RadioMix(memory: RadioMemory, hidesExplicit: Boolean, private val random: 
             for (source in sources) if (weight(source) > 0) for (item in source.items) if (isFresh(item)) songs.getOrPut(item.artist, ::HashSet) += item.marks[0]
             return songs.values.sumOf { min(it.size, 3) }
         }
+
+    /** Ещё не звучавшее, по песне от исполнителя, — в запас на следующий раз */
+    fun spare(count: Int): List<Song> {
+        val artists = HashSet<String>()
+        return sources.filter { weight(it) > 0 }.flatMap { it.items }.shuffled(random)
+            .filter { item -> item.marks.none { it in dropped || it in heardAt } && artists.add(item.artist) }.take(count).map { it.song }
+    }
 
     /** Песни из плейлистов станции — вокруг них ищется ещё музыка, когда плейлисты кончились */
     val stationSongs: List<Song> get() = sources.filter { it.kind == Kind.Station && weight(it) > 0 }.flatMap { source -> source.items.map { it.song } }

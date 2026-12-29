@@ -77,6 +77,7 @@ import com.samvel.cloudmusicplayer.core.LiveRadio
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
 import com.samvel.cloudmusicplayer.core.clock
+import com.samvel.cloudmusicplayer.phone.Connection
 import com.samvel.cloudmusicplayer.phone.DrawnCover
 import com.samvel.cloudmusicplayer.phone.Messages
 import com.samvel.cloudmusicplayer.player.Actions
@@ -193,9 +194,17 @@ private fun Controls(state: Playing, song: Song, palette: CoverPalette, isTight:
 @Composable
 fun rememberStatus(state: Playing): String? {
     val stage by YouTubeLinks.stage.collectAsState()
+    val isOnline by Connection.isOnline.collectAsState()
     return when (state.waiting) {
-        Wait.Network -> if (Core.isClockWrong) "Сбились дата и время" else "Жду интернет…"
+        Wait.Network -> when {
+            Core.isClockWrong -> "Сбились дата и время"
+            !isOnline -> "Жду интернет…"
+            state.isLive -> "Подключаюсь снова…"
+            else -> "Нет связи с YouTube…"
+        }
         Wait.Songs -> "Подбираю песни…"
+        Wait.YouTube -> "YouTube отказал, жду…"
+        Wait.Program -> "Готовлю YouTube…"
         null -> if (stage != null && state.isLoading && !state.isLive && !YouTubeLinks.isReady) "Готовлю YouTube…" else null
     }
 }

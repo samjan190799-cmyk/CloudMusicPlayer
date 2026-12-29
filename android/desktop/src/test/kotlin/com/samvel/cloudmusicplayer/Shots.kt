@@ -194,10 +194,14 @@ class ChatShots : Shots() {
         Nav.select(Tab.Assistant)
         Actions.assistant.send("Собери плейлист для вечерней дороги")
         shot("chat", 6_000)
-        // Песня не включилась: поле ввода остаётся видно
+        // YouTube отказал всей сети: видно почему и что плеер пробует снова
         StreamFinder.stand = { id -> YouTubeLinks.reasons[id] = "LOGIN_REQUIRED"; null }
         Playback.play(ready, 1, "favorites", "Избранное")
-        shot("chat-problem", 1_500)
+        shot("chat-refused", 1_500)
+        // Песня не включилась: поле ввода остаётся видно
+        StreamFinder.stand = { id -> YouTubeLinks.reasons[id] = "UNPLAYABLE: "; null }
+        Playback.play(ready.take(1), 0, "favorites", "Избранное")
+        shot("chat-problem", 3_000)
         Messages.show("Плейлист сохранён"); shot("chat-message", 500)
     }
 }

@@ -277,24 +277,28 @@ object StreamFinder {
             val pair = when (val found = SoundFinder.find(song)) {
                 is SoundFinder.Result.Found -> found.pair
                 SoundFinder.Result.Missing -> return kotlin.Result.failure(SoundException(problem, isOffline = false))
-                SoundFinder.Result.Offline -> return kotlin.Result.failure(SoundException("YouTube не отвечает — проверьте интернет", isOffline = true))
+                // Поиск не ответил, а сам YouTube открывается — это отказ, а не обрыв: ждать интернета бесполезно
+                SoundFinder.Result.Offline -> return kotlin.Result.failure(if (YouTube.isReachable()) refused() else SoundException("YouTube не отвечает — проверьте интернет", isOffline = true))
             }
             stream(pair.videoId)?.let { return kotlin.Result.success(Sound(pair.videoId, it.seconds ?: pair.seconds, it)) }
             val reason = YouTubeLinks.reasons[pair.videoId] ?: ""
             if (reason == YouTubeLinks.OFFLINE) return kotlin.Result.failure(SoundException("Нет связи с YouTube", isOffline = true))
-            // «Подтвердите, что вы не бот» — отказ всему адресу: другие ролики ответят так же, искать их незачем
-            if (reason.startsWith("LOGIN_REQUIRED")) return kotlin.Result.failure(SoundException("YouTube просит подождать: слишком много запросов с этого адреса", isOffline = false, isRefused = true))
+            // «Подтвердите, что вы не бот» или отказ вместо ответа — это всему адресу: другие ролики ответят так же, искать их незачем
+            if (reason.startsWith("LOGIN_REQUIRED") || reason.startsWith("HTTP ")) return kotlin.Result.failure(refused())
             // Не готова программа плеера — ролик ни при чём: другой ответит так же, а этот ещё пригодится
-            if (reason.startsWith(YouTubeLinks.NOT_READY)) return kotlin.Result.failure(SoundException("Не получилось подготовить YouTube", isOffline = false, isRefused = true))
+            if (reason.startsWith(YouTubeLinks.NOT_READY)) return kotlin.Result.failure(SoundException("Не получилось подготовить YouTube. Почему — покажет «Проверка звука» в настройках", isOffline = false, isRefused = true, isUnprepared = true))
             problem = explain(reason)
             SoundFinder.forget(song, pair.videoId)
         }
         return kotlin.Result.failure(SoundException(problem, isOffline = false))
     }
 
+    private fun refused() = SoundException("YouTube не отдаёт песни этой сети. Подключите другую сеть или смените сервер VPN", isOffline = false, isRefused = true)
+
     private fun explain(reason: String): String = when {
         reason.startsWith("UNPLAYABLE") || reason.startsWith("ERROR") -> "YouTube не отдаёт эту песню в вашей стране"
         reason.startsWith("AGE") -> "YouTube отдаёт эту песню только после входа"
+        reason.startsWith("PRIVATE") -> "Автор закрыл ролик с этой песней"
         else -> "Не получилось открыть звук"
     }
 
@@ -320,7 +324,7 @@ object StreamFinder {
     private suspend fun fallback(videoId: String): Stream? {
         // Отказ всему адресу или удалённый ролик другим вопросом не исправить
         val reason = YouTubeLinks.reasons[videoId] ?: ""
-        if (listOf("LOGIN_REQUIRED", "UNPLAYABLE", "ERROR", "AGE").any(reason::startsWith) || Core.now() < pausedUntil) return null
+        if (listOf("LOGIN_REQUIRED", "HTTP 403", "HTTP 429", "UNPLAYABLE", "ERROR", "AGE", "PRIVATE").any(reason::startsWith) || Core.now() < pausedUntil) return null
         for (client in clients) {
             val stream = request(videoId, client) ?: continue
             if (!isServedWhole(stream)) { YouTubeLinks.reasons[videoId] = "googlevideo отдаёт только начало песни"; continue }
@@ -353,11 +357,10 @@ object StreamFinder {
         }
         val answer = Http.post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", body.toString(), headers, 10_000)
         val root: JsonElement = answer.json?.takeIf { answer.status == 200 } ?: return null
-        val status = root["playabilityStatus"]["status"].str
-        if (status != "OK") {
-            YouTubeLinks.reasons[videoId] = "$status: ${root["playabilityStatus"]["reason"].str ?: ""}"
+        YouTubeLinks.refusal(root["playabilityStatus"])?.let { reason ->
+            YouTubeLinks.reasons[videoId] = reason
             // YouTube мог пометить именно наш идентификатор посетителя — дальше обходимся без него
-            if (status == "LOGIN_REQUIRED") YouTube.visitorData = null
+            if (reason.startsWith("LOGIN_REQUIRED")) YouTube.visitorData = null
             return null
         }
         if (root["videoDetails"]["videoId"].str?.let { it != videoId } == true) return null
@@ -378,7 +381,8 @@ object StreamFinder {
     }
 }
 
-class SoundException(message: String, val isOffline: Boolean, val isRefused: Boolean = false) : Exception(message)
+/** Песня не далась. `isRefused` — дело не в ней: YouTube отказал всей сети или (`isUnprepared`) не готова программа плеера */
+class SoundException(message: String, val isOffline: Boolean, val isRefused: Boolean = false, val isUnprepared: Boolean = false) : Exception(message)
 
 /** Ответ вовремя или никакого: зависший запрос не должен останавливать всё остальное */
 suspend fun <T> withDeadline(ms: Long, work: suspend () -> T?): T? = kotlinx.coroutines.withTimeoutOrNull(ms) { work() }

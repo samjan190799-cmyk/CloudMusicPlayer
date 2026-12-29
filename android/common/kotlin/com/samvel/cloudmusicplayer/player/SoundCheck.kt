@@ -1,12 +1,15 @@
 package com.samvel.cloudmusicplayer.player
 
 import androidx.media3.common.Player
+import com.samvel.cloudmusicplayer.core.Apple
 import com.samvel.cloudmusicplayer.core.Core
+import com.samvel.cloudmusicplayer.core.Deezer
 import com.samvel.cloudmusicplayer.core.Downloader
 import com.samvel.cloudmusicplayer.core.Http
 import com.samvel.cloudmusicplayer.core.Song
 import com.samvel.cloudmusicplayer.core.SoundException
 import com.samvel.cloudmusicplayer.core.StreamFinder
+import com.samvel.cloudmusicplayer.core.YouTube
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
 import com.samvel.cloudmusicplayer.core.await
 import com.samvel.cloudmusicplayer.phone.Journal
@@ -25,6 +28,9 @@ import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,7 +61,7 @@ object SoundCheck {
 
     private val works = listOf(
         Work("Интернет", ::internet), Work("YouTube", ::youtube), Work(PROGRAM, ::program),
-        Work("Песня", ::song), Work("Загрузка", { load() }), Work("Звук", ::sound),
+        Work("Песня", ::song), Work("Загрузка", { load() }), Work("Звук", ::sound), Work("Радио и волна", ::sources),
     )
     private val shown = MutableStateFlow(Report(works.map { Step(it.title) }))
     val report: StateFlow<Report> = shown.asStateFlow()
@@ -137,9 +143,9 @@ object SoundCheck {
             val problem = answer.exceptionOrNull() as? SoundException
             val about = problem?.message ?: "звук не нашёлся"
             if (problem?.isOffline == true) throw Broken(about, SLOW)
-            if (problem?.isRefused == true) throw Broken(about, "YouTube временно не отдаёт песни этому адресу. Подождите час или подключите другую сеть — например, раздайте интернет с телефона")
+            if (problem?.isRefused == true) throw Broken("отказ", "YouTube временно не отдаёт песни этой сети. Подключите другую — например, раздайте интернет с телефона, — или смените сервер VPN, если он включён. Помогает и подождать час")
             if (song === sample) throw Broken("$note$about", PHOTO)
-            note = "«${song.title}»: ${about.replaceFirstChar { it.lowercase() }}. Взяли другую: "
+            note = "«${song.title}»: ${with(Playback) { about.inside() }}. Взяли другую: "
         }
         throw Broken("песни нет", PHOTO)
     }
@@ -195,6 +201,16 @@ object SoundCheck {
             SongSource.songs.remove(PLACE)
             if (wasOn) Playback.player.play()
         }
+    }
+
+    /** Откуда радио и волна берут песни. Что из этого закрыто, зависит от сети и страны; закрыто всё — они начнут с запаса, поэтому это не поломка */
+    private suspend fun sources(): String = coroutineScope {
+        val answers = listOf<Pair<String, suspend () -> Boolean>>(
+            "каталог" to { !Deezer.artists("Queen", 3).isNullOrEmpty() }, "чарт" to { !Apple.chart().isNullOrEmpty() },
+            "поиск YouTube" to { !YouTube.searchPlaylists("pop hits").isNullOrEmpty() }, "похожее с YouTube" to { !YouTube.mix(sample.videoId!!).isNullOrEmpty() },
+        ).map { (name, ask) -> async { name to (withTimeoutOrNull(12_000) { ask() } == true) } }.awaitAll()
+        val (open, closed) = answers.partition { it.second }.toList().map { list -> list.joinToString { it.first } }
+        if (closed.isEmpty()) "$open — отвечают" else "не отвечают: $closed${if (open.isEmpty()) "" else "; отвечают: $open"}"
     }
 
     // MARK: Мелочи

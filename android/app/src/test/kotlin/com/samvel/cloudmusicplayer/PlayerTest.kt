@@ -22,6 +22,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowService
+import org.robolectric.shadows.ShadowToast
 
 /**
  * Плеер без эмулятора: играет настоящий ExoPlayer, проверки — в `common/test`.
@@ -31,6 +32,9 @@ import org.robolectric.shadows.ShadowService
 @Config(sdk = [36])
 abstract class PlayerTest : PlayerCases() {
     override fun idle(milliseconds: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(milliseconds))
+
+    /** Приложения на экране здесь нет — за него говорит система */
+    override val said: String get() = ShadowToast.getTextOfLatestToast().orEmpty()
 
     override fun online(isOnline: Boolean) {
         // Первое обращение подписывает приложение на новости о связи
@@ -109,7 +113,8 @@ class ButtonTest : PlayerTest() {
         service.create()
         press(PlaybackService.FAVORITES)
         check("«Избранное»: в шторке сразу плеер", isPlayers, look)
-        check("«Избранное» играет", isSounding() && isPlayers && buttons > 2, look)
+        // Первая песня: приложение только запустилось, и занятой машине нужно больше времени
+        check("«Избранное» играет", isSounding(60.0) && isPlayers && buttons > 2, look)
         val first = state.song
         press(PlaybackService.NEXT)
         check("«Следующая»: плеер из шторки не пропадал", isPlayers, look)

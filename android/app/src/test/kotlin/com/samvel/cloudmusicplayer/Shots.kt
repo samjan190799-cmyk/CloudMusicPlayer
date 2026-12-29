@@ -108,7 +108,8 @@ abstract class Shots {
     protected fun shot(name: String, after: Long = 1_200) {
         // Новый размер экран узнаёт, когда рисует: без этого анимация началась бы только на самом снимке
         live(100); view.draw(paper)
-        live(after)
+        live(after); view.draw(paper)
+        live(400)
         val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(picture)
         view.draw(canvas)
@@ -260,11 +261,21 @@ class CheckShots : Shots() {
     fun check() {
         app.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_MUSIC, 7, 0)
         // Ссылку YouTube даст и здесь, а сам звук брать незачем
-        Http.gate = { host -> if ("googlevideo" in host) throw IOException("в проверке не нужен") }
+        Http.gate = { url, _ -> if ("googlevideo" in url.host) throw IOException("в проверке не нужен"); source(url, setOf("похожее с YouTube")) }
         Core.js = FakeJs("Unexpected token '??='")
         Nav.open(Page.SoundCheck); shot("check-bad", 12_000); Nav.back()
-        StreamFinder.stand = null
+        StreamFinder.stand = { id -> YouTubeLinks.reasons[id] = "${YouTubeLinks.NOT_READY} Unexpected token '??='"; null }
         Playback.play(ready, 1, "favorites", "Избранное")
+        shot("not-ready", 2_000)
+        Nav.isPlayerOpen = true; shot("not-ready-player"); Nav.isPlayerOpen = false
+        val stand = SoundStand().apply { isRefused = true }
+        StreamFinder.stand = stand::stream
+        Playback.play(ready, 3, "favorites", "Избранное")
+        shot("refused", 2_000)
+        Nav.isPlayerOpen = true; shot("refused-player"); Nav.isPlayerOpen = false
+        // Одна песня, и сыграть её нельзя
+        StreamFinder.stand = { id -> YouTubeLinks.reasons[id] = "UNPLAYABLE: "; null }
+        Playback.play(ready.take(1), 0, "favorites", "Избранное")
         shot("problem", 3_000)
         Nav.isPlayerOpen = true; shot("problem-player"); Nav.isPlayerOpen = false
         Core.js = FakeJs(time = 700)
@@ -295,6 +306,7 @@ class CarShots : Shots() {
     fun car() {
         app.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_MUSIC, 7, 0)
         Core.js = FakeJs()
+        Http.gate = { url, _ -> source(url) }
         Playback.play(ready, 2, "favorites", "Избранное")
         shot("car-home", 2_000)
         Nav.isPlayerOpen = true; shot("car-player", 2_000); Nav.isPlayerOpen = false

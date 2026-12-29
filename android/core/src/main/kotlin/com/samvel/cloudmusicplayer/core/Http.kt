@@ -16,6 +16,7 @@ import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -72,21 +73,20 @@ object Http {
         val json: JsonElement? by lazy { parseJson(body) }
     }
 
-    suspend fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 12_000): Answer =
-        send(url, headers, timeoutMs) { this }
+    suspend fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 12_000): Answer = send(url, null, headers, timeoutMs)
 
-    suspend fun post(url: String, body: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 12_000): Answer =
-        send(url, headers, timeoutMs) { post(body.toByteArray().toRequestBody(jsonType)) }
+    suspend fun post(url: String, body: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 12_000): Answer = send(url, body, headers, timeoutMs)
 
-    /** Проверкам: придержать запрос к этому адресу, чтобы не засыпать сервис вопросами */
-    var gate: (suspend (host: String) -> Unit)? = null
+    /** Проверкам: ответить вместо сети, а если ответа нет (null) — придержать запрос, чтобы не засыпать сервис вопросами */
+    var gate: (suspend (url: HttpUrl, body: String?) -> Answer?)? = null
 
     private val jsonType = "application/json".toMediaType()
 
-    private suspend fun send(url: String, headers: Map<String, String>, timeoutMs: Long, fill: Request.Builder.() -> Request.Builder): Answer = withContext(Dispatchers.IO) {
+    private suspend fun send(url: String, body: String?, headers: Map<String, String>, timeoutMs: Long): Answer = withContext(Dispatchers.IO) {
         try {
-            val request = Request.Builder().url(url).apply { for ((name, value) in headers) header(name, value) }.fill().build()
-            gate?.invoke(request.url.host)
+            val request = Request.Builder().url(url).apply { for ((name, value) in headers) header(name, value) }
+                .apply { if (body != null) post(body.toByteArray().toRequestBody(jsonType)) }.build()
+            gate?.invoke(request.url, body)?.let { return@withContext it }
             // Обычный клиент обрывает ответ, который молчит пятнадцать секунд
             val own = if (timeoutMs <= client.readTimeoutMillis) client else patient.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
             val call = own.newCall(request)

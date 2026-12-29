@@ -2,6 +2,7 @@ package com.samvel.cloudmusicplayer
 
 import android.media.AudioManager
 import com.samvel.cloudmusicplayer.core.Core
+import com.samvel.cloudmusicplayer.core.Http
 import com.samvel.cloudmusicplayer.core.JsEngine
 import com.samvel.cloudmusicplayer.core.JsSession
 import com.samvel.cloudmusicplayer.core.YouTubeLinks
@@ -11,6 +12,7 @@ import com.samvel.cloudmusicplayer.player.Playback
 import com.samvel.cloudmusicplayer.player.SoundCheck
 import com.samvel.cloudmusicplayer.player.SoundCheck.State
 import kotlinx.coroutines.delay
+import okhttp3.HttpUrl
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
 
@@ -23,10 +25,24 @@ class FakeJs(private val problem: String? = null, private val time: Long = 0) : 
     }
 }
 
+/** Каталоги и YouTube, откуда радио и волна берут песни: отвечают сразу и одно и то же. `closed` — кто отказывает этой сети */
+fun source(url: HttpUrl, closed: Set<String> = emptySet()): Http.Answer? {
+    val path = url.encodedPath
+    val (name, text) = when {
+        "deezer" in url.host && "artist" in path -> "каталог" to """{"data":[{"id":412,"name":"Queen","nb_fan":100}]}"""
+        "rss." in url.host -> "чарт" to """{"feed":{"results":[{"id":"1","name":"Песня","artistName":"Исполнитель"}]}}"""
+        path.endsWith("/search") -> "поиск YouTube" to """{"contents":[{"playlistRenderer":{"playlistId":"PL1","title":{"simpleText":"Хиты"},"videoCount":"60"}}]}"""
+        path.endsWith("/next") -> "похожее с YouTube" to """{"contents":{"twoColumnWatchNextResults":{"playlist":{"playlist":{"contents":[{"playlistPanelVideoRenderer":{"videoId":"abcdefghijk","title":{"simpleText":"Исполнитель - Песня"},"shortBylineText":{"runs":[{"text":"Исполнитель"}]},"lengthText":{"simpleText":"3:20"}}}]}}}}}"""
+        else -> return null
+    }
+    return if (name in closed) Http.Answer(403, "") else Http.Answer(200, text)
+}
+
 /** Магнитола: система не даёт права на звук, часы сбились, программа плеера не готовится. «Проверка звука» называет причину */
 class CheckTest : PlayerTest() {
     private val audio get() = app.getSystemService(AudioManager::class.java)
     private val report get() = SoundCheck.report.value
+    private var closed = emptySet<String>()
 
     private fun run(): String {
         SoundCheck.start()
@@ -39,6 +55,7 @@ class CheckTest : PlayerTest() {
     @Test
     fun check() {
         Core.js = FakeJs()
+        Http.gate = { url, _ -> source(url, closed) }
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, 7, 0)
         // Право на звук не дали — песня всё равно играет
         shadowOf(audio).setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
@@ -61,6 +78,10 @@ class CheckTest : PlayerTest() {
         // Время здесь идёт быстрее: песня могла и смениться, но молчать музыка не должна
         check("Музыка после проверки играет дальше", isSounding())
         check("Второй раз — программа плеера уже готова", "готово;" in run())
+        closed = setOf("поиск YouTube", "похожее с YouTube")
+        val partly = run()
+        check("Часть источников закрыта — радио и волна обойдутся, но это видно", report.isGood && "не отвечают: поиск YouTube, похожее с YouTube; отвечают: каталог, чарт" in partly, partly)
+        closed = emptySet()
 
         // Звонок: отказ законный. Телефон забирает звук раньше, чем мы его просим
         Playback.player.stop()
@@ -94,6 +115,10 @@ class CheckTest : PlayerTest() {
         val offline = run()
         check("Ссылки нет", isBad("Песня", "Нет связи с YouTube"), offline)
         stand.isOffline = false
+        stand.isRefused = true
+        val refusal = run()
+        check("YouTube отказал всей сети", isBad("Песня", "отказ", "VPN"), refusal)
+        stand.isRefused = false
 
         YouTubeLinks.releaseMemory()
         Core.files.delete("YouTubeProgram.json", cache = true)

@@ -215,6 +215,25 @@ object YouTubeLinks {
         return listOfNotNull(first, second).minByOrNull { it.availableAt }
     }
 
+    private val adult = Regex("your age|age.restricted|inappropriate", RegexOption.IGNORE_CASE)
+
+    /**
+     * Почему YouTube не отдаёт ролик; null — отдаёт. «Войдите» он говорит и всему адресу («подтвердите, что вы не бот»),
+     * и про один ролик — для взрослых или закрытый автором. Путать нельзя: из-за одной такой песни радио замолкало
+     */
+    fun refusal(answer: JsonElement?): String? {
+        val status = answer["status"].str
+        if (status == "OK") return null
+        val text = answer["reason"].str ?: ""
+        val kind = when {
+            status != "LOGIN_REQUIRED" -> status
+            answer["desktopLegacyAgeGateReason"].int != null || adult.containsMatchIn(text) -> "AGE"
+            "private" in text.lowercase() -> "PRIVATE"
+            else -> status
+        }
+        return "$kind: $text"
+    }
+
     private suspend fun request(videoId: String, client: Client, program: Program): Answer? {
         val body = buildJsonObject {
             putJsonObject("context") {
@@ -247,10 +266,9 @@ object YouTubeLinks {
             reasons[videoId] = if (answer.status == 0) OFFLINE else "HTTP ${answer.status}"
             return null
         }
-        val status = root["playabilityStatus"]["status"].str
-        if (status != "OK") {
-            reasons[videoId] = "$status: ${root["playabilityStatus"]["reason"].str ?: ""}"
-            Core.log("Ссылки YouTube: ${client.name} → ${reasons[videoId]} ($videoId)")
+        refusal(root["playabilityStatus"])?.let { reason ->
+            reasons[videoId] = reason
+            Core.log("Ссылки YouTube: ${client.name} → $reason ($videoId)")
             return null
         }
         val returned = root["videoDetails"]["videoId"].str
@@ -368,12 +386,11 @@ object YouTubeLinks {
             mapOf("User-Agent" to "Mozilla/5.0", "Accept-Language" to "en-US,en"), 20_000,
         )
         if (page.status == 0) throw Offline()
-        if (!page.isOk) error("страница YouTube не открылась (${page.status})")
         val html = page.body
-        val visitorData = first(""""VISITOR_DATA":"([^"]+)"""", html) ?: ""
+        val visitorData = first(""""VISITOR_DATA":"([^"]+)"""", html) ?: YouTube.visitorData ?: ""
         val path = first(""""PLAYER_JS_URL"\s*:\s*"(/s/player/[\w./-]+\.js)"""", html)
             ?: first("""(/s/player/[A-Za-z0-9_]+/[\w./-]+/(?:base|tv-player-[\w-]+)\.js)""", html)
-            ?: error("не нашли адрес программы плеера")
+            ?: widgetPath() ?: error("не нашли адрес программы плеера (${page.status})")
         val playerId = first("""/s/player/([A-Za-z0-9_]+)/""", path) ?: error("не нашли номер программы плеера")
         val variant = playerVariant(playerId, path.substringAfter("/s/player/$playerId"), html)
 
@@ -393,6 +410,14 @@ object YouTubeLinks {
         Core.log("Ссылки YouTube: программа плеера $playerId готова за ${seconds(Core.now() - started)} с, из них разбор ${seconds(ready.preparedAt - downloaded)} с")
         return ready
     }
+
+    /**
+     * Страница ролика открывается не всем: в странах ЕС вместо неё приходит вопрос о cookie. Номер той же программы есть и в открытом
+     * скрипте, которым чужие сайты ставят к себе плеер YouTube, — там ни о чём не спрашивают
+     */
+    private suspend fun widgetPath(): String? =
+        first("""/s\\?/player\\?/([A-Za-z0-9_]+)\\?/""", Http.get("https://www.youtube.com/iframe_api", mapOf("User-Agent" to "Mozilla/5.0"), 10_000).body)
+            ?.let { "/s/player/$it/player_ias.vflset/en_US/base.js" }
 
     private fun seconds(ms: Long) = ms / 100 / 10.0
 

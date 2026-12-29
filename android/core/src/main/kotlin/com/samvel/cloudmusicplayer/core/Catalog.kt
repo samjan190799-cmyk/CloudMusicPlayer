@@ -262,6 +262,9 @@ object Catalog {
 
     suspend fun chart(country: String = Apple.country): List<Song>? = Apple.chart(country)
 
+    /** Популярное: чарт своей страны, а если Apple его не ведёт — российский или американский */
+    suspend fun popular(): List<Song> = listOf(Apple.country, "ru", "us").distinct().firstNotNullOfOrNull { Apple.chart(it)?.ifEmpty { null } }.orEmpty()
+
     /** Обложка, альбом и правильная подпись для ролика YouTube: та же песня в каталоге */
     suspend fun caption(song: Song): Song? {
         val query = "${SongText.primaryArtist(song.artist)} ${SongText.cleanTitle(song.title)}"

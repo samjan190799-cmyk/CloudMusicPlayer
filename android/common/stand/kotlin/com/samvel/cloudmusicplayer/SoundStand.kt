@@ -21,6 +21,8 @@ class SoundStand {
     val requests = AtomicInteger()
     /** «Интернета нет»: ссылок не даём */
     @Volatile var isOffline = false
+    /** YouTube отказал всей сети */
+    @Volatile var isRefused = false
     /** Связь рвётся: на запрос нет ответа */
     @Volatile var isBroken = false
     /** Ссылка устарела: столько раз подряд ответим отказом */
@@ -39,7 +41,7 @@ class SoundStand {
     init { thread(isDaemon = true) { while (true) { val socket = server.accept(); thread(isDaemon = true) { runCatching { socket.use(::serve) } } } } }
 
     fun stream(videoId: String): Stream? {
-        if (isOffline) { YouTubeLinks.reasons[videoId] = "нет связи"; return null }
+        if (isOffline || isRefused) { YouTubeLinks.reasons[videoId] = if (isOffline) "нет связи" else "HTTP 403"; return null }
         return Stream("http://127.0.0.1:${server.localPort}/$videoId", "audio/wav", RATE * 16, SIZE, SECONDS, 2.0)
     }
 

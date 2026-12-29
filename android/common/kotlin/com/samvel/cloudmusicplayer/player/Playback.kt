@@ -25,6 +25,7 @@ import com.samvel.cloudmusicplayer.core.StreamFinder
 import com.samvel.cloudmusicplayer.core.Wave
 import com.samvel.cloudmusicplayer.core.WaveAI
 import com.samvel.cloudmusicplayer.core.WaveStyle
+import com.samvel.cloudmusicplayer.core.YouTubeLinks
 import com.samvel.cloudmusicplayer.core.artistKey
 import com.samvel.cloudmusicplayer.core.json
 import com.samvel.cloudmusicplayer.core.withDeadline
@@ -50,7 +51,7 @@ class Entry(val id: String, val song: Song, /** Поставил сам чело
 enum class Repeat { Off, All, One }
 
 /** Чего ждёт плеер, чтобы продолжить самому */
-enum class Waiting { Network, Songs }
+enum class Waiting { Network, Songs, /** Он отказал этой сети: отказ часто проходит за минуту */ YouTube, /** Программа плеера YouTube не далась — готовим снова */ Program }
 
 /** Всё, что показывают экраны, виджет и шторка */
 data class Playing(
@@ -101,6 +102,9 @@ object Playback : Deck {
     private var numbers = 0L
     private var lastEntry: String? = null
     private var failures = 0
+        set(value) { field = value; if (value == 0) isRefusalTold = false }
+    /** Об отказе YouTube говорим один раз, а не после каждой попытки */
+    private var isRefusalTold = false
     /** Место в очереди, которое после обрыва уже открывали ещё раз */
     private var retried: String? = null
     /** Когда в последний раз просили играть */
@@ -568,6 +572,9 @@ object Playback : Deck {
         player.play()
     }
 
+    /** Причина посреди фразы — с маленькой буквы, но не «youTube» */
+    fun String.inside() = if (startsWith("YouTube")) this else replaceFirstChar { it.lowercase() }
+
     /** Звук получен, а сыграть его не вышло */
     fun explain(error: PlaybackException): String = when (error.errorCode) {
         in 4000..4999 -> "устройство не умеет играть этот звук"
@@ -583,26 +590,37 @@ object Playback : Deck {
         if (stations.isNotEmpty()) { reconnect(); return }
         val sound = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<SoundFailure>().firstOrNull()?.problem
         val isOffline = sound?.isOffline ?: (error.errorCode in 2000..2002)
+        val isRefused = sound?.isRefused == true
         Core.log("Не включилась «${song.title}»: ${sound?.message ?: "${error.errorCodeName}: ${error.cause?.message ?: error.message}"}")
         // Обрыв посреди песни — не повод её пропускать: один раз продолжаем с того же места
         if (sound == null && !isOffline && retried != entry.id) { retried = entry.id; resume(); return }
         failures += 1
         val limit = if (endless != null) 6 else 3
         when {
-            isOffline -> {
-                // Без интернета играем то, что уже скачано или звучало; такого нет — ждём связь на этой же песне
-                val ready = queue.drop(index + 1).firstOrNull { Downloads.isReady(it.song) }
-                if (ready != null && failures < 3) { val count = failures; jump(ready); failures = count } else waitForNetwork()
+            isOffline || isRefused -> {
+                // Без интернета, а ещё когда YouTube отказал всей сети, играем то, что уже скачано или звучало; такого нет — ждём на этой же песне
+                val rest = queue.drop(index + 1)
+                val ready = rest.firstOrNull { Downloads.isReady(it.song) }
+                    // Отказал только поиск — играем песню, ролик которой уже известен
+                    ?: if (isRefused && SoundFinder.known(song) == null) rest.firstOrNull { SoundFinder.known(it.song) != null } else null
+                // Почему музыка встала и что с этим делать, видно сразу, а не после всех попыток
+                if (isRefused && !isRefusalTold) { isRefusalTold = true; Messages.show(sound.message.orEmpty(), R.drawable.ic_warning) }
+                when {
+                    ready != null && failures < 3 -> { val count = failures; jump(ready); failures = count }
+                    isOffline -> waitForNetwork()
+                    failures <= PAUSES.size -> waitForYouTube(PAUSES[failures - 1], if (sound?.isUnprepared == true) Waiting.Program else Waiting.YouTube)
+                    else -> { problem = sound?.message; Engine.release() }
+                }
             }
             // Дело не в песне: колонок нет или система их не даёт. Следующая не поможет — остаёмся на этой
             error.errorCode in 5000..5999 -> { problem = Words.NO_SPEAKERS; Engine.release() }
-            endless != null && !player.hasNextMediaItem() && sound?.isRefused != true && failures < limit -> waitForSongs()
-            sound?.isRefused == true || failures >= limit || !player.hasNextMediaItem() -> {
+            endless != null && !player.hasNextMediaItem() && failures < limit -> waitForSongs()
+            failures >= limit || !player.hasNextMediaItem() -> {
                 problem = "«${song.title}»: ${sound?.message ?: explain(error)}"
                 Engine.release()
             }
             else -> {
-                Messages.show("«${song.title}» не включилась: ${(sound?.message ?: explain(error)).replaceFirstChar { it.lowercase() }}", R.drawable.ic_warning)
+                Messages.show("«${song.title}» не включилась: ${(sound?.message ?: explain(error)).inside()}", R.drawable.ic_warning)
                 val number = generation
                 val count = failures
                 scope.launch {
@@ -633,6 +651,23 @@ object Playback : Deck {
         waitJob = scope.launch {
             // Система не всегда замечает, что связь вернулась, поэтому пробуем и сами
             withDeadline(20_000) { delay(1_500); Connection.await(); delay(1_000) }
+            waiting = null
+            resume()
+            changed()
+        }
+        changed()
+    }
+
+    /** Сколько ждать после отказов подряд. Отказал и потом — дело не в минутах: говорим, что делать */
+    private val PAUSES = listOf(15_000L, 30_000L, 60_000L)
+
+    private fun waitForYouTube(pause: Long, reason: Waiting) {
+        waiting = reason
+        waitJob?.cancel()
+        waitJob = scope.launch {
+            delay(pause)
+            // Иначе вместо новой попытки YouTubeLinks вспомнил бы прошлую неудачу
+            if (reason == Waiting.Program) YouTubeLinks.warmUp(isUrgent = true)
             waiting = null
             resume()
             changed()

@@ -71,17 +71,36 @@ object YouTube {
         }.items
     }
 
-    /** «Микс» YouTube — чем он сам продолжил бы эту песню (около 25 роликов, первым — она) */
+    /** До этого времени «миксов» не просим: YouTube в них отказал, а отказ идёт до десяти секунд */
+    @Volatile private var mixClosedUntil = 0L
+
+    /**
+     * «Микс» YouTube — чем он сам продолжил бы эту песню (около 25 роликов, первым — она). Дают его не всем: в странах ЕС
+     * он приходит только после согласия на cookie, а общим адресам — VPN, мобильным операторам — YouTube в нём отказывает.
+     * Тогда берём то, что стоит на странице рядом с роликом: песен там меньше, но они из той же музыки. null — не ответил
+     */
     suspend fun mix(videoId: String): List<Video>? {
-        val root = post("next", buildJsonObject { put("videoId", videoId); put("playlistId", "RD$videoId") }) ?: return null
-        val videos = mutableListOf<Video>()
-        root.walk { node ->
-            val renderer = node["playlistPanelVideoRenderer"] ?: return@walk false
-            video(renderer, "")?.let { videos += it }
-            true
+        if (Core.now() >= mixClosedUntil) {
+            val (status, root) = answer("next", buildJsonObject { put("videoId", videoId); put("playlistId", "RD$videoId") })
+            if (status == 0) return null
+            val videos = mutableListOf<Video>()
+            root?.walk { node ->
+                val renderer = node["playlistPanelVideoRenderer"] ?: return@walk false
+                video(renderer, "")?.let { videos += it }
+                true
+            }
+            if (videos.isNotEmpty()) return videos
+            if (root != null) return beside(root)
+            mixClosedUntil = Core.now() + 180_000
         }
-        return videos
+        return post("next", buildJsonObject { put("videoId", videoId) })?.let(::beside)
     }
+
+    private fun beside(root: JsonElement): List<Video> =
+        root["contents"]["twoColumnWatchNextResults"]["secondaryResults"]?.let { collect(it, "").videos }.orEmpty()
+
+    /** Есть ли связь с YouTube: любой его ответ — связь есть. Отказал поиск или «микс» — это не обрыв, песни найдутся иначе */
+    suspend fun isReachable(): Boolean = Http.get("https://www.youtube.com/generate_204", timeoutMs = 5_000).status != 0
 
     // MARK: По вставленной ссылке
 

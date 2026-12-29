@@ -54,7 +54,7 @@ fun SoundCheckPage() {
             Card(padding = 6.dp) {
                 // Экран магнитолы широкий и низкий: в два столбца шаги видны все сразу
                 BoxWithConstraints {
-                    val parts = report.steps.chunked(if (maxWidth > 560.dp) 3 else report.steps.size)
+                    val parts = report.steps.chunked(if (maxWidth > 560.dp) (report.steps.size + 1) / 2 else report.steps.size)
                     Row { for (part in parts) Column(Modifier.weight(1f)) { for (step in part) StepRow(step, stage.takeIf { step.title == SoundCheck.PROGRAM }) } }
                 }
             }

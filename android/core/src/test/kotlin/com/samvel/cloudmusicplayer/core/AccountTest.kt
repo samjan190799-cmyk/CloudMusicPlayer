@@ -440,7 +440,7 @@ class AccountTest {
                 // Ничего не происходит — сервер не дёргаем
                 delay(500)
                 var requests = 0
-                Http.gate = { requests++ }
+                Http.gate = { _, _ -> requests++; null }
                 delay(5_000)
                 Http.gate = null
                 assertTrue("лишних запросов нет: $requests", requests == 0)
@@ -551,7 +551,7 @@ class AccountTest {
         phone.sync()
         var requests = 0
         car {
-            Http.gate = { if (requests++ == 0) { Library.addFavorites(listOf(apple)); Library.createPlaylist("Срочно", listOf(song(1))) } }
+            Http.gate = { _, _ -> if (requests++ == 0) { Library.addFavorites(listOf(apple)); Library.createPlaylist("Срочно", listOf(song(1))) }; null }
             assertTrue(Account.sync())
             Http.gate = null
             assertEquals(2, requests)

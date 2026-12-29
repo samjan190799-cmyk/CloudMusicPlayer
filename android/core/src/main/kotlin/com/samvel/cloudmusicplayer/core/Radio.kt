@@ -2,12 +2,15 @@ package com.samvel.cloudmusicplayer.core
 
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Очередь плеера глазами радио и волны. Все обращения — на главном потоке */
 interface Deck {
@@ -63,6 +66,11 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
     /** Для чего уже просили «похожее» (номера роликов) */
     private val expanded = HashSet<String>()
     private var hasChart = false
+    /** Что не успело прозвучать в прошлый раз */
+    private val left = mix.memory.next.takeIf { !mix.isOutdated }.orEmpty()
+    private var hasStock = false
+    /** Подписи каталога ждём недолго, а если он промолчал — в следующий раз ещё меньше */
+    private var captionPatience = 5_000L
     /** Сколько песен подряд оказалось из другого жанра */
     private var strangersInRow = 0
     /** Чужие оказались все песни по всем запросам — жанрам больше не верим: молчащая станция хуже */
@@ -87,24 +95,31 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
 
     // MARK: Начало
 
-    /** Первые песни. Музыка начинается, как только их набралось несколько, — остальное подбирается уже под неё */
-    suspend fun begin(): List<Song> = coroutineScope {
+    /**
+     * Первые песни. Музыка начинается, как только их набралось несколько, — остальное подбирается уже под неё. YouTube
+     * отвечает не каждой сети и не сразу: долго его не ждём, начинаем с запаса, а найденное встанет следом
+     */
+    suspend fun begin(): List<Song> = scope.async {
         val started = Core.now()
-        // Станция помнит, что на ней нравилось: пара недавних ♥ — сразу в плане, но долго музыка их не ждёт
+        // Станция помнит, что на ней нравилось: пара недавних ♥ — сразу в плане
         val likedIds = mix.memory.liked.takeLast(6).shuffled().take(2).map { it.videoId }
-        val liked = async { withDeadline(8_000) { expand(likedIds, isLiked = true) } }
-        loadMore()
-        liked.await()
+        val liked = scope.launch { expand(likedIds, isLiked = true) }
+        val search = scope.launch {
+            var isMore = true
+            while (isMore && !isClosed && mix.freshCount < 8 && Core.now() - started < 30_000) isMore = loadMore(8)
+            liked.join()
+        }
+        withDeadline(5_000) { search.join() }
         val ready = mutableListOf<Song>()
-        while (true) {
-            val hasMore = mix.freshCount >= 8 || loadMore()
+        while (ready.size < 4 && !isClosed && Core.now() - started < 30_000) {
+            if (mix.freshCount < 8) addStock()
             val next = nextSongs(8, ready.map { RadioMix.artistKey(it.artist) })
-            if (next.isEmpty() && !hasMore) break
             ready += next
-            if (ready.size >= 4 || Core.now() - started > (if (ready.isEmpty()) 40_000 else 20_000)) break
+            // Ни одна не подошла, а новых нет: ждём, что найдёт YouTube, и только потом сдаёмся
+            if (next.isEmpty() && mix.freshCount == 0 && (!search.isActive || withDeadline(8_000) { search.join() } == null)) break
         }
         ready
-    }
+    }.await()
 
     override fun resume(upcoming: List<Song>) {
         val fitting = upcoming.filter { RadioGuard.fits(it, station, isChecked = true) }
@@ -165,7 +180,7 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
         work()
     }
 
-    private fun remember() = RadioMemoryStore.save(station.id, mix.memory)
+    private fun remember() = RadioMemoryStore.save(station.id, mix.memory.copy(next = mix.spare(30).takeIf { it.size >= 8 } ?: left))
 
     // MARK: Подбор
 
@@ -199,25 +214,41 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
     }
 
     private suspend fun addSongs(): Boolean {
-        if (mix.freshCount < 30) loadMore()
-        val songs = nextSongs(PORTION, artists(deck.upcoming)).filter { it.key !in lastHeard }
+        val songs = nextSongs(gather(30), artists(deck.upcoming)).filter { it.key !in lastHeard }
         if (!isPlaying || songs.isEmpty()) { mix.release(songs); return false }
         deck.append(songs, context)
         return true
+    }
+
+    /** Поиск новых песен идёт сам по себе, один за раз */
+    private var search: Job? = null
+
+    /**
+     * Чтобы было из чего выбирать. Готовые песни поиска не ждут; нет их — ждём, но не тогда, когда музыка вот-вот замолчит:
+     * YouTube может думать и минуту. Возвращает, сколько песен взять
+     */
+    private suspend fun gather(wanted: Int): Int {
+        if (mix.freshCount >= wanted) return PORTION
+        val job = search?.takeIf { it.isActive } ?: scope.launch { loadMore(wanted) }.also { search = it }
+        while (mix.freshCount < 8 && withDeadline(5_000) { job.join() } == null) if (isUrgent) { addStock(); break }
+        // Новое вот-вот придёт — звучавшим очередь не забиваем
+        return if (job.isActive) mix.freshCount.coerceIn(3, PORTION) else PORTION
     }
 
     /** ♥ или 👎: песни, которые ещё не звучали, подбираем заново */
     private suspend fun makeNewPlan(source: String?) {
         val old = deck.upcoming
         mix.release(old)
-        if (mix.freshCount < 30) loadMore()
-        val songs = nextSongs(PORTION, artists(emptyList()), source).filter { it.key !in lastHeard }
+        val songs = nextSongs(gather(PORTION), artists(emptyList()), source).filter { it.key !in lastHeard }
         if (!isPlaying) return
         if (songs.isEmpty()) { mix.reserve(old); return }
         deck.replaceUpcoming(songs, context)
         mix.reserve(deck.upcoming)
         hasOldPlan = false
     }
+
+    /** Музыка вот-вот замолчит: дослушивают последние песни или листают их одну за другой */
+    private val isUrgent: Boolean get() = !isPlaying || deck.upcoming.size < 4
 
     /** Исполнители, которые прозвучат перед новыми песнями: один и тот же не должен идти подряд */
     private fun artists(upcoming: List<Song>): List<String> = (listOfNotNull(deck.current) + upcoming).map { RadioMix.artistKey(it.artist) }
@@ -253,20 +284,42 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
 
     /** Обложка, название, альбом и пометка «E» — тем песням, которые нашлись в каталоге. Долго музыка их не ждёт */
     private suspend fun captions(songs: List<Song>): Map<String, Song> {
+        if (songs.isEmpty()) return emptyMap()
         val found = ConcurrentHashMap<String, Song>()
-        withDeadline(5_000) {
+        withDeadline(if (isUrgent) minOf(captionPatience, 2_500) else captionPatience) {
             coroutineScope { songs.map { song -> async { Catalog.caption(song)?.let { found[song.id] = it } } }.awaitAll() }
         }
+        captionPatience = if (found.isEmpty()) 1_500 else 5_000
         return found
     }
 
     // MARK: Откуда песни
 
+    private val loading = Mutex()
+
+    /** Чтобы не звучавших песен было не меньше `wanted`. true — они есть или нашлось что-то новое. Одна загрузка за раз: вторая ждёт первую */
+    private suspend fun loadMore(wanted: Int): Boolean =
+        mix.freshCount >= wanted || loading.withLock { mix.freshCount >= wanted || findMore() || addStock() }
+
+    /** Песни, которые от ответов YouTube не зависят: не прозвучавшие в прошлый раз и те, с которыми станция приходит на телефон */
+    private fun addStock(): Boolean {
+        if (hasStock) return false
+        hasStock = true
+        val starters = RadioStations.starters(station.id)
+        curatedSongs += starters.map { it.id }
+        val songs = RadioSongs.curate(left + starters).filter { RadioGuard.fits(it, station, isChecked = it.id in curatedSongs) }
+        val count = mix.add(RadioMix.Source("stock", RadioMix.Kind.Station, songs.map(RadioMix::Item)))
+        // Имена у этих песен уже точные, а обложка придёт и потом
+        captionPatience = 1_500
+        Core.log("Радио «${station.title}»: YouTube песен не дал, из запаса — $count")
+        return count > 0
+    }
+
     /**
-     * Ещё песен в запас: проверенные источники станции, потом плейлисты из поиска, потом похожее на её песни,
+     * Ещё песен: проверенные источники станции, потом плейлисты из поиска, потом похожее на её песни, потом запас,
      * в крайнем случае — чарт страны. true — нашлось то, что ещё не звучало
      */
-    private suspend fun loadMore(): Boolean {
+    private suspend fun findMore(): Boolean {
         // Плейлисты, где всё уже звучало, листаем не до конца: похожее найдётся быстрее
         for (attempt in 0 until 4) {
             if (playlists.isEmpty() && queries.isEmpty() && postponed.isEmpty()) break
@@ -287,7 +340,7 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
             val pages = loadSources(ids)
             if (pages.isEmpty()) {
                 // Нет связи — эти же плейлисты в следующий раз
-                if (YouTube.searchVideos("music") == null) { playlists.addAll(0, ids); return false }
+                if (!YouTube.isReachable()) { playlists.addAll(0, ids); return false }
                 // Проверенные источники здесь не открываются — отложим их, а музыку найдём поиском
                 if (ids.any { it in trusted } && queries.isNotEmpty()) {
                     postponed = (ids + playlists).filter { it in trusted }
@@ -302,7 +355,7 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
         }
         // Плейлисты кончились (или YouTube не отвечает на поиск) — музыка вокруг песен, которые в них были
         val around = mix.stationSongs.mapNotNull { it.videoId }.filter { it !in expanded }.shuffled().take(3)
-        if (expand(around, isLiked = false) > 0) return true
+        if (expand(around, isLiked = false) > 0 || addStock()) return true
 
         if (hasChart) return false
         val chart = withDeadline(15_000) { Catalog.chart(if (station.scene != null) "ru" else Apple.country) }.orEmpty()
@@ -312,9 +365,9 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
         return mix.add(RadioMix.Source("chart", RadioMix.Kind.Station, fitting.map(RadioMix::Item))) > 0
     }
 
-    /** Плейлисты и «похожее» на опорные песни станции */
+    /** Плейлисты и «похожее» на опорные песни станции. Пусто — всё равно что отказ: иначе станция перебрала бы так все источники и сдалась, не дойдя до поиска */
     private suspend fun loadSources(ids: List<String>): List<Page> =
-        load(ids, { it in curated }) { id -> if (id.startsWith("VL")) YouTube.playlist(id).videos.ifEmpty { null } else YouTube.mix(id) }
+        load(ids, { it in curated }) { id -> (if (id.startsWith("VL")) YouTube.playlist(id).videos else YouTube.mix(id))?.ifEmpty { null } }
 
     private fun addStation(page: Page): Int {
         val isList = page.id.startsWith("VL")
@@ -393,10 +446,10 @@ class RadioSession(val station: RadioStation, private val deck: Deck, private va
 }
 
 /**
- * Спросить сразу обо всём и не ждать самых медленных: пришла половина ответов — остальным ещё полторы секунды.
- * Порядок ответов — как у вопросов
+ * Спросить сразу обо всём и не ждать самых медленных: один ответил — остальных ждём ещё столько же и две секунды.
+ * Отказ YouTube идёт до десяти секунд, и музыка ждала бы его. Порядок ответов — как у вопросов
  */
-suspend fun <Q, A : Any> firstAnswers(questions: List<Q>, graceMs: Long = 1_500, ask: suspend (Q) -> A?): List<A> {
+suspend fun <Q, A : Any> firstAnswers(questions: List<Q>, ask: suspend (Q) -> A?): List<A> {
     if (questions.isEmpty()) return emptyList()
     val answers = arrayOfNulls<Any>(questions.size)
     coroutineScope {
@@ -404,12 +457,11 @@ suspend fun <Q, A : Any> firstAnswers(questions: List<Q>, graceMs: Long = 1_500,
         val jobs = questions.mapIndexed { index, question ->
             launch(kotlinx.coroutines.Dispatchers.Default) { answers[index] = ask(question); done.send(index) }
         }
-        var left = questions.size
-        while (left > 0) {
-            val hasEnough = answers.count { it != null } * 2 >= questions.size
-            val isDone = if (hasEnough) withDeadline(graceMs) { done.receive() } != null else { done.receive(); true }
-            if (!isDone) break
-            left -= 1
+        val started = Core.now()
+        var end = Long.MAX_VALUE
+        for (number in questions.indices) {
+            val index = withDeadline(end - Core.now()) { done.receive() } ?: break
+            if (answers[index] != null && end == Long.MAX_VALUE) end = Core.now() + (Core.now() - started) + 2_000
         }
         jobs.forEach { it.cancel() }
     }

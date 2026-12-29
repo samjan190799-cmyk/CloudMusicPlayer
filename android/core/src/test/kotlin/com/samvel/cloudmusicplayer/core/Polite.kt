@@ -10,11 +10,12 @@ object Polite {
     private var last = 0L
 
     fun install() {
-        Http.gate = { host ->
-            if ("youtube" in host) lock.withLock {
+        Http.gate = { url, _ ->
+            if ("youtube" in url.host) lock.withLock {
                 delay((last + 1_300 - System.currentTimeMillis()).coerceAtLeast(0))
                 last = System.currentTimeMillis()
             }
+            null
         }
     }
 }

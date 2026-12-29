@@ -100,6 +100,37 @@ object RadioStations {
     fun curated(station: String): List<String> = sources["list $station"].orEmpty().map { "VLRDCLAK5uy_$it" }
     fun seeds(station: String): List<String> = sources["seed $station"].orEmpty()
 
+    /** «номер ролика|секунды|исполнитель|название», «|e» — с пометкой «E» */
+    private val starters: Map<String, List<Song>> by lazy {
+        val result = LinkedHashMap<String, MutableList<Song>>()
+        var station = ""
+        for (line in lines("starters.txt")) {
+            if (line.startsWith("# ")) { station = line.drop(2); continue }
+            val parts = line.split('|')
+            result.getOrPut(station, ::mutableListOf) += Song.youTube(parts[0], parts[3], parts[2], parts[1].toInt()).copy(isExplicit = if (parts.size > 4) true else null)
+        }
+        result
+    }
+
+    /**
+     * Песни, с которыми станция приходит на телефон. YouTube открывает «миксы», плейлисты и поиск не каждой сети и не каждой
+     * стране, а сами песни — почти всем: молчит он — музыка начинается с них
+     */
+    fun starters(station: String): List<Song> = starters[station].orEmpty()
+
+    /** Станции, на которых поют эти исполнители, ближайшие — первыми. О вкусе ничего не известно — популярная музыка */
+    fun near(seeds: List<WaveSeed>): List<String> {
+        val points = HashMap<String, Double>()
+        val scenes = mapOf(RussianArtists.Scene.Pop to "rrupop", RussianArtists.Scene.Rap to "rrurap", RussianArtists.Scene.Chanson to "schanson")
+        for (seed in seeds.take(60)) {
+            val own = RussianArtists.scene(seed.name)?.mapNotNull(scenes::get) ?: genres.map { it.id }.filter { seed.key in artists.getValue(it) }
+            for (station in own) points.merge(station, seed.weight, Double::plus)
+        }
+        return points.entries.sortedByDescending { it.value }.take(3).map { it.key }.ifEmpty { listOf("rrupop", "g14") }
+    }
+
+    private val artists: Map<String, Set<String>> by lazy { genres.associate { station -> station.id to starters(station.id).map { Names.artistKey(it.artist) }.toSet() } }
+
     internal fun lines(name: String): List<String> =
         RadioStations::class.java.getResourceAsStream("/radio/$name")?.use { stream -> stream.readBytes().decodeToString().lines().filter { it.isNotBlank() } }.orEmpty()
 }

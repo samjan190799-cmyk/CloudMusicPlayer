@@ -94,7 +94,11 @@ class Wave(private val deck: Deck, private val scope: CoroutineScope, private va
         val style = if (taste.isEmpty) WaveStyle.Popular else style
         val seeds = pickSeeds(taste.seeds)
         // Немного исполнителей — чтобы музыка началась быстро
-        val songs = withDeadline(30_000) { batch(style, seeds.take(5), taste, 24) }.orEmpty()
+        val search = scope.async { withDeadline(40_000) { batch(style, seeds.take(5), taste, 24) }.orEmpty() }
+        var songs = withDeadline(7_000) { search.await() }.orEmpty()
+        // Каталоги молчат или отвечают слишком долго: начинаем с того, что под рукой, а найденное встанет следом
+        val isStock = songs.size < 8
+        if (isStock) songs = (songs + stock(style, taste, 24)).distinctBy { it.key }
         pool = songs.drop(12)
         queued.clear()
         playedNames.clear()
@@ -102,8 +106,10 @@ class Wave(private val deck: Deck, private val scope: CoroutineScope, private va
         note(first)
         val current = generation
         if (songs.isNotEmpty()) scope.launch {
+            val late = if (isStock) search.await() else emptyList()
             val more = if (seeds.size > 5) withDeadline(40_000) { batch(style, seeds.drop(5), taste, 30) }.orEmpty() else emptyList()
-            if (generation == current) pool = arrange((pool + more.filter { it.key !in queued }).distinctBy { it.key }.shuffled())
+            val found = (late + more).filter { it.key !in queued }
+            if (generation == current) pool = arrange(((if (isStock && found.size >= 8) emptyList() else pool) + found).distinctBy { it.key }.shuffled())
         }
         // Музыка ИИ не ждёт: он думает 5–10 с, и его песни встанут следующими
         val ask = advisor().takeIf { !taste.isEmpty }
@@ -147,23 +153,35 @@ class Wave(private val deck: Deck, private val scope: CoroutineScope, private va
         isRefilling = true
         val current = generation
         scope.launch {
-            val taste = Taste.now()
-            val style = if (taste.isEmpty) WaveStyle.Popular else style
-            // Без срока один зависший запрос остановил бы волну навсегда
-            val more = withDeadline(40_000) {
+            // Сорвись подбор на полпути — следующий вызов начнёт его заново
+            try { refill(current) } finally { if (generation == current) isRefilling = false }
+            if (generation == current && isActive) push()
+        }
+    }
+
+    private suspend fun refill(current: Int) {
+        val taste = Taste.now()
+        val style = if (taste.isEmpty) WaveStyle.Popular else style
+        // Без срока один зависший запрос остановил бы волну навсегда
+        val search = scope.async {
+            withDeadline(40_000) {
                 coroutineScope {
                     val suggested = async { advisor().takeIf { !taste.isEmpty }?.invoke(style, taste, playedNames.takeLast(60), 20).orEmpty() }
                     val catalog = batch(style, pickSeeds(taste.seeds), taste, 30)
                     blend(suggested.await(), catalog)
                 }
             }.orEmpty()
-            if (generation != current) return@launch
-            pool = (pool + fresh(more.distinctBy { it.key })).distinctBy { it.key }
-            // Каталог молчит — продолжаем тем, что включил бы после этой песни сам YouTube
-            if (pool.isEmpty()) pool = similarOnYouTube()
-            isRefilling = false
-            if (generation == current && isActive) push()
         }
+        // Каталоги думают, а музыка вот-вот замолчит — продолжаем запасом, найденное встанет следом
+        while (withDeadline(5_000) { search.join() } == null) if (generation == current && isActive && deck.upcoming.size < 3) {
+            if (pool.isEmpty()) pool = fresh(stock(style, taste, 20))
+            push()
+        }
+        if (generation != current) return
+        pool = (pool + fresh(search.await().distinctBy { it.key })).distinctBy { it.key }
+        // Каталог молчит — продолжаем тем, что включил бы после этой песни сам YouTube, а если молчит и он — запасом
+        if (pool.isEmpty()) pool = around(listOfNotNull(deck.current))
+        if (pool.isEmpty()) pool = fresh(stock(style, taste, 60))
     }
 
     /** Что ещё не звучало. Всё уже звучало (вкус пока маленький) — то, что звучало давно: волна не кончается */
@@ -172,11 +190,6 @@ class Wave(private val deck: Deck, private val scope: CoroutineScope, private va
         if (new.isNotEmpty()) return new
         val recent = queued.takeLast(15).toSet()
         return songs.filter { it.key !in recent }.sortedBy { queued.lastIndexOf(it.key) }
-    }
-
-    private suspend fun similarOnYouTube(): List<Song> {
-        val video = deck.current?.let { SoundFinder.known(it)?.videoId } ?: return emptyList()
-        return RadioSongs.curate(withDeadline(15_000) { YouTube.mix(video) }.orEmpty().filter { it.id != video && RadioSongs.isSong(it) }.map(RadioSongs::song))
     }
 
     private fun push() {
@@ -239,9 +252,26 @@ class Wave(private val deck: Deck, private val scope: CoroutineScope, private va
         /** Главные исполнители + случайные из остальных, чтобы волна не повторялась */
         private fun pickSeeds(seeds: List<WaveSeed>): List<WaveSeed> = seeds.take(6).shuffled() + seeds.drop(6).take(40).shuffled().take(8)
 
-        /** Собрать порцию песен под характер волны */
+        /** Что YouTube включил бы после этих песен. Нужны их ролики: берём те песни, что здесь уже звучали */
+        private suspend fun around(songs: List<Song>): List<Song> {
+            val videos = songs.mapNotNull { SoundFinder.known(it)?.videoId }.take(3)
+            val found = withDeadline(15_000) { firstAnswers(videos) { YouTube.mix(it) } }.orEmpty().flatten()
+            return RadioSongs.curate(found.filter { it.id !in videos && RadioSongs.isSong(it) }.map(RadioSongs::song))
+        }
+
+        /** Песни, которым не нужны ни каталоги, ни подсказки YouTube: свои и те, с которыми на телефон приходят станции, ближайшие ко вкусу */
+        private fun stock(style: WaveStyle, taste: Taste, count: Int): List<Song> {
+            fun fit(songs: List<Song>) = RadioSongs.curate(songs.shuffled()).filter { it.artistKey !in taste.out }
+            val own = if (style == WaveStyle.Discover) emptyList() else fit(Library.favorites.value + Library.history.value.take(100).map { it.song }).take(count / 2)
+            val near = RadioStations.near(taste.seeds).flatMapIndexed { place, station -> fit(RadioStations.starters(station)).take(count / (place + 1)) }
+            val others = near.filter { style != WaveStyle.Discover || it.key !in taste.known }.shuffled().take(count - own.size)
+            Core.log("Волна: каталоги молчат, из запаса — своих ${own.size}, популярных ${others.size}")
+            return arrange((own + others).distinctBy { it.key }.shuffled())
+        }
+
+        /** Собрать порцию песен под характер волны. У каждой части два источника: каталоги и YouTube открываются не каждой сети и не в каждой стране */
         suspend fun batch(style: WaveStyle, seeds: List<WaveSeed>, taste: Taste, size: Int): List<Song> = coroutineScope {
-            val hits = async { if (style.chart > 0) Catalog.chart().orEmpty() else emptyList() }
+            val hits = async { if (style.chart > 0) withDeadline(8_000) { Catalog.popular() }.orEmpty() else emptyList() }
 
             // 1. Свои исполнители: их популярные песни и похожие исполнители
             val found = firstAnswers(seeds.take(10)) { seed ->
@@ -250,17 +280,20 @@ class Wave(private val deck: Deck, private val scope: CoroutineScope, private va
                 val related = if (style.similar > 0) Deezer.related(id).orEmpty() else emptyList()
                 (top to related).takeIf { top.isNotEmpty() || related.isNotEmpty() }
             }
-            val own = found.flatMap { it.first }
+            var own = found.flatMap { it.first }
+            // Deezer молчит или в этой стране пуст — эти песни есть и в каталоге Apple, но он отвечает по одному
+            if (own.isEmpty()) own = seeds.take(3).flatMap { seed -> withDeadline(4_000) { Apple.songs(seed.name, 30) }.orEmpty().filter { it.artistKey == seed.key } }
             val ownKeys = taste.seeds.map { it.key }.toSet()
 
             // 2. Похожие исполнители, которых нет среди своих (для «Незнакомого» — особенно)
             val related = found.flatMap { it.second.take(8) }.filter { val key = Names.artistKey(it.title); key !in ownKeys && key !in taste.out }
                 .distinctBy { it.id }.shuffled().take(if (style == WaveStyle.Discover) 10 else 6)
-            val similar = firstAnswers(related) { Deezer.top(it.id, 25) }.flatten()
+            var similar = firstAnswers(related) { Deezer.top(it.id, 25) }.flatten()
+            if (similar.isEmpty() && style.similar > 0) similar = around((Library.favorites.value.take(60) + Library.history.value.take(60).map { it.song }).shuffled())
 
             // 3. Чарт страны (для «Популярного» и если больше ничего не нашлось)
             var chart = hits.await()
-            if (chart.isEmpty() && own.isEmpty() && similar.isEmpty()) chart = Catalog.chart().orEmpty()
+            if (chart.isEmpty() && own.isEmpty() && similar.isEmpty() && style.chart == 0.0) chart = withDeadline(8_000) { Catalog.popular() }.orEmpty()
             // Хиты своих и похожих исполнителей — вперёд
             if (own.isNotEmpty()) {
                 val close = ownKeys + found.flatMap { it.second }.map { Names.artistKey(it.title) }
