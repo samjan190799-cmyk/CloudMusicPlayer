@@ -3,7 +3,7 @@
  *  - карточка с песней рядом с громкостью и на экране блокировки, кнопки на клавиатуре и наушниках;
  *  - цвет рамки окна;
  *  - шифрование ключей (DPAPI): прочитать их сможет только тот же человек на том же компьютере;
- *  - страна и номер установки Windows.
+ *  - страна и номер установки Windows, прокси из её параметров.
  * Собирает `build.sh`. Интерфейсы карточки описаны здесь сами: в заголовках mingw их нет, порядок функций — из Windows SDK 10.0.28000
  */
 #define COBJMACROS
@@ -15,6 +15,7 @@
 #include <shcore.h>
 #include <shlwapi.h>
 #include <systemmediatransportcontrolsinterop.h>
+#include <winhttp.h>
 #include <winstring.h>
 #include <jni.h>
 
@@ -336,4 +337,51 @@ JNIEXPORT jstring JNICALL Java_com_samvel_cloudmusicplayer_phone_Windows_region(
     (void)type;
     if (place == GEOID_NOT_AVAILABLE || GetGeoInfoW(place, GEO_ISO2, text, ARRAYSIZE(text), 0) != 3) return NULL;
     return (*env)->NewString(env, (const jchar *)text, 2);
+}
+
+/* ---- Прокси */
+
+static jstring letters_of(JNIEnv *env, WCHAR *text) {
+    jstring answer = text ? (*env)->NewString(env, (const jchar *)text, (jsize)lstrlenW(text)) : NULL;
+    if (text) GlobalFree(text);
+    return answer;
+}
+
+/* Как записано в параметрах Windows: адрес сценария, прокси и сайты, которым он не нужен. Галочку «Определять параметры
+   автоматически» пропускаем: она стоит у всех, находит что-то редко, а поиск отнимает секунды */
+JNIEXPORT jobjectArray JNICALL Java_com_samvel_cloudmusicplayer_phone_Windows_settings(JNIEnv *env, jclass type) {
+    WINHTTP_CURRENT_USER_IE_PROXY_CONFIG found = { 0 };
+    jobjectArray all = (*env)->NewObjectArray(env, 3, (*env)->FindClass(env, "java/lang/String"), NULL);
+    (void)type;
+    if (!all || !WinHttpGetIEProxyConfigForCurrentUser(&found)) return NULL;
+    (*env)->SetObjectArrayElement(env, all, 0, letters_of(env, found.lpszAutoConfigUrl));
+    (*env)->SetObjectArrayElement(env, all, 1, letters_of(env, found.lpszProxy));
+    (*env)->SetObjectArrayElement(env, all, 2, letters_of(env, found.lpszProxyBypass));
+    return all;
+}
+
+/* Что говорит сценарий о сайте: прокси, пустая строка — «напрямую», NULL — сценарий не открылся */
+JNIEXPORT jstring JNICALL Java_com_samvel_cloudmusicplayer_phone_Windows_ask(JNIEnv *env, jclass type, jstring script, jstring site) {
+    static HINTERNET session;
+    WCHAR from[2048], to[2048];
+    WINHTTP_AUTOPROXY_OPTIONS how = { 0 };
+    WINHTTP_PROXY_INFO answer = { 0 };
+    jsize fromSize = (*env)->GetStringLength(env, script), toSize = (*env)->GetStringLength(env, site);
+    (void)type;
+    if (fromSize >= (jsize)ARRAYSIZE(from) || toSize >= (jsize)ARRAYSIZE(to)) return NULL;
+    (*env)->GetStringRegion(env, script, 0, fromSize, (jchar *)from);
+    (*env)->GetStringRegion(env, site, 0, toSize, (jchar *)to);
+    from[fromSize] = to[toSize] = 0;
+    if (!session) {
+        HINTERNET opened = WinHttpOpen(L"CloudPlayer", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
+        if (opened && InterlockedCompareExchangePointer(&session, opened, NULL)) WinHttpCloseHandle(opened);
+        if (!session) return NULL;
+        WinHttpSetTimeouts(session, 5000, 5000, 5000, 5000);
+    }
+    how.dwFlags = WINHTTP_AUTOPROXY_CONFIG_URL;
+    how.lpszAutoConfigUrl = from;
+    how.fAutoLogonIfChallenged = TRUE;
+    if (!WinHttpGetProxyForUrl(session, to, &how, &answer)) return NULL;
+    if (answer.lpszProxyBypass) GlobalFree(answer.lpszProxyBypass);
+    return answer.lpszProxy ? letters_of(env, answer.lpszProxy) : (*env)->NewString(env, (const jchar *)L"", 0);
 }

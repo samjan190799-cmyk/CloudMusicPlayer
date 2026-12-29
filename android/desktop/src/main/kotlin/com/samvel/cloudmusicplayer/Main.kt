@@ -98,6 +98,7 @@ object Program {
 
     fun start() {
         Core.logger = Journal::add
+        Windows.followProxy()
         prefs = ComputerPrefs(Machine.settings)
         Core.prefs = prefs
         Core.files = ComputerFiles(Machine.settings, Machine.cache)

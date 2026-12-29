@@ -55,7 +55,7 @@ cd "$here"
 x86_64-w64-mingw32-windres -c 65001 "-DNUMBERS=${version//./,},0" "-DVERSION=\\\"$version\\\"" launcher.rc -O coff -o "$work/launcher.res"
 $gcc -municode -mwindows launcher.c "$work/launcher.res" -o "$stage/CloudPlayer.exe" -lole32 -luuid -lshell32
 # Иначе место в памяти компоновщик выбирает по имени папки, и файл у каждого свой
-$gcc -shared -Wl,--disable-auto-image-base helper.c sound.c -o "$stage/native/helper.dll" -lruntimeobject -lshcore -lshlwapi -ldwmapi -lcrypt32 -lole32 -luuid -ladvapi32 -lmmdevapi
+$gcc -shared -Wl,--disable-auto-image-base helper.c sound.c -o "$stage/native/helper.dll" -lruntimeobject -lshcore -lshlwapi -ldwmapi -lcrypt32 -lole32 -luuid -ladvapi32 -lmmdevapi -lwinhttp
 
 echo "Установщик"
 find "$stage" -exec chmod u+rw {} + -exec touch -h -d "$(date -u -d "$(sed -n 's/^val day = LocalDate.of(\([0-9]*\), \([0-9]*\), \([0-9]*\)).*/\1-\2-\3/p' "$desktop/build.gradle.kts")" +%F)" {} +

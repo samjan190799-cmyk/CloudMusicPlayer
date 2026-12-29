@@ -7,7 +7,7 @@ param([Parameter(Mandatory)] [string]$Setup, [Parameter(Mandatory)] [string]$Son
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
-Add-Type -Path "$PSScriptRoot\Desk.cs" -ReferencedAssemblies System.Drawing, System.Core
+Add-Type -Path "$PSScriptRoot\Desk.cs" -ReferencedAssemblies System.Drawing, System.Core -IgnoreWarnings
 $Setup = (Resolve-Path $Setup).Path
 $Songs = (Resolve-Path $Songs).Path
 New-Item -ItemType Directory -Force $Shots | Out-Null
@@ -336,7 +336,7 @@ Part 'Звук, карточка Windows и кнопки на клавиатур
     Check 'Громкость меняется сразу' ([math]::Abs($after / $before - 0.49) -lt 0.03) ('{0:0.000} → {1:0.000}' -f $before, $after)
     foreach ($n in 1..6) { [Desk]::Key(0x26, 0x11) }
     # Человек выбрал в Windows другие колонки, надел или снял наушники
-    $usual = [Ear]::Main()
+    $usual = [Ear]::Chosen()
     $other = [Ear]::All() | Where-Object { $_ -ne $usual } | Select-Object -First 1
     if ($other) {
         [Ear]::Choose($other)
@@ -344,7 +344,7 @@ Part 'Звук, карточка Windows и кнопки на клавиатур
         Listen 'Выбрали другие колонки — музыка перешла на них' 660 3000
         [Ear]::Plug($other, $false)
         Start-Sleep 3
-        Check 'Их отключили — Windows вернулась к прежним' ([Ear]::Main() -eq $usual)
+        Check 'Их отключили — Windows вернулась к прежним' ([Ear]::Chosen() -eq $usual)
         Listen 'И музыка тоже' 660 3000
         [Ear]::Plug($other, $true)
         Start-Sleep 1

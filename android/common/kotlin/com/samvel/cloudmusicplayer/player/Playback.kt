@@ -618,9 +618,10 @@ object Playback : Deck {
 
     /** Эфир оборвался — подключаемся снова: музыка в фоне не должна замолкать из-за тоннеля или лифта */
     private fun reconnect() {
-        failures += 1
+        // Пока связи нет, станция не виновата: попытки не в счёт. Связь вернулась — у неё снова три, первая в машине часто срывается
+        if (Connection.isOnline.value) failures += 1 else failures = 0
         player.seekToDefaultPosition()
-        if (!Connection.isOnline.value || failures <= 3) { waitForNetwork(); return }
+        if (failures <= 3) { waitForNetwork(); return }
         problem = "«${current?.title}» не отвечает — попробуйте другую станцию"
         Engine.release()
         changed()

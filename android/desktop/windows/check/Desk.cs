@@ -290,7 +290,7 @@ public static class Ear
     }
 
     /// Те, что выбраны в Windows
-    public static string Main()
+    public static string Chosen()
     {
         IDevice device;
         string id;

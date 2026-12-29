@@ -2,6 +2,7 @@ package com.samvel.cloudmusicplayer.phone
 
 import com.samvel.cloudmusicplayer.core.Core
 import java.io.File
+import java.net.ProxySelector
 
 /**
  * То, чего Java о Windows не умеет: шифрование ключей, цвет рамки, карточка с песней и кнопки на клавиатуре.
@@ -19,6 +20,9 @@ object Windows {
     fun number(): String? = if (isHere) machine() else null
     /** Страна из параметров Windows: «AM», «RU» */
     fun country(): String? = if (isHere) region() else null
+
+    /** Прокси из параметров Windows — для всех запросов программы */
+    fun followProxy() { if (isHere) ProxySelector.setDefault(SystemProxy({ settings()?.let { SystemProxy.Settings(it[0], it[1], it[2]) } }, ::ask)) }
 
     /** Рамка окна — в цвет программы. `ready` — окно уже на экране: повторный запуск программы вынесет вперёд его */
     fun dress(window: Long, isNight: Boolean, back: Int, text: Int) { if (isHere && window != 0L) frame(window, isNight, back, text) }
@@ -38,6 +42,8 @@ object Windows {
     @JvmStatic private external fun protect(bytes: ByteArray, isLock: Boolean): ByteArray?
     @JvmStatic private external fun machine(): String?
     @JvmStatic private external fun region(): String?
+    @JvmStatic private external fun settings(): Array<String?>?
+    @JvmStatic private external fun ask(script: String, site: String): String?
     @JvmStatic private external fun frame(window: Long, isNight: Boolean, back: Int, text: Int)
     @JvmStatic private external fun card(window: Long): Boolean
     @JvmStatic private external fun song(title: String, artist: String, album: String, picture: ByteArray?)
