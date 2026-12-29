@@ -46,8 +46,10 @@ struct WaveSeed {
 /// Снимок вкуса: избранное, история, подписки, медиатека и отметки «не нравится»
 struct WaveTaste {
     var seeds: [WaveSeed] = []
-    /// «исполнитель|название» песен, которые человек уже знает (для «Незнакомого»)
-    var knownSongs: Set<String> = []
+    /// Песни, которые человек уже знает: с ♥, из истории, своих плейлистов и медиатеки (для «Незнакомого»)
+    var knownSongs = KnownSongs()
+    /// Из них — только с ♥
+    var favoriteSongs = KnownSongs()
     /// Исполнители, которых волна больше не ставит: много 👎 или попросили ассистента
     var dislikedArtists: Set<String> = []
     /// Исполнители, у которых 👎 больше, чем ♥: ИИ их не предлагает
@@ -201,7 +203,8 @@ final class MyWave: ObservableObject, EndlessSource {
             if isStock { songs = WaveBuilder.unique((isSilent ? [] : songs) + Self.stock(style: style, taste: taste, count: 24)) }
             // Музыка ИИ не ждёт: он думает 5–10 с, и его песни встанут следующими. Ждём, только если больше ничего нет
             let suggested = await withDeadline(songs.isEmpty ? 20 : 0.05) { await aiTask.value }
-            let quick = Self.blend(ai: suggested ?? [], catalog: songs)
+            // Пока подобранное заранее ждало, песню могли услышать или поставить ей ♥
+            let quick = Self.unheard(Self.blend(ai: suggested ?? [], catalog: songs), style: style, taste: taste)
             guard let self = self, self.generation == current else { return }
             guard !quick.isEmpty else {
                 self.isLoading = false
@@ -219,13 +222,18 @@ final class MyWave: ObservableObject, EndlessSource {
             AudioPlayerManager.shared.isShuffleEnabled = false
             // Крутилка — пока не найдётся звук первой песни
             let spare = isStock ? [] : Self.stock(style: style, taste: taste, count: 4)
-            AppleSongPlayback.shared.playFirstAvailable(first, context: Self.context, spare: spare) { _ in
+            AppleSongPlayback.shared.playFirstAvailable(first, context: Self.context, spare: spare) { isStarted in
                 guard self.generation == current else { return }
                 self.isLoading = false
+                // Ролик первой песни узнали только сейчас, а на нём может стоять ♥
+                if isStarted, style == .discover, let track = AudioPlayerManager.shared.currentTrack,
+                   PlaylistManager.shared.isTrackFavorite(trackId: track.id) {
+                    AudioPlayerManager.shared.nextTrack()
+                }
                 guard suggested == nil else { return }
                 Task { @MainActor in
                     let late = await aiTask.value
-                    if self.generation == current { self.putNext(late) }
+                    if self.generation == current { self.putNext(Self.unheard(late, style: style, taste: taste)) }
                 }
             }
             await self.fillPool(current, late: isStock ? search : nil, style: style, seeds: Array(seeds.dropFirst(5)), taste: taste)
@@ -240,7 +248,7 @@ final class MyWave: ObservableObject, EndlessSource {
             found += await withDeadline(40) { await WaveBuilder.batch(style: style, seeds: seeds, taste: taste, size: 30) } ?? []
         }
         guard generation == current else { return }
-        let new = WaveBuilder.unique(found.filter { !queued.contains(WaveBuilder.songKey($0)) })
+        let new = Self.unheard(WaveBuilder.unique(found.filter { !queued.contains(WaveBuilder.songKey($0)) }), style: style, taste: taste)
         // Начинали с запаса, а каталоги всё-таки ответили: песни под вкус встают сразу за следующей
         if late != nil, new.count >= 8, isActive, !AppleSongPlayback.shared.isSearchSilent {
             pool = []
@@ -331,10 +339,13 @@ final class MyWave: ObservableObject, EndlessSource {
             }
             let found = await search.value
             guard let self = self, self.generation == current else { return }
-            self.pool = WaveBuilder.unique(self.pool + self.fresh(found))
+            self.pool = WaveBuilder.unique(self.pool + self.fresh(Self.unheard(found, style: style, taste: taste)))
             // Каталоги молчат или в них всё уже было — продолжаем тем, что включил бы после этой песни сам YouTube,
             // а если молчит и он — запасом
-            if self.pool.isEmpty { self.pool = await WaveBuilder.around([AudioPlayerManager.shared.currentTrack?.id].compactMap { $0 }) }
+            if self.pool.isEmpty {
+                let near = await WaveBuilder.around([AudioPlayerManager.shared.currentTrack?.id].compactMap { $0 })
+                self.pool = Self.unheard(near, style: style, taste: taste)
+            }
             guard self.generation == current else { return }
             if self.pool.isEmpty { self.pool = self.fresh(Self.stock(style: style, taste: taste, count: 60)) }
             self.refilling = false
@@ -352,6 +363,21 @@ final class MyWave: ObservableObject, EndlessSource {
             .sorted { (old[$0.key] ?? 0) < (old[$1.key] ?? 0) }.map { $0.song }
     }
 
+    /// «Незнакомое» — только песни, которых человек ещё не знает; через эту проверку проходит всё, что попадает в очередь.
+    /// Незнакомых не осталось — те, что он слышал, но без ♥: волна не должна замолчать. Другие характеры берут всё
+    static func unheard(_ songs: [AppleSong], style: WaveStyle, taste: WaveTaste) -> [AppleSong] {
+        guard style == .discover else { return songs }
+        let pairs = AppleSongPlayback.shared.resolved
+        func isKnown(_ song: AppleSong, in known: KnownSongs) -> Bool {
+            if known.contains(song) { return true }
+            // Названия разные, а ролик, которым песня зазвучит, — тот самый
+            guard let pair = pairs[song.id] else { return false }
+            return known.contains(video: pair.id)
+        }
+        let new = songs.filter { !isKnown($0, in: taste.knownSongs) }
+        return new.isEmpty ? songs.filter { !isKnown($0, in: taste.favoriteSongs) } : new
+    }
+
     /// Песни, которым не нужны ни каталоги, ни подсказки YouTube: свои и те, с которыми на телефон приходят станции, —
     /// ближайшие ко вкусу
     private static func stock(style: WaveStyle, taste: WaveTaste, count: Int) -> [AppleSong] {
@@ -367,7 +393,7 @@ final class MyWave: ObservableObject, EndlessSource {
         for (place, station) in RadioStarters.near(taste.seeds).enumerated() {
             near += fit(RadioStarters.songs(for: station)).prefix(count / (place + 1))
         }
-        let others = near.filter { style != .discover || !taste.knownSongs.contains(WaveBuilder.songKey($0)) }.shuffled().prefix(count - own.count)
+        let others = unheard(near, style: style, taste: taste).shuffled().prefix(count - own.count)
         print("MyWave: каталоги молчат, из запаса — своих \(own.count), популярных \(others.count)")
         return WaveBuilder.arrange(WaveBuilder.unique(own + others))
     }
@@ -414,12 +440,17 @@ final class MyWave: ObservableObject, EndlessSource {
         guard isFavorite else { return }
         let current = generation
         let taste = Self.currentTaste()
+        let style = self.style
+        // В запасе может ждать та же песня под другой подписью
+        pool = Self.unheard(pool, style: style, taste: taste)
         let key = WaveBuilder.artistKey(song.artist)
         guard let seed = taste.seeds.first(where: { $0.key == key }) else { return }
         Task { @MainActor [weak self] in
-            let similar = await withDeadline(20) {
-                await WaveBuilder.batch(style: .favorite, seeds: [seed], taste: taste, size: 8)
+            // В «Незнакомом» и похожее — только новое: раньше отсюда приходили песни, у которых уже есть ♥
+            let found = await withDeadline(20) {
+                await WaveBuilder.batch(style: .favorite, seeds: [seed], taste: taste, size: 8, onlyNew: style == .discover)
             } ?? []
+            let similar = Self.unheard(found, style: style, taste: taste)
             guard let self = self, self.generation == current, self.isActive else { return }
             let playback = AppleSongPlayback.shared
             let waiting = playback.upcomingSongs
@@ -435,6 +466,16 @@ final class MyWave: ObservableObject, EndlessSource {
             }
             playback.replaceUpcoming(with: WaveBuilder.arrangeKeepingOrder(songs), context: Self.context)
         }
+    }
+
+    /// Нашёлся ролик песни, и на нём уже стоит ♥: по названию её не узнали, а песня та самая — в «Незнакомом» ей не место
+    func pairFound(_ song: AppleSong, video: String) {
+        guard style == .discover, isActive, PlaylistManager.shared.isTrackFavorite(trackId: video) else { return }
+        let playback = AppleSongPlayback.shared
+        let waiting = playback.upcomingSongs
+        let staying = waiting.filter { $0.id != song.id }
+        guard staying.count < waiting.count else { return }
+        playback.replaceUpcoming(with: staying, context: Self.context)
     }
 
     func tasteChanged() {
@@ -538,19 +579,25 @@ final class MyWave: ObservableObject, EndlessSource {
         for name in MusicMemory.shared.artists(.love) {
             add(name, weight: 6)
         }
-        for song in favorites() {
-            add(song.artist, weight: 3)
-            taste.knownSongs.insert(WaveBuilder.songKey(artist: song.artist, title: song.title))
+        for track in favoriteTracks() {
+            guard let shown = display(track) else { continue }
+            add(shown.artist, weight: 3)
+            taste.favoriteSongs.insert(track, shown: shown)
+            taste.knownSongs.insert(track, shown: shown)
         }
         for (index, entry) in ListeningHistory.shared.entries.prefix(400).enumerated() {
             guard let shown = display(entry.track) else { continue }
             // Недавнее весит больше: вкус меняется
             let recency = index < 40 ? 1.5 : 1.0
             add(shown.artist, weight: Double(min(entry.playCount, 6)) * recency)
-            taste.knownSongs.insert(WaveBuilder.songKey(artist: shown.artist, title: shown.title))
+            taste.knownSongs.insert(entry.track, shown: shown)
+        }
+        for playlist in PlaylistManager.shared.playlists where playlist.id != PlaylistManager.favoritesUUID {
+            for track in playlist.tracks { taste.knownSongs.insert(track) }
         }
         for track in LibraryStore.shared.tracks.prefix(2000) {
             add(track.display.artist, weight: 0.3)
+            taste.knownSongs.insert(title: track.title, artist: track.artist ?? "", video: track.source == .youtube ? track.id : nil)
         }
 
         let opinions = artistOpinions()
@@ -653,8 +700,11 @@ enum WaveBuilder {
     }
 
     /// Собрать порцию песен под характер волны. У каждой части два источника: каталоги и YouTube открываются не каждой
-    /// сети и не в каждой стране
-    static func batch(style: WaveStyle, seeds: [WaveSeed], taste: WaveTaste, size: Int) async -> [AppleSong] {
+    /// сети и не в каждой стране. `onlyNew` — без песен, которые человек уже знает («Незнакомое» и так собирается без них)
+    static func batch(style: WaveStyle, seeds: [WaveSeed], taste: WaveTaste, size: Int, onlyNew: Bool = false) async -> [AppleSong] {
+        let dropsKnown = onlyNew || style == .discover
+        // Подписи знакомых песен разбираем, пока отвечают каталоги: потом о них спросят и с главного потока
+        if dropsKnown { Task { taste.knownSongs.warmUp() } }
         let catalog = WaveCatalog.shared
         // Чарт страны для «Популярного» — вместе с исполнителями, а не после них
         async let popular = style.mix.chart > 0 ? hits() : []
@@ -704,20 +754,19 @@ enum WaveBuilder {
             }
         }
 
-        // Фильтры: «не нравится», уже звучало недавно, для «Незнакомого» — знакомые песни
-        func clean(_ list: [WaveSong], dropKnown: Bool) -> [AppleSong] {
+        // Фильтры: «не нравится», уже звучало недавно, для «Незнакомого» — знакомые песни, откуда бы они ни пришли
+        func clean(_ list: [WaveSong]) -> [AppleSong] {
             let base = RadioSongs.curate(list.map { $0.song }).filter { song in
-                !taste.dislikedArtists.contains(artistKey(song.artist)) && (!dropKnown || !taste.knownSongs.contains(songKey(song)))
+                !taste.dislikedArtists.contains(artistKey(song.artist)) && (!dropsKnown || !taste.knownSongs.contains(song))
             }
             // Раньше здесь помнили id песен Apple Music
             let fresh = base.filter { !taste.recent.contains(songKey($0)) && !taste.recent.contains($0.id) }
             // Если свежего мало (небольшой вкус) — разрешаем повторы
             return fresh.count >= 8 ? fresh : base
         }
-        let dropKnown = style == .discover
-        let ownPart = clean(seedSongs, dropKnown: dropKnown).shuffled()
-        let similarPart = clean(similarSongs, dropKnown: dropKnown).shuffled()
-        let chartPart = clean(chartSongs, dropKnown: false)
+        let ownPart = clean(seedSongs).shuffled()
+        let similarPart = clean(similarSongs).shuffled()
+        let chartPart = clean(chartSongs)
 
         let mix = style.mix
         var picked: [AppleSong] = []

@@ -150,6 +150,7 @@ final class AppSelfTest: ObservableObject {
         stage = "Эфирное радио"
         await liveRadioCheck()
         songOfDayCheck()
+        knownSongsCheck()
         stage = "Обложки"
         await coversCheck()
         stage = "Песни Apple Music"
@@ -909,6 +910,30 @@ final class AppSelfTest: ObservableObject {
         } else {
             record("Песня дня", .warning, "не выбрана — нет избранного, истории и медиатеки")
         }
+    }
+
+    /// «Незнакомое» не ставит песни, которые человек уже знает, — как бы их ни подписали
+    private func knownSongsCheck() {
+        func song(_ artist: String, _ title: String) -> AppleSong {
+            AppleSong(id: "\(artist)|\(title)", title: title, artist: artist, album: nil, durationSeconds: 200, artworkTemplate: nil)
+        }
+        let taste = WaveTaste()
+        taste.knownSongs.insert(title: "Сирун Яр", artist: "Арам Асатрян")
+        taste.knownSongs.insert(title: "На дне feat. Егор Крид", artist: "Моргенштерн")
+        taste.knownSongs.insert(title: "Miyagi - Captain", artist: "Hajime Records")
+        taste.knownSongs.insert(title: "Hello", artist: "Adele")
+        taste.knownSongs.insert(title: "Запись с концерта", artist: "Чей-то канал", video: "dQw4w9WgXcQ")
+        let familiar = [
+            song("Aram Asatryan", "Sirun Yar"),
+            song("MORGENSHTERN", "На дне (feat. Егор Крид)"),
+            song("Miyagi & Эндшпиль", "Captain"),
+            RadioSongs.song(videoID: "dQw4w9WgXcQ", title: "Never Gonna Give You Up", artist: "Rick Astley", seconds: 213)
+        ]
+        let new = [song("Miyagi & Эндшпиль", "I Got Love"), song("Lionel Richie", "Hello")]
+        let kept = MyWave.unheard(familiar + new, style: .discover, taste: taste).map { $0.id }
+        let others = MyWave.unheard(familiar + new, style: .favorite, taste: taste)
+        check(kept == new.map { $0.id } && others.count == familiar.count + new.count, "«Незнакомое» без знакомых песен",
+              "знакомых \(familiar.count), новых \(new.count), осталось: \(kept.joined(separator: ", "))")
     }
 
     private func regionCheck() {

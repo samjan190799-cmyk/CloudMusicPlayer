@@ -1274,6 +1274,52 @@ do {
     check(!path.isEmpty && status == 200, "Программа плеера есть и по запасному адресу", "\(path.isEmpty ? "в iframe_api его нет" : path), HTTP \(status)")
 }
 
+// Одной и той же песне YouTube то назначает рекламу, то нет, и заказать её нельзя — поэтому ссылку с рекламой и ссылку,
+// по которой отдают только начало файла, изображает поддельный сервер
+final class FakeVideoServer: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "googlevideo.test" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func number(_ name: String) -> Double { items.first { $0.name == name }?.value.flatMap { Double($0) } ?? 0 }
+        let range = (request.value(forHTTPHeaderField: "Range") ?? "").dropFirst("bytes=".count)
+        let offset = range.split(separator: "-").first.flatMap { Double($0) } ?? 0
+        let isServed = Date().timeIntervalSinceReferenceDate >= number("opens") && offset < number("served")
+        guard let response = HTTPURLResponse(url: url, statusCode: isServed ? 206 : 403, httpVersion: "HTTP/1.1", headerFields: nil) else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(count: isServed ? 2 : 0))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+section("Ссылка: реклама перед песней и неполный файл")
+do {
+    URLProtocol.registerClass(FakeVideoServer.self)
+    defer { URLProtocol.unregisterClass(FakeVideoServer.self) }
+    func link(opensIn seconds: Double = 0, served: Int = 4_000_000) -> URL {
+        let opens = Date().addingTimeInterval(seconds).timeIntervalSinceReferenceDate
+        return URL(string: "https://googlevideo.test/audio?clen=4000000&served=\(served)&opens=\(opens)")!
+    }
+    let whole = await YouTubeLinks.servesWholeFile(link())
+    check(whole == true, "Файл отдают до конца — ссылка годится")
+    let partial = await YouTubeLinks.servesWholeFile(link(served: 1_048_576))
+    check(partial == false, "Отдают только первый мегабайт — ссылка не годится")
+    let started = Date()
+    let opened = await YouTubeLinks.waitUntilOpen(link(opensIn: 2.5), until: started.addingTimeInterval(4), asksEarly: true)
+    let waited = Date().timeIntervalSince(started)
+    check(opened && waited >= 2.4 && waited < 3.9, "Реклама: песня начинается, как только YouTube открыл ссылку",
+          String(format: "ссылка открылась через 2,5 с, дождались: %@ за %.1f с", opened ? "да" : "нет", waited))
+    let closed = await YouTubeLinks.waitUntilOpen(link(opensIn: 60), until: Date().addingTimeInterval(1), asksEarly: true)
+    check(!closed, "Ссылка закрыта и после рекламы — плееру её не отдаём")
+
+    service.noteRefusal("LOGIN_REQUIRED: Sign in to confirm you’re not a bot", for: "selftest")
+    service.noteCutLink(of: "IOS", for: "selftest")
+    check(SoundRefusal.isWholeNetwork(service.lastExtractionFailureReason(for: "selftest")), "Отказ всей сети не заслоняет ссылка с началом файла")
+}
+
 // MARK: - 6. Объединение одновременных запросов
 
 section("Параллельные запросы")

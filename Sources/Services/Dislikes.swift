@@ -270,10 +270,13 @@ final class Dislikes: ObservableObject {
         options: [.caseInsensitive]
     )
 
-    private static func titleKey(_ title: String) -> String {
+    static func withoutGuests(_ title: String) -> String {
         let range = NSRange(title.startIndex..., in: title)
-        let clean = guestRegex?.stringByReplacingMatches(in: title, options: [], range: range, withTemplate: "") ?? title
-        return AppleMusicCatalog.normalized(clean)
+        return guestRegex?.stringByReplacingMatches(in: title, options: [], range: range, withTemplate: "") ?? title
+    }
+
+    private static func titleKey(_ title: String) -> String {
+        AppleMusicCatalog.normalized(withoutGuests(title))
     }
 
     /// Длинное название не должно вытеснить из сообщения его смысл

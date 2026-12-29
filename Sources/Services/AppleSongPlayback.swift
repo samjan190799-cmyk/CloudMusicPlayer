@@ -1082,6 +1082,7 @@ final class AppleSongPlayback: ObservableObject {
             self.resolved[requested.id] = track
             KnownCovers.remember(track.thumbnailUrl, for: track.id)
             self.scheduleSave()
+            MyWave.shared.pairFound(requested, video: track.id)
             return (track, true)
         }
     }

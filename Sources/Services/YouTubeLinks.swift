@@ -34,12 +34,19 @@ actor YouTubeLinks {
 
     private var loaded: Loaded?
     private var loadTask: Task<Loaded, Error>?
-    /// Разные видео подряд не сыграли — похоже, программа плеера сменилась, разобранная уже не подходит
-    private var recentFailures: [String] = []
-    /// Ссылки, выданные этим путём (последние)
-    private var issuedLinks: [URL] = []
+    /// Разные видео не сыграли за последние полчаса — похоже, программа плеера сменилась, разобранная уже не подходит
+    private var recentFailures: [(videoId: String, date: Date)] = []
+    /// Ссылки, выданные этим путём (последние), и когда выданы
+    private var issuedLinks: [(url: URL, date: Date)] = []
     /// Подготовка не удалась — до этого времени не пробуем снова, песни сразу идут прежним путём
     private var retryAfter = Date.distantPast
+    /// Клиенту visionOS отдали только начало файла — до этого времени его больше не спрашиваем
+    private var visionRetryAfter = Date.distantPast
+    /// Можно ли спрашивать ссылку раньше, чем кончится объявленная реклама (см. `waitUntilOpen`)
+    private var asksBeforeAdEnds = true
+
+    /// Рекламу длиннее этой не ждём, с: песню, которая столько молчит, уже переключат
+    private static let longestAd: TimeInterval = 20
 
     /// Через сколько программу стоит свериться заново (не из-за провала, а планово)
     private static let staleAfter: TimeInterval = 12 * 3600
@@ -51,18 +58,16 @@ actor YouTubeLinks {
         _ = try? await ensureLoaded()
     }
 
-    /// Песня по ссылке не сыграла. Виновата программа плеера, только если YouTube и правда отвечает 403:
-    /// обрыв интернета — не повод её забывать. Повторилось на трёх разных песнях — программа устарела
+    /// Песня по ссылке не сыграла. Виновата программа плеера, только если YouTube отвечает 403 на свежую ссылку:
+    /// обрыв интернета — не повод её забывать, а ссылка, выданная давно, закрывается и сама — например, сменилась сеть.
+    /// Повторилось на трёх разных песнях — программа устарела
     func reportFailure(for videoId: String, link: URL) async {
-        guard issuedLinks.contains(link) else { return } // ссылку выдал прежний путь
-        var probe = URLRequest(url: link)
-        probe.timeoutInterval = 8
-        probe.setValue("bytes=0-1", forHTTPHeaderField: "Range")
-        guard let answer = try? await URLSession.shared.data(for: probe),
-              (answer.1 as? HTTPURLResponse)?.statusCode == 403 else { return }
-        recentFailures.append(videoId)
-        if recentFailures.count > 6 { recentFailures.removeFirst(recentFailures.count - 6) }
-        if Set(recentFailures).count >= 3 {
+        // Нет в списке — ссылку выдал прежний путь
+        guard let issued = issuedLinks.last(where: { $0.url == link }), Date().timeIntervalSince(issued.date) < 300,
+              await Self.status(of: link) == 403 else { return }
+        recentFailures.removeAll { Date().timeIntervalSince($0.date) > 1800 }
+        recentFailures.append((videoId, Date()))
+        if Set(recentFailures.map { $0.videoId }).count >= 3 {
             print("YouTubeLinks: ⚠️ программа плеера перестала подходить — забываем её")
             forget()
         }
@@ -137,7 +142,32 @@ actor YouTubeLinks {
     // MARK: - Публичный вход
 
     /// Ссылка на звук за один короткий запрос (а не полная расшифровка с нуля). `nil` — попробуйте прежний путь.
+    /// `timeout` — срок на ответ YouTube; у рекламы перед песней он свой (`longestAd`)
     func audioURL(for videoId: String, timeout: TimeInterval) async -> URL? {
+        let started = Date()
+        // Вторая попытка — только если ссылка осталась закрытой и после рекламы, а ждут ещё недолго
+        for _ in 0..<2 where Date().timeIntervalSince(started) < 12 {
+            guard let found = await answer(for: videoId, timeout: timeout) else {
+                Self.setHealthy(false)
+                return nil
+            }
+            let wait = found.availableAt.timeIntervalSinceNow
+            guard wait <= Self.longestAd else { return nil } // реклама слишком длинная — пусть решает YouTubeKit
+            if wait > 1 { print("YouTubeLinks: перед \(videoId) реклама \(Int(wait.rounded())) с — ждём") }
+            if await Self.waitUntilOpen(found.url, until: found.availableAt, asksEarly: asksBeforeAdEnds) {
+                Self.setHealthy(true)
+                issuedLinks.append((found.url, Date()))
+                if issuedLinks.count > 200 { issuedLinks.removeFirst(issuedLinks.count - 200) }
+                return found.url
+            }
+            guard !Task.isCancelled else { return nil }
+            // Возможно, ссылку закрыли насовсем за вопросы раньше срока: дальше ждём молча
+            asksBeforeAdEnds = false
+        }
+        return nil
+    }
+
+    private func answer(for videoId: String, timeout: TimeInterval) async -> Answer? {
         await withCheckedContinuation { continuation in
             let first = FirstAnswer(continuation)
             Task { first.finish(await self.resolve(videoId: videoId)) }
@@ -151,36 +181,23 @@ actor YouTubeLinks {
     /// Отвечает один раз — тому, кто успел первым (группа задач ждала бы и опоздавшего)
     private final class FirstAnswer: @unchecked Sendable {
         private let lock = NSLock()
-        private var continuation: CheckedContinuation<URL?, Never>?
-        init(_ continuation: CheckedContinuation<URL?, Never>) { self.continuation = continuation }
-        func finish(_ url: URL?) {
-            let waiting: CheckedContinuation<URL?, Never>? = lock.withLock {
+        private var continuation: CheckedContinuation<Answer?, Never>?
+        init(_ continuation: CheckedContinuation<Answer?, Never>) { self.continuation = continuation }
+        func finish(_ answer: Answer?) {
+            let waiting: CheckedContinuation<Answer?, Never>? = lock.withLock {
                 defer { continuation = nil }
                 return continuation
             }
-            waiting?.resume(returning: url)
+            waiting?.resume(returning: answer)
         }
     }
 
-    private func resolve(videoId: String) async -> URL? {
+    private func resolve(videoId: String) async -> Answer? {
         do {
             let program = try await ensureLoaded()
-            guard let answer = await bestAnswer(videoId: videoId, program: program) else {
-                Self.setHealthy(false)
-                return nil
-            }
-            let wait = answer.availableAt.timeIntervalSinceNow
-            if wait > 0 {
-                guard wait <= 12 else { return nil } // чужая реклама слишком длинная — пусть решает YouTubeKit
-                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-            }
-            Self.setHealthy(true)
-            issuedLinks.append(answer.url)
-            if issuedLinks.count > 200 { issuedLinks.removeFirst(issuedLinks.count - 200) }
-            return answer.url
+            return await bestAnswer(videoId: videoId, program: program)
         } catch {
             print("YouTubeLinks: \(error)")
-            Self.setHealthy(false)
             return nil
         }
     }
@@ -189,16 +206,68 @@ actor YouTubeLinks {
 
     private struct Answer {
         let url: URL
+        /// Когда кончится реклама, назначенная перед песней: до этого ссылка закрыта
         let availableAt: Date
     }
 
-    /// Клиент телевизора почти всегда отвечает без рекламы и сразу целиком; visionOS — запасной,
-    /// если телевизорному клиенту досталась реклама подлиннее
+    /// Клиенту телевизора файл отдают целиком, но временами назначают рекламу: одна и та же песня то с ней, то без неё.
+    /// У visionOS рекламы нет, зато YouTube отдаёт ему только первый мегабайт, а плеер просит файл целиком и получает отказ.
+    /// Раньше выбирали того, кто готов раньше, — и как только появлялась реклама, песня не включалась. Поэтому visionOS
+    /// годится, только если файл отдают до конца; иначе ждём, пока кончится реклама
     private func bestAnswer(videoId: String, program: Loaded) async -> Answer? {
         let tv = await Self.requestPlayer(videoId: videoId, client: .tvSamsung, program: program)
         if let tv, tv.availableAt.timeIntervalSinceNow <= 1.5 { return tv }
-        let vision = await Self.requestPlayer(videoId: videoId, client: .visionOS, program: program)
-        return [tv, vision].compactMap { $0 }.min(by: { $0.availableAt < $1.availableAt })
+        guard Date() >= visionRetryAfter,
+              let vision = await Self.requestPlayer(videoId: videoId, client: .visionOS, program: program) else { return tv }
+        let isWhole = await Self.servesWholeFile(vision.url)
+        if isWhole == true { return vision }
+        if isWhole == false { visionRetryAfter = Date().addingTimeInterval(1800) }
+        return tv
+    }
+
+    // MARK: - Открыта ли ссылка
+
+    /// Код ответа на запрос двух байт файла начиная с `offset`; nil — сервер не ответил
+    private static func status(of url: URL, from offset: Int64 = 0) async -> Int? {
+        var probe = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        probe.setValue("bytes=\(offset)-\(offset + 1)", forHTTPHeaderField: "Range")
+        guard let answer = try? await URLSession.shared.data(for: probe) else { return nil }
+        return (answer.1 as? HTTPURLResponse)?.statusCode
+    }
+
+    /// Отдают ли по ссылке файл до конца, а не только его начало: спрашиваем последние байты. nil — сервер не ответил
+    static func servesWholeFile(_ url: URL) async -> Bool? {
+        let length = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "clen" })?.value.flatMap({ Int64($0) })
+        // Размер неизвестен — спрашиваем за первым мегабайтом; 416 значит, что файл короче
+        guard let code = await status(of: url, from: length.map { max($0 - 2, 0) } ?? 1_572_864) else { return nil }
+        return [200, 206, 416].contains(code)
+    }
+
+    /// Дождаться конца рекламы (`end`): до него ссылка отвечает 403. Это не обходится, а честно пережидается — открывает
+    /// ссылку сам YouTube. Обычно раньше объявленного (реклама 6 с — открыто через 3–4 с), поэтому со второй половины
+    /// срока спрашиваем, открыта ли. false — закрыта и после срока
+    static func waitUntilOpen(_ url: URL, until end: Date, asksEarly: Bool) async -> Bool {
+        func pause(_ seconds: TimeInterval) async {
+            try? await Task.sleep(nanoseconds: UInt64(max(seconds, 0) * 1_000_000_000))
+        }
+        let wait = end.timeIntervalSinceNow
+        guard wait > 0 else { return true }
+        await pause(asksEarly ? wait / 2 : wait)
+        // Наши часы и часы YouTube могут расходиться: после срока спрашиваем ещё трижды
+        var triesLeft = 3
+        while !Task.isCancelled {
+            let code = await status(of: url)
+            if let code, code != 403 { return true }
+            if Date() >= end {
+                // Сервер молчит — пусть пробует плеер: у него свои сроки и повторы
+                if code == nil { return true }
+                triesLeft -= 1
+                if triesLeft == 0 { return false }
+            }
+            await pause(0.6)
+        }
+        return false
     }
 
     private struct PlayerClient {

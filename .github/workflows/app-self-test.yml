@@ -28,6 +28,7 @@ on:
       - "Sources/Services/RadioStarters.swift"
       - "Sources/Services/OpenCatalog.swift"
       - "Sources/Services/MyWave.swift"
+      - "Sources/Services/KnownSongs.swift"
       - "android/core/src/main/resources/radio/starters.txt"
       - "Sources/Widget/**"
       - "project.yml"

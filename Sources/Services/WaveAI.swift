@@ -14,8 +14,8 @@ enum WaveAI {
         var dislikedArtists: [String] = []
         /// Что рассказал ассистенту: «Любит джаз по вечерам»
         var notes: [String] = []
-        /// Уже знакомые песни («исполнитель|название») — не предлагать
-        var known: Set<String> = []
+        /// Уже знакомые песни — не предлагать
+        var known = KnownSongs()
 
         var isEmpty: Bool { favorites.isEmpty && topArtists.isEmpty }
     }
@@ -99,7 +99,7 @@ enum WaveAI {
             let key = WaveBuilder.songKey(artist: song.artist, title: song.title)
             let artist = WaveBuilder.artistKey(song.artist)
             guard ContentFilter.allows(song), !TrackQuality.isJunkVersion(song.title),
-                  !profile.known.contains(key), !disliked.contains(artist), song.isWelcome,
+                  !profile.known.contains(song), !disliked.contains(artist), song.isWelcome,
                   seen.insert(key).inserted, perArtist[artist, default: 0] < 3 else { return false }
             perArtist[artist, default: 0] += 1
             return true

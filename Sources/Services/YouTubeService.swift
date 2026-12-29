@@ -166,6 +166,13 @@ class YouTubeService: ObservableObject {
         }
     }
 
+    /// По ссылке отдают только начало файла. Отказ всей сети важнее: другие ссылки и остались из-за него, и следующая
+    /// песня не поможет — плеер должен подождать, а не перебирать очередь
+    func noteCutLink(of client: String, for videoId: String) {
+        guard !SoundRefusal.isWholeNetwork(lastExtractionFailureReason(for: videoId)) else { return }
+        noteRefusal("googlevideo отдаёт только первый 1 МБ ссылки \(client)", for: videoId)
+    }
+
     /// Понятное пользователю объяснение, почему трек не удалось получить
     static let visitorDataKey = "com.samvel.cloudmusicplayer.visitorData"
 
@@ -313,6 +320,8 @@ class YouTubeService: ObservableObject {
 
             if let finalURL = resolvedURL {
                 self.setCachedAudioURL(finalURL, for: videoId)
+                // Ссылка есть — прежние отказы ни при чём: иначе после обрыва связи винили бы YouTube
+                self.cacheLock.withLock { _ = self.extractionFailureReasons.removeValue(forKey: videoId) }
             } else {
                 print("YouTubeService: ❌ Не удалось извлечь аудио URL для \(videoId)")
             }
@@ -340,6 +349,12 @@ class YouTubeService: ObservableObject {
                     }
                     // Ссылку до конца рекламы не открыть (YouTube отвечает 403) — раньше это не ждали вовсе
                     try? await best.waitUntilAvailable()
+                    // Не ответил клиент телевизора — YouTubeKit берёт visionOS, а ему отдают только начало файла
+                    if await YouTubeLinks.servesWholeFile(best.url) == false {
+                        self.noteCutLink(of: "YouTubeKit", for: videoId)
+                        gate.resume(with: nil)
+                        return
+                    }
                     gate.resume(with: best.url)
                 } catch {
                     print("YouTubeService: Ошибка YouTubeKit streams: \(error)")
@@ -413,11 +428,10 @@ class YouTubeService: ObservableObject {
 
             // Часто googlevideo отдаёт по такой ссылке только первый ~1 МБ, дальше — 403.
             // Такая ссылка бесполезна: трек оборвётся. Проверяем заранее и не используем её.
-            guard await Self.isServedBeyondFirstChunk(url) else {
-                print("YouTubeService: InnerTube \(client.name) — googlevideo отдаёт только начало файла для \(videoId)")
-                cacheLock.withLock {
-                    extractionFailureReasons[videoId] = "googlevideo отдаёт только первый 1 МБ ссылки \(client.name)"
-                }
+            let isWhole = await YouTubeLinks.servesWholeFile(url)
+            guard isWhole == true else {
+                print("YouTubeService: InnerTube \(client.name) — googlevideo \(isWhole == nil ? "не ответил" : "отдаёт только начало файла"): \(videoId)")
+                if isWhole == false { noteCutLink(of: client.name, for: videoId) }
                 continue
             }
 
@@ -426,25 +440,6 @@ class YouTubeService: ObservableObject {
             return url
         }
         return nil
-    }
-
-    /// Проверяет, что сервер отдаёт данные дальше первого мегабайта
-    private static func isServedBeyondFirstChunk(_ url: URL) async -> Bool {
-        let probeOffset: Int64 = 1_572_864 // 1.5 МБ
-        // Короткий файл целиком помещается в первый кусок — проверять нечего
-        if let length = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "clen" })?.value.flatMap({ Int64($0) }),
-           length <= probeOffset {
-            return true
-        }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 10
-        request.setValue("bytes=\(probeOffset)-\(probeOffset + 1)", forHTTPHeaderField: "Range")
-        guard let result = try? await URLSession.shared.data(for: request),
-              let http = result.1 as? HTTPURLResponse else {
-            return false
-        }
-        return http.statusCode == 206 || http.statusCode == 200
     }
 
     /// Ссылку нельзя отдать AVPlayer как поток — сначала скачать файл целиком (см. смоук-тест)
