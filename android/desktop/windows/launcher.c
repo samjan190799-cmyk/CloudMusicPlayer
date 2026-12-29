@@ -32,9 +32,9 @@ static int say(const WCHAR *text) {
 
 /* ---- Уже открытая программа */
 
-/* Отметку на окно ставит helper.c, когда окно готово */
+/* Отметку на окно ставит helper.c. Окно, которого на экране ещё нет, трогать нельзя: вынеси его вперёд раньше времени — и Java не услышит клавиатуру */
 static BOOL CALLBACK look(HWND window, LPARAM found) {
-    if (!GetPropW(window, NAME)) return TRUE;
+    if (!GetPropW(window, NAME) || !IsWindowVisible(window)) return TRUE;
     *(HWND *)found = window;
     return FALSE;
 }

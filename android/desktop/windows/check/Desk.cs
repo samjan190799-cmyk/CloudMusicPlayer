@@ -56,7 +56,7 @@ public static class Desk
     }
 
     /// Окно программы: отметку на него ставит helper.dll
-    public static IntPtr Program() { return Find(delegate(IntPtr window) { return GetProp(window, "CloudPlayer") != IntPtr.Zero; }); }
+    public static IntPtr Program() { return Find(delegate(IntPtr window) { return IsWindowVisible(window) && GetProp(window, "CloudPlayer") != IntPtr.Zero; }); }
     public static IntPtr Titled(string text) { return Find(delegate(IntPtr window) { return IsWindowVisible(window) && Title(window).Contains(text); }); }
 
     public static string Title(IntPtr window)
@@ -171,6 +171,18 @@ public static class Desk
         }
     }
 
+    /// Яркость точки окна, 0…255
+    public static int Dot(IntPtr window, int x, int y)
+    {
+        Rect at = Place(window);
+        using (Bitmap picture = new Bitmap(1, 1))
+        using (Graphics canvas = Graphics.FromImage(picture))
+        {
+            canvas.CopyFromScreen(at.Left + x, at.Top + y, 0, 0, picture.Size);
+            return picture.GetPixel(0, 0).G;
+        }
+    }
+
     /// Сколько в окне разных цветов: у пустого — один-два, у нарисованного — десятки
     public static int Colors(IntPtr window)
     {
@@ -205,7 +217,7 @@ public static class Ear
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IDevices
     {
-        [PreserveSig] int EnumAudioEndpoints(int flow, int state, out IntPtr all);
+        [PreserveSig] int EnumAudioEndpoints(int flow, int state, out IDeviceList all);
         [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IDevice device);
     }
 
@@ -213,6 +225,27 @@ public static class Ear
     interface IDevice
     {
         [PreserveSig] int Activate(ref Guid id, int context, IntPtr options, [MarshalAs(UnmanagedType.IUnknown)] out object result);
+        [PreserveSig] int OpenPropertyStore(int mode, out IntPtr store);
+        [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+    }
+
+    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDeviceList
+    {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int Item(uint number, out IDevice device);
+    }
+
+    // Выбор колонок из параметров Windows. Microsoft его не описывает, но им пользуются все переключатели звука; нужен он только проверке
+    [ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")] class Choice { }
+
+    [ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IChoice
+    {
+        void GetMixFormat(); void GetDeviceFormat(); void ResetDeviceFormat(); void SetDeviceFormat(); void GetProcessingPeriod(); void SetProcessingPeriod();
+        void GetShareMode(); void SetShareMode(); void GetPropertyValue(); void SetPropertyValue();
+        [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
+        [PreserveSig] int SetEndpointVisibility([MarshalAs(UnmanagedType.LPWStr)] string id, int isVisible);
     }
 
     [ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -243,6 +276,31 @@ public static class Ear
     [DllImport("winmm.dll")] static extern uint waveOutGetNumDevs();
     public static uint Count { get { return waveOutGetNumDevs(); } }
     public static int Rate;
+
+    /// Все включённые колонки
+    public static string[] All()
+    {
+        IDeviceList list;
+        uint count;
+        Must(((IDevices)new Devices()).EnumAudioEndpoints(0, 1, out list), "список колонок");
+        Must(list.GetCount(out count), "список колонок");
+        string[] all = new string[count];
+        for (uint i = 0; i < count; i++) { IDevice device; Must(list.Item(i, out device), "список колонок"); Must(device.GetId(out all[i]), "номер колонок"); }
+        return all;
+    }
+
+    /// Те, что выбраны в Windows
+    public static string Main()
+    {
+        IDevice device;
+        string id;
+        Must(((IDevices)new Devices()).GetDefaultAudioEndpoint(0, 0, out device), "нет колонок");
+        Must(device.GetId(out id), "номер колонок");
+        return id;
+    }
+
+    public static void Choose(string id) { for (int role = 0; role < 3; role++) Must(((IChoice)new Choice()).SetDefaultEndpoint(id, role), "выбор колонок"); }
+    public static void Plug(string id, bool isOn) { Must(((IChoice)new Choice()).SetEndpointVisibility(id, isOn ? 1 : 0), "включение колонок"); }
 
     static void Must(int result, string what) { if (result < 0) throw new Exception(what + ": 0x" + result.ToString("X8")); }
 

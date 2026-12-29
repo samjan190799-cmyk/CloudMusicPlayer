@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
 /** Чем играет компьютер. Что и когда играть, решает `Playback` — он один для телефона и компьютера */
 object Engine {
     /** Проверкам колонки не нужны */
-    internal var output: () -> Output = ::LineOutput
+    internal var output: () -> Output = { if (Windows.isHere) AnyOutput(WindowsOutput(), LineOutput()) else LineOutput() }
 
     /** «Проверке звука» нужен такой же плеер, но свой */
     fun build(): ExoPlayer = SoundPlayer(output())

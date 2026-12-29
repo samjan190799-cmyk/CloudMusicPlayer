@@ -80,6 +80,9 @@ function Journal {
 }
 function Saved { [IO.File]::ReadAllText("$env:APPDATA\CloudPlayer\Queue.json") | ConvertFrom-Json }
 
+# Открыт «Поиск»: строка с ним в левой колонке темнее «Главной» над ней
+function Is-Search { [Desk]::Dot($script:window, 218, 159) -lt [Desk]::Dot($script:window, 218, 115) - 4 }
+
 # ---- Карточка с песней: то, что Windows показывает рядом с громкостью и на экране блокировки
 
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -104,6 +107,12 @@ function Card-Text {
     $song = Await ($card.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
     $time = $card.GetTimelineProperties()
     '{0} — {1}, {2}, {3:0} из {4:0} с{5}' -f $song.Title, $song.Artist, $card.GetPlaybackInfo().PlaybackStatus, $time.Position.TotalSeconds, $time.EndTime.TotalSeconds, $(if ($song.Thumbnail) { ', с обложкой' })
+}
+# Карточку показывает служба Windows. Если карточки нет, видно, кто виноват: программа или служба
+function About-Cards {
+    if (Card) { return }
+    $services = @(Get-Service 'NPSMSvc*' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Status) $($_.StartType)" })
+    Say "      карточки: $(@($script:cards.GetSessions() | ForEach-Object SourceAppUserModelId) -join ', '); служба: $($services -join ', ')"
 }
 function Status { $card = Card; if ($card) { "$($card.GetPlaybackInfo().PlaybackStatus)" } }
 function Card-Press($operation) { Await $operation ([bool]) }
@@ -178,11 +187,25 @@ Part 'Закрытие и ускорение запуска' {
     foreach ($n in 1..3) { Open-Program "запуск-$n"; Start-Sleep 2; Close-Program }
 }
 
+Part 'По ярлыку щёлкнули дважды' {
+    Start-Process $menu
+    Start-Sleep -Milliseconds 250
+    $second = Start-Process "$place\CloudPlayer.exe" -PassThru
+    $script:window = Wait-For { $found = [Desk]::Program(); if ($found -ne $none) { $found } } 60 20
+    $script:program = Get-Process -Id ([Desk]::Owner($script:window))
+    $null = $script:program.Handle
+    Check 'Второй запуск закрылся сам' $second.WaitForExit(8000)
+    Start-Sleep 2
+    [Desk]::Key(0x46, 0x11)
+    Check 'Клавиши программа слышит: Ctrl+F открывает поиск' (Wait-For { Is-Search } 3)
+    Close-Program
+}
+
 Part 'Поиск по-русски, меню, песня с YouTube' {
     Open-Program 'поиск'
     [Desk]::Russian($script:window)
     [Desk]::Key(0x46, 0x11)
-    Start-Sleep 1
+    Check 'Ctrl+F при русской раскладке' (Wait-For { Is-Search } 3)
     [Desk]::Type('кино группа крови')
     Start-Sleep 6
     Shot '02-search'
@@ -283,6 +306,7 @@ Part 'Звук, карточка Windows и кнопки на клавиатур
     Open-Program 'звук'
     Start-Sleep 2
     Check 'Карточка есть и до запуска музыки' (Card) (Card-Text)
+    About-Cards
     [Desk]::Key(0x20)
     Check 'Пробел — музыка играет' (Wait-For { (Status) -eq 'Playing' } 8 100) (Card-Text)
     Start-Sleep 1
@@ -304,6 +328,29 @@ Part 'Звук, карточка Windows и кнопки на клавиатур
     Check 'Кнопка «Следующая» на клавиатуре' (Wait-For { (Card-Text) -match 'Opus' } 5 200) (Card-Text)
     Start-Sleep 2
     Listen 'Opus слышно ровно' 660
+    # Ctrl+↓ шесть раз: ползунок 100 → 70 %, а отсчёты — вдвое меньше
+    $before = [Ear]::Tone([Ear]::Record(700), 660)[3]
+    foreach ($n in 1..6) { [Desk]::Key(0x28, 0x11) }
+    Start-Sleep -Milliseconds 150
+    $after = [Ear]::Tone([Ear]::Record(700), 660)[3]
+    Check 'Громкость меняется сразу' ([math]::Abs($after / $before - 0.49) -lt 0.03) ('{0:0.000} → {1:0.000}' -f $before, $after)
+    foreach ($n in 1..6) { [Desk]::Key(0x26, 0x11) }
+    # Человек выбрал в Windows другие колонки, надел или снял наушники
+    $usual = [Ear]::Main()
+    $other = [Ear]::All() | Where-Object { $_ -ne $usual } | Select-Object -First 1
+    if ($other) {
+        [Ear]::Choose($other)
+        Start-Sleep 2
+        Listen 'Выбрали другие колонки — музыка перешла на них' 660 3000
+        [Ear]::Plug($other, $false)
+        Start-Sleep 3
+        Check 'Их отключили — Windows вернулась к прежним' ([Ear]::Main() -eq $usual)
+        Listen 'И музыка тоже' 660 3000
+        [Ear]::Plug($other, $true)
+        Start-Sleep 1
+        [Ear]::Choose($usual)
+        Start-Sleep 1
+    } else { Say '      вторых колонок нет — смену не проверить' }
     # Конец первой песни и начало второй — без щели
     [Desk]::Key(0xB1); [Desk]::Key(0xB1)
     $null = Wait-For { (Card-Text) -match 'AAC' } 5 200
@@ -314,6 +361,7 @@ Part 'Звук, карточка Windows и кнопки на клавиатур
     foreach ($one in $sound) { if ([math]::Abs($one) -lt 0.0005) { $silent++; if ($silent -gt $most) { $most = $silent } } else { $silent = 0 } }
     Check 'Следующая песня началась без щели' ((Card-Text) -match 'Opus' -and $most -lt [Ear]::Rate * 0.06) ('тишина между песнями {0:0} мс; {1}' -f ($most * 1000 / [Ear]::Rate), (Card-Text))
     Start-Sleep 3
+    Journal | Select-Object -Last 40 | ForEach-Object { Say "      | $_" }
     Close-Program
     $saved = Saved
     Check 'Место песни сохранилось' ($saved.songs[$saved.index].title -match 'Opus' -and $saved.position -gt 3000) "$($saved.songs[$saved.index].title), $($saved.position / 1000) с"
@@ -339,6 +387,8 @@ Part 'Обновление, пока программа открыта' {
     Open-Program 'после-обновления'
     Start-Sleep 5
     Shot '13-scale-150'
+    $at, $free = [Desk]::Place($script:window), [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    Check 'При масштабе 150 % окно помещается на экране целиком' ($at.Left -ge $free.Left - 8 -and $at.Top -ge $free.Top -and $at.Right -le $free.Right + 8 -and $at.Bottom -le $free.Bottom + 8) "$($at.Left), $($at.Top) — $($at.Right), $($at.Bottom); свободно до $($free.Right), $($free.Bottom)"
     Close-Program
 }
 

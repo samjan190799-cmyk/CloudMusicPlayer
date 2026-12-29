@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toArgb
@@ -56,8 +57,10 @@ import com.samvel.cloudmusicplayer.ui.Nav
 import com.samvel.cloudmusicplayer.ui.Root
 import com.samvel.cloudmusicplayer.ui.isNight
 import java.awt.Dimension
+import java.awt.GraphicsConfiguration
 import java.awt.GraphicsEnvironment
 import java.awt.Rectangle
+import java.awt.Toolkit
 import java.awt.event.WindowEvent
 import java.awt.event.WindowFocusListener
 import java.io.File
@@ -65,6 +68,7 @@ import java.util.Date
 import java.util.Locale
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -151,16 +155,35 @@ object Program {
 
     fun place(): WindowState {
         val saved = Core.prefs.get(WINDOW)?.split(' ')
-        val numbers = saved?.mapNotNull { it.toFloatOrNull() }.orEmpty()
-        val screens = GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices.map { it.defaultConfiguration.bounds }
-        val screen = screens.first()
-        val width = (numbers.getOrNull(2) ?: 1240f).coerceIn(620f, screens.maxOf { it.width }.toFloat())
-        val height = (numbers.getOrNull(3) ?: 800f).coerceIn(520f, screens.maxOf { it.height }.toFloat())
-        val isThere = numbers.size == 4 && screens.any { it.intersection(Rectangle(numbers[0].toInt(), numbers[1].toInt(), width.toInt(), 60)).let { seen -> seen.width > 120 && seen.height > 30 } }
-        return WindowState(
-            if (saved?.lastOrNull() == "max") WindowPlacement.Maximized else WindowPlacement.Floating,
-            position = if (isThere) WindowPosition(numbers[0].dp, numbers[1].dp) else WindowPosition.PlatformDefault,
-            size = if (numbers.size == 4) DpSize(width.dp, height.dp) else DpSize(minOf(width, screen.width * 0.9f).dp, minOf(height, screen.height * 0.85f).dp),
+        val placement = if (saved?.lastOrNull() == "max") WindowPlacement.Maximized else WindowPlacement.Floating
+        val screens = GraphicsEnvironment.getLocalGraphicsEnvironment().run { listOf(defaultScreenDevice) + screenDevices }.map { free(it.defaultConfiguration) }
+        val at = place(saved?.mapNotNull { it.toFloatOrNull() }.orEmpty(), screens)
+            ?: return WindowState(placement, position = WindowPosition(Alignment.Center), size = DpSize(minOf(1240f, screens[0].width * 0.92f).dp, minOf(800f, screens[0].height * 0.92f).dp))
+        return WindowState(placement, position = WindowPosition(at.x.dp, at.y.dp), size = DpSize(at.width.dp, at.height.dp))
+    }
+
+    /** Экран без панели задач */
+    private fun free(screen: GraphicsConfiguration): Rectangle {
+        val edges = Toolkit.getDefaultToolkit().getScreenInsets(screen)
+        return screen.bounds.run { Rectangle(x + edges.left, y + edges.top, width - edges.left - edges.right, height - edges.top - edges.bottom) }
+    }
+
+    /**
+     * Где окно было — и так, чтобы сейчас оно помещалось целиком: экран мог стать меньше, а масштаб в Windows — крупнее.
+     * Невидимая рамка окна заходит за край экрана на несколько точек, это не считается. null — места нет, или того экрана больше нет
+     */
+    internal fun place(saved: List<Float>, screens: List<Rectangle>): Rectangle? {
+        if (saved.size != 4) return null
+        val (x, y, width, height) = saved.map { it.roundToInt() }
+        val title = Rectangle(x, y, width, 60)
+        val screen = screens.maxBy { it.intersection(title).run { if (isEmpty) 0 else this.width * this.height } }
+        if (screen.intersection(title).run { this.width < 120 || this.height < 30 }) return null
+        val edge = 10
+        val size = Dimension(width.coerceIn(620, maxOf(620, screen.width + edge * 2)), height.coerceIn(520, maxOf(520, screen.height + edge)))
+        return Rectangle(
+            x.coerceAtMost(screen.x + screen.width + edge - size.width).coerceAtLeast(screen.x - edge),
+            y.coerceAtMost(screen.y + screen.height + edge - size.height).coerceAtLeast(screen.y),
+            size.width, size.height,
         )
     }
 

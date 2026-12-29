@@ -20,10 +20,14 @@ internal interface Output {
     fun write(data: ByteArray, size: Int)
     /** Сколько отсчётов прозвучало после открытия или `flush` */
     val played: Long
+    /** Колонки пропали: их надо открывать заново */
+    val isLost: Boolean get() = false
+    /** Громкость сразу для всего, даже для отданного раньше: 0…1. false — колонки её менять не умеют */
+    fun volume(level: Float): Boolean = false
     fun close()
 }
 
-/** Звук Windows. Система сама переводит его на другие колонки или наушники, когда человек их выбирает */
+/** Звук через Java — для проверок на Linux и запасной для Windows: после заминки он там молчит до секунды */
 internal class LineOutput : Output {
     @Volatile private var line: SourceDataLine? = null
     @Volatile private var base = 0L
@@ -83,7 +87,12 @@ internal class Speaker(private val output: Output, /** Зовётся из по�
     @Volatile var volume = 1f
     private val stretcher = Stretcher()
     private val shaper = SoundShaper()
+    /** Во сколько раз тише последний отданный отсчёт */
     private var gain = 0f
+    /** Громкость, которая сейчас у колонок, и меняют ли они её сами */
+    private var level = 0f
+    private var isTheirs = false
+    private var late = 0L
     private val shaped = ByteBuffer.allocate(MAX).order(ByteOrder.LITTLE_ENDIAN)
 
     init { thread(name = "Звук", isDaemon = true, priority = Thread.MAX_PRIORITY) { work() } }
@@ -137,6 +146,7 @@ internal class Speaker(private val output: Output, /** Зовётся из по�
         written = 0
         isStarted = false
         gain = 0f
+        adjust()
         stretcher.reset()
         shaper.start(Sound.RATE, 2)
     }
@@ -172,6 +182,14 @@ internal class Speaker(private val output: Output, /** Зовётся из по�
         }
     }
 
+    /** Громкость меняем понемногу: иначе слышен щелчок. Пока музыка стоит, щёлкать нечему */
+    private fun adjust() {
+        val goal = volume * Volume.gain
+        if (!isOpen || (goal == level && isTheirs)) return
+        level = if (isStarted) level + (goal - level).coerceIn(-0.08f, 0.08f) else goal
+        isTheirs = output.volume(level)
+    }
+
     /** Музыка стоит. Если надолго — колонки отдаём: незачем держать их открытыми */
     private fun pause() {
         if (isStarted) { output.stop(); isStarted = false }
@@ -182,15 +200,19 @@ internal class Speaker(private val output: Output, /** Зовётся из по�
         }
     }
 
-    private fun open(): Boolean = try {
-        output.open()
-        synchronized(lock) { isOpen = true; forget() }
-        true
-    } catch (e: Exception) {
-        Core.log("Звук: колонки не открылись — ${e.message ?: e.javaClass.simpleName}")
-        synchronized(lock) { shut(); isOn = false }
-        report(Event.Broken(e))
-        false
+    /** `isAgain` — колонки только что были: найти им замену Windows успевает не сразу, поэтому пробуем пару секунд */
+    private fun open(isAgain: Boolean = false): Boolean {
+        for (rest in (if (isAgain) 6 else 0) downTo 0) try {
+            output.open()
+            synchronized(lock) { isOpen = true; isTheirs = false; forget() }
+            return true
+        } catch (e: Exception) {
+            if (rest > 0) { synchronized(lock) { lock.wait(300); if (isClosed || mustFlush || !isOn) return false }; continue }
+            Core.log("Звук: колонки не открылись — ${e.message ?: e.javaClass.simpleName}")
+            synchronized(lock) { shut(); isOn = false }
+            report(Event.Broken(e))
+        }
+        return false
     }
 
     /** Кусочки кончились: ждём новых, переходим к следующей песне или сообщаем, что звука больше нет */
@@ -201,9 +223,10 @@ internal class Speaker(private val output: Output, /** Зовётся из по�
             val following = next
             if (current.isOver && following != null && !following.isEmpty) { track = following; next = null; return }
             // Отданное колонкам ещё звучит, а если его мало для начала — пора начинать и с этим
-            if (output.played < written) {
+            if (output.played < written && !output.isLost) {
                 if (!isStarted) { output.start(); isStarted = true }
                 tell()
+                adjust()
                 lock.wait(5)
                 return
             }
@@ -243,8 +266,8 @@ internal class Speaker(private val output: Output, /** Зовётся из по�
         if (size == 0) return
         shaped.clear()
         shaper.work(ByteBuffer.wrap(data, 0, size).order(ByteOrder.LITTLE_ENDIAN), shaped)
-        // Громкость меняется плавно, а после перемотки звук нарастает: иначе слышен щелчок
-        val goal = volume * Volume.gain
+        // После перемотки звук нарастает: иначе слышен щелчок. А громкость, если её не умеют менять колонки, меняем здесь
+        val goal = if (isTheirs) 1f else volume * Volume.gain
         val frames = size / Sound.FRAME
         val step = (goal - gain) / frames
         for (frame in 0 until frames) {
@@ -261,14 +284,17 @@ internal class Speaker(private val output: Output, /** Зовётся из по�
                 if (!isOpen || output.space >= size) break
                 if (!isStarted) { output.start(); isStarted = true }
                 tell()
+                adjust()
                 lock.wait(5)
                 val played = output.played
                 if (played != seen) { seen = played; moved = Time.now }
                 // Колонки перестали брать звук: наушники отключили, устройство пропало
-                else if (Time.now - moved > 2_000) { Core.log("Звук: колонки не отвечают — открываем заново"); shut() }
+                if (output.isLost || Time.now - moved > 2_000) { Core.log("Звук: колонки пропали — открываем заново"); shut() }
             }
         }
-        if (!isOpen && !open()) return
+        if (!isOpen && !open(isAgain = true)) return
+        // Запас кончился, а колонки ждали: в этом месте слышна щель. Пишем о ней в журнал, но не чаще раза в 10 секунд
+        if (isStarted && output.played >= written && Time.now - late > 10_000) { late = Time.now; Core.log("Звук: компьютер не успел с порцией звука") }
         output.write(shaped.array(), size)
         synchronized(lock) {
             if (mustFlush) return

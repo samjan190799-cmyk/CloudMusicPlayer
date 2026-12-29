@@ -61,6 +61,7 @@ internal class Silence : Output {
     private var before = 0L
     private var written = 0L
     private var isOpen = false
+    private var level = 1f
 
     @Synchronized override fun open() { if (isMissing) throw LineUnavailableException("нет колонок"); isOpen = true; before = 0; written = 0; since = -1 }
     @Synchronized override fun start() { if (since < 0) since = Time.now }
@@ -70,7 +71,7 @@ internal class Silence : Output {
     override val space: Int @Synchronized get() = SIZE - ((written - played) * 4).toInt()
     override val played: Long @Synchronized get() {
         val now = minOf(written, before + if (since < 0) 0 else (Time.now - since) * 48)
-        // Наушники выдернули: счёт замирает, а сообщить об этом некому
+        // Наушники выдернули: счёт замирает
         if (isMissing) { before = now; since = -1 }
         return now
     }
@@ -80,8 +81,11 @@ internal class Silence : Output {
         // Звук кончился, колонки молчали — время молчания песней не считается
         if (since >= 0 && played == written) { before = written; since = Time.now }
         written += size / 4
-        loudest = maxOf(loudest, (0 until size step 2).maxOf { kotlin.math.abs((data[it].toInt() and 0xFF) or (data[it + 1].toInt() shl 8)) })
+        loudest = maxOf(loudest, ((0 until size step 2).maxOf { kotlin.math.abs((data[it].toInt() and 0xFF) or (data[it + 1].toInt() shl 8)) } * level).toInt())
     }
+
+    override val isLost get() = isDirect && isMissing
+    @Synchronized override fun volume(level: Float): Boolean { if (isDirect) this.level = level; return isDirect }
 
     companion object {
         private const val SIZE = 48 * 200 * 4
@@ -89,5 +93,7 @@ internal class Silence : Output {
         @Volatile var loudest = 0
         /** Колонок нет */
         @Volatile var isMissing = false
+        /** Как у Windows напрямую: громкость меняют сами и говорят, что их отключили. false — как через Java */
+        @Volatile var isDirect = true
     }
 }
