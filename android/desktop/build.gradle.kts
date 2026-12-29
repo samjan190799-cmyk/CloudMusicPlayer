@@ -112,10 +112,15 @@ tasks.test {
     maxParallelForks = 2
 }
 
-/** Запустить программу прямо отсюда: `./gradlew :desktop:run` */
+/**
+ * Запустить программу прямо отсюда: `./gradlew :desktop:run`. Папка у неё своя, `build/home`: в общей с установленной
+ * CloudPlayer она без моста к Windows не прочитала бы `keys.bin` и записала бы поверх него пустой — вход и ключи пропали бы
+ */
 tasks.register<JavaExec>("run") {
     mainClass.set("com.samvel.cloudmusicplayer.MainKt")
     classpath = sourceSets.main.get().runtimeClasspath + files(native)
+    systemProperty("cloudplayer.home", layout.buildDirectory.dir("home").get().asFile.path)
+    providers.environmentVariable("HELPER").orNull?.let { systemProperty("cloudplayer.helper", it) }
 }
 
 /**

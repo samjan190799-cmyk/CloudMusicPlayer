@@ -1,0 +1,54 @@
+# Владелец работает с проектом на своём компьютере с Windows. Проверяем, что скачанный там проект собирается
+# без Linux и без настройки git. Установщик проверяет `windows.yml`
+name: Windows из исходников
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - ".gitattributes"
+      - "android/**/*.kts"
+      - "android/gradle/**"
+      - "android/gradle.properties"
+      - "android/gradlew.bat"
+      - ".github/workflows/windows-source.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: windows-source-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Проверки
+            tasks: ":core:test"
+          - name: Программа и APK
+            tasks: ":desktop:program :app:assembleRelease"
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - name: Концы строк
+        run: |
+          "Настройка git: $(git config --get core.autocrlf)"
+          $changed = git ls-files --eol | Where-Object { $_ -match '^i/lf\s+w/(crlf|mixed)' }
+          if ($changed) { $changed | Select-Object -First 5; throw 'git поменял концы строк' }
+      - name: Сборка
+        run: |
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          .\gradlew.bat --console=plain ${{ matrix.tasks }}
+      - name: Готовые файлы
+        if: contains(matrix.tasks, 'assembleRelease')
+        run: Get-ChildItem app/build/outputs/apk/release/*.apk, desktop/build/program/app/start.txt | Format-Table Length, FullName -AutoSize
