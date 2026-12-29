@@ -1,0 +1,37 @@
+# Временная проба: откуда паузы в звуке на Windows. Уйдёт вместе с исправлением
+name: Probe
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths: [".github/workflows/probe.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            android/desktop/windows/check
+            .github/probe
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: installer
+          run-id: 52417338547
+          github-token: ${{ github.token }}
+      - name: Probe
+        shell: powershell
+        run: |
+          Copy-Item android/desktop/windows/check/Desk.cs .github/probe/
+          ./.github/probe/probe.ps1 -Setup (Get-ChildItem installer -Recurse -Filter *-Setup.exe).FullName -Songs installer/songs -Shots shots
