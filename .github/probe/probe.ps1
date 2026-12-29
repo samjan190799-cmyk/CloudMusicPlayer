@@ -172,6 +172,10 @@ public static class Hear {
   public static List<string> Notes = new List<string>();
   public static float[] Sound; public static int Rate;
   // Пишем и каждую странность: пропуск, отметку «тишина», скачок места или времени
+  static Thread worker; static System.Diagnostics.Stopwatch since; public static string Marks = "";
+  public static void Begin(int milliseconds) { Marks = ""; since = System.Diagnostics.Stopwatch.StartNew(); worker = new Thread(delegate() { try { Record(milliseconds); } catch (Exception e) { Notes.Add("record failed: " + e.Message); Sound = new float[0]; Rate = 48000; } }); worker.Start(); }
+  public static void Mark(string what) { Marks += what + " " + since.ElapsedMilliseconds + " ms; "; }
+  public static void End() { worker.Join(); }
   public static void Record(int milliseconds) {
     Notes.Clear();
     IDevice device; object made; IntPtr format; Guid client = new Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), capture = new Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317");
@@ -218,38 +222,113 @@ public static class Hear {
       to.Write(Encoding.ASCII.GetBytes("RIFF")); to.Write(36 + n * 4); to.Write(Encoding.ASCII.GetBytes("WAVEfmt ")); to.Write(16); to.Write((short)1); to.Write((short)2); to.Write(rate); to.Write(rate * 4); to.Write((short)4); to.Write((short)16); to.Write(Encoding.ASCII.GetBytes("data")); to.Write(n * 4);
       for (int i = 0; i < n; i++) { short v = (short)(3000 * Math.Sin(2 * Math.PI * tone * i / rate)); to.Write(v); to.Write(v); } } }
 }
-'@
-function Ears([string]$what, [int]$milliseconds) {
-    [Hear]::Record($milliseconds)
-    Say "== $what ($([DateTime]::UtcNow.ToString('HH:mm:ss.fff')) — конец записи)"
-    [Hear]::Gaps() | ForEach-Object { Say "      $_" }
-    [Hear]::Notes | Select-Object -First 16 | ForEach-Object { Say "      . $_" }
+public static class Busy {
+  [DllImport("kernel32.dll")] static extern IntPtr OpenThread(int access, bool inherit, int id);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll")] static extern int GetThreadDescription(IntPtr thread, out IntPtr text);
+  [DllImport("kernel32.dll")] static extern bool GetThreadTimes(IntPtr thread, out long made, out long gone, out long kernel, out long user);
+  static Dictionary<int, long> Times(System.Diagnostics.Process program) {
+    Dictionary<int, long> all = new Dictionary<int, long>(); program.Refresh();
+    foreach (System.Diagnostics.ProcessThread one in program.Threads) { IntPtr thread = OpenThread(0x0800, false, one.Id); if (thread == IntPtr.Zero) continue; long made, gone, kernel, user; if (GetThreadTimes(thread, out made, out gone, out kernel, out user)) all[one.Id] = kernel + user; CloseHandle(thread); }
+    return all; }
+  static string Name(int id) { IntPtr thread = OpenThread(0x0800, false, id), text; if (thread == IntPtr.Zero) return "?"; string name = GetThreadDescription(thread, out text) >= 0 ? Marshal.PtrToStringUni(text) : ""; CloseHandle(thread); return string.IsNullOrEmpty(name) ? "#" + id : name; }
+  public static string Measure(System.Diagnostics.Process program, int milliseconds) {
+    Dictionary<int, long> before = Times(program); System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew(); Thread.Sleep(milliseconds); Dictionary<int, long> after = Times(program); double time = clock.ElapsedMilliseconds;
+    List<KeyValuePair<int, long>> all = new List<KeyValuePair<int, long>>(); long sum = 0;
+    foreach (KeyValuePair<int, long> one in after) { long was; before.TryGetValue(one.Key, out was); long more = one.Value - was; sum += more; if (more > 0) all.Add(new KeyValuePair<int, long>(one.Key, more)); }
+    all.Sort(delegate(KeyValuePair<int, long> a, KeyValuePair<int, long> b) { return b.Value.CompareTo(a.Value); });
+    string answer = string.Format("{0:0} % of one core:", sum / 100.0 / time);
+    for (int i = 0; i < all.Count && i < 9; i++) answer += string.Format(" {0} {1:0.0};", Name(all[i].Key), all[i].Value / 100.0 / time);
+    return answer; }
 }
-Ears 'ничего не играет' 1500
-[Hear]::Wave("$Shots\tone.wav", 440, 40)
-$other = New-Object Media.SoundPlayer "$Shots\tone.wav"
-$other.Load(); $other.Play(); Start-Sleep 1
-Ears 'другая программа (PlaySound)' 12000
-$other.Stop(); Start-Sleep 1
-Ears 'другая программа остановлена' 1500
-$setupDone = Start-Process $Setup '/S' -PassThru -Wait
+'@ -ReferencedAssemblies System
+function Name-Of([string]$id) {
+    $about = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\$($id -replace '^.*\.', '')\Properties" -ErrorAction SilentlyContinue
+    "$($about.'{a45c254e-df1c-4efd-8020-67d146a850e0},2') ($($about.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6'))"
+}
+function Heard([int]$notes = 6) {
+    [Hear]::End()
+    Say "      отметки: $([Hear]::Marks)"
+    [Hear]::Gaps() | ForEach-Object { Say "      $_" }
+    [Hear]::Notes | Select-Object -First $notes | ForEach-Object { Say "      . $_" }
+}
+function Devices { foreach ($id in [Ear]::All()) { Say "      $(if ($id -eq [Ear]::Chosen()) { '*' } else { ' ' }) $id $(Name-Of $id)" } }
+
+Part 'Вторая звуковая карта' {
+    $folder = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\hifi"
+    Invoke-WebRequest 'https://download.vb-audio.com/Download_CABLE/HiFiCableAsioBridgeSetup_v1007.zip' -OutFile "$folder\pack.zip" -UseBasicParsing
+    Expand-Archive "$folder\pack.zip" $folder -Force
+    Get-ChildItem $folder -Recurse | ForEach-Object { Say "      $($_.FullName) $($_.Length)" }
+    $installer = Get-ChildItem $folder -Recurse -Filter *Setup*.exe | Select-Object -First 1
+    $signature = Get-AuthenticodeSignature $installer.FullName
+    Say "      подпись: $($signature.Status), $($signature.SignerCertificate.Subject)"
+    if ($signature.Status -ne 'Valid') { throw 'без правильной подписи не ставим' }
+    $setup = Start-Process $installer.FullName '-i -h' -PassThru
+    if (-not $setup.WaitForExit(40000)) { Say '      установщик не закончил'; $setup.Kill() }
+    Restart-Service Audiosrv -Force
+    Start-Sleep 3
+}
+Devices
+[Hear]::Wave("$Shots\tone.wav", 440, 60)
+$first = [Ear]::Chosen()
+foreach ($id in [Ear]::All()) {
+    [Ear]::Choose($id); Start-Sleep 1
+    $other = New-Object Media.SoundPlayer "$Shots\tone.wav"
+    try { $other.Load(); $other.Play() } catch { Say "      PlaySound: $($_.Exception.Message)" }
+    Start-Sleep 1
+    Say "== чужая программа на $(Name-Of $id)"
+    [Hear]::Begin(1500); Heard
+    $other.Stop(); Start-Sleep 1
+}
+[Ear]::Choose($first); Start-Sleep 1
+
+$null = Start-Process $Setup '/S' -PassThru -Wait
 Set-Loud
 Put-Songs
 Open-Program 'звук'
 Start-Sleep 2
-$cpu = $script:program.TotalProcessorTime
-[Desk]::Key(0xB3); Start-Sleep -Milliseconds 600
-Ears 'CloudPlayer сразу после запуска' 15000
-[Desk]::Key(0xB3); Start-Sleep 1
-Ears 'CloudPlayer на паузе' 1500
-Ears 'CloudPlayer на паузе, ещё раз' 1500
-[Desk]::Key(0xB3); Start-Sleep -Milliseconds 600
-Ears 'CloudPlayer после паузы' 3000
-[Desk]::Key(0xB0); Start-Sleep -Milliseconds 600
-Ears 'CloudPlayer, следующая песня' 12000
-$null = [Desk]::ShowWindow($script:window, 6); Start-Sleep 1
-Ears 'CloudPlayer свёрнут' 10000
-$script:program.Refresh()
-Say "      процессор программы: $([math]::Round(($script:program.TotalProcessorTime - $cpu).TotalSeconds, 1)) с"
+[Desk]::Key(0xB3); Start-Sleep 4
+Part 'Перемотка' {
+    foreach ($to in 40, 10, 30) {
+        [Hear]::Begin(4000); Start-Sleep 1
+        if (Card) { [Hear]::Mark("карточка на $to с"); $null = Card-Press ((Card).TryChangePlaybackPositionAsync([TimeSpan]::FromSeconds($to).Ticks)); [Hear]::Mark('ответила') }
+        else { [Hear]::Mark('стрелка вправо'); [Desk]::Key(0x27) }
+        Heard 1
+    }
+    [Hear]::Begin(4000); Start-Sleep 1; [Hear]::Mark('стрелка влево'); [Desk]::Key(0x25); Heard 1
+    [Hear]::Begin(6000); Start-Sleep 1; [Hear]::Mark('пауза'); [Desk]::Key(0xB3); Start-Sleep 2; [Hear]::Mark('играть'); [Desk]::Key(0xB3); Heard 1
+    [Hear]::Begin(5000); Start-Sleep 1; [Hear]::Mark('следующая'); [Desk]::Key(0xB0); Heard 1
+}
+Part 'Процессор' {
+    Say "      ядер $env:NUMBER_OF_PROCESSORS"
+    Say "      главная, играет: $([Busy]::Measure($script:program, 6000))"
+    [Desk]::Click($script:window, 100, 262); Start-Sleep 2
+    Say "      настройки, играет: $([Busy]::Measure($script:program, 6000))"
+    $null = [Desk]::ShowWindow($script:window, 6); Start-Sleep 2
+    Say "      свёрнута, играет: $([Busy]::Measure($script:program, 6000))"
+    [Desk]::Key(0xB3); Start-Sleep 2
+    Say "      свёрнута, пауза: $([Busy]::Measure($script:program, 6000))"
+    $null = [Desk]::ShowWindow($script:window, 9); Start-Sleep 2
+    Say "      настройки, пауза: $([Busy]::Measure($script:program, 6000))"
+    [Desk]::Click($script:window, 100, 85); Start-Sleep 2
+    Say "      главная, пауза: $([Busy]::Measure($script:program, 6000))"
+    [Desk]::Key(0xB3); Start-Sleep 2
+    $script:program.Refresh(); Say "      память $([math]::Round($script:program.WorkingSet64 / 1MB)) МБ"
+}
+Part 'Смена колонок' {
+    foreach ($id in @([Ear]::All() | Where-Object { $_ -ne $first })) {
+        Say "== выбираем $(Name-Of $id)"
+        [Ear]::Choose($id); Start-Sleep 2
+        [Hear]::Begin(2500); Heard 2
+        Say '== отключаем'
+        [Ear]::Plug($id, $false); Start-Sleep 3
+        Say "      теперь выбраны $(Name-Of ([Ear]::Chosen()))"
+        [Hear]::Begin(2500); Heard 2
+        [Ear]::Plug($id, $true); Start-Sleep 1
+        [Ear]::Choose($first); Start-Sleep 2
+        Say '== вернули первые'
+        [Hear]::Begin(2500); Heard 2
+    }
+}
 Journal | ForEach-Object { Say "      | $_" }
 exit 0

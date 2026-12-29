@@ -1,4 +1,4 @@
-# Временная проба: откуда паузы в звуке на Windows. Уйдёт вместе с исправлением
+# Временная проба: перемотка, процессор, смена колонок на Windows. Уйдёт вместе с исправлением
 name: Probe
 
 on:
@@ -17,7 +17,7 @@ jobs:
       matrix:
         system: [windows-2022, windows-2025]
     runs-on: ${{ matrix.system }}
-    timeout-minutes: 12
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
         with:
